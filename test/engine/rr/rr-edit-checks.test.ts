@@ -631,17 +631,18 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     }
   });
 
-  it("drops a session preimage on a changed repository edit even when a later session edit supersedes the first", async () => {
+  it("reports a superseded session edit's line and none of another program's when a later session edit takes it over", async () => {
     const assert = rule("assert");
     const fake = checks([assert], "ai-output");
     await warmed(fake);
     onDisk("a.py", "assert s1\n");
     const first = fake.check(1, written("a.py", "assert s1\n", ""));
     await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
-    // External write modifies a.py while S1 is still running; its check audits the external state and drops S1's base.
+    // External write modifies a.py while S1 is still running; its check audits the external state, and S1's base is
+    // projected onto it: S1's `assert s1` stays the session's, the external `assert ext` is not.
     onDisk("a.py", "assert s1\nassert ext\n");
     const repo = fake.edits.check([written("a.py", "assert s1\nassert ext\n", "assert s1\n")], 2, "ai-output", "log", "repository");
-    // S3 arrives before S1 settles, superseding S1; S3 starts from its own preimage so neither external nor pre-external lines are attributed to S3.
+    // S3 arrives before S1 settles, superseding S1; S3 owns S1's unreported line.
     onDisk("a.py", "assert s1\nassert ext\ny = 2\n");
     const third = fake.check(3, written("a.py", "assert s1\nassert ext\ny = 2\n", "assert s1\nassert ext\n"));
     fake.runs[1]!(completed([finding("assert", "a.py", 0, 0, 9)]));
@@ -650,8 +651,8 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     fake.runs[2]!(completed([finding("assert", "a.py", 0, 0, 9), finding("assert", "a.py", 1, 10, 20)]));
     await Promise.all([repo, third]);
     expect(fake.finished[0]).toMatchObject({ status: "superseded", violations: [] });
-    expect(fake.finished[2]).toMatchObject({ status: "completed", violations: [] });
-    expect(fake.steers).toEqual([]);
+    expect(fake.finished[2]).toMatchObject({ status: "completed", violations: [{ path: "a.py", span: { startLine: 0 } }] });
+    expect(fake.steers.map(s => [s.metadata?.revision, s.metadata?.generatedEdit?.violations.map(v => v.span?.startLine)])).toEqual([[3, [0]]]);
   });
 
   it("checks a session edit owed at the turn's end then, though another program changed its file first, and again once that steer is dropped", async () => {
@@ -683,10 +684,21 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     await settled(() => expect(fake.steers[1]?.metadata).toMatchObject({ revision: 2, scope: ["a.py"], generatedEdit: lines }));
   });
 
-  it("reports none of another program's lines when the session writes a file again after its queued steer was dropped", async () => {
+  // The session writes `assert y` on line 1, which steers; another program appends `assert ext` on line 2. The
+  // session's steer was not sent, or the runtime dropped it as that change moved the file on. Each run finds both lines.
+  const writeAgain = (fake: ReturnType<typeof checks>) => {
+    onDisk("a.py", "x = 1\nassert y\nassert ext\ny = 2\n");
+    void fake.check(3, written("a.py", "x = 1\nassert y\nassert ext\ny = 2\n", "x = 1\nassert y\nassert ext\n"));
+  };
+  it.each([
+    { steer: "dropped", recovery: "writes the file again", next: writeAgain, steered: [[1], [1]] },
+    { steer: "dropped", recovery: "ends its turn", next: (fake: ReturnType<typeof checks>) => fake.edits.turnEnded(), steered: [[1], [1]] },
+    { steer: "not sent", recovery: "writes the file again", next: writeAgain, steered: [[1]] },
+  ])("steers the session's surviving line and none of another program's when the session $recovery after its steer was $steer", async ({ steer, next, steered }) => {
     const fake = checks([rule("assert")], "ai-output");
     await warmed(fake);
     onDisk("a.py", "x = 1\nassert y\n");
+    if (steer === "not sent") vi.spyOn(fake.delivery, "requestSteer").mockRejectedValueOnce(new Error("send failed"));
     const first = fake.check(1, written("a.py", "x = 1\nassert y\n", "x = 1\n"));
     await settled(() => expect(fake.runs).toHaveLength(2));
     fake.runs[1]!(completed([finding("assert", "a.py", 1, 6, 14)]));
@@ -697,14 +709,12 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     await settled(() => expect(fake.runs).toHaveLength(3));
     fake.runs[2]!(found);
     await repository;
-    // The runtime drops the session's steer as the other program's change moved the file on; the session writes it again.
-    fake.drops.drop(fake.steers[0]!.metadata);
-    onDisk("a.py", "x = 1\nassert y\nassert ext\ny = 2\n");
-    const next = fake.check(3, written("a.py", "x = 1\nassert y\nassert ext\ny = 2\n", "x = 1\nassert y\nassert ext\n"));
+    if (steer === "dropped") fake.drops.drop(fake.steers[0]!.metadata);
+    next(fake);
     await settled(() => expect(fake.runs).toHaveLength(4));
     fake.runs[3]!(found);
-    await next;
-    expect(fake.finished.at(-1)).toMatchObject({ status: "completed", violations: [] });
+    const lines = () => fake.steers.map(sent => sent.metadata?.generatedEdit?.violations.map(violation => violation.span?.startLine));
+    await settled(() => expect(lines()).toEqual(steered));
   });
 
   it("reports nothing once the session's checks end", async () => {

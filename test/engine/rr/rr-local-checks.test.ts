@@ -40,6 +40,19 @@ function makeRule(dir: string, id: string, include: string[], language: string):
   };
 }
 
+/** A completed run of `no-assert` over `text` at `path` that finds each line starting with `assert`. */
+function assertLines(path: string, text: string): RrRunOutcome {
+  let startByte = 0;
+  const findings = text.split(/(?<=\n)/u).flatMap((line, startLine) => {
+    const at = startByte;
+    startByte += Buffer.byteLength(line);
+    if (!line.startsWith("assert")) return [];
+    const span = { startByte: at, endByte: at + line.trimEnd().length, startLine, startColumn: 0, endLine: startLine, endColumn: line.trimEnd().length };
+    return [{ policy: "no-assert", clause: "Assert", code: "assert", message: "avoid assert", path, line: startLine + 1, span, tag: null, parameters: {}, fix: null }];
+  });
+  return { status: "completed", files: 1, wallMs: 1, peakRssBytes: 1024, failures: [], findings };
+}
+
 describe("RerailLocalChecks", () => {
   it("runs only the file-local rules matching the edited file with inputFiles and delivers steers", async () => {
     const root = tempDir("rr-local-checks-");
@@ -242,20 +255,21 @@ describe("RerailLocalChecks", () => {
     expect(results.map(result => result.violations?.length)).toEqual([1, 1]);
   });
 
-  // The session writes `assert x`, which steers; another program saves the file, and the runtime drops the steer. The
-  // one finding is the file's first line: the session's `assert x` in a file saved unchanged, else the other's assert.
-  it.each([
-    { saved: "with an assert above the session's line", text: "assert e\nassert x\n", lines: [] },
-    { saved: "unchanged", text: "assert x\n", lines: [0] },
-  ])("reports only the session's lines at its next write of a file another program saved $saved after its steer was dropped", async ({ text, lines }) => {
-    const { checks, edit, busy, release, results, steers, drops } = busyChecks();
+  // The session writes `assert x`; another program puts `assert e` above it. The session's next write is checked by a
+  // run that finds each assert line: only the session's `assert x`, now line 1, is its own.
+  it.each(["dropped after the other program's save", "not sent"])("reports only the session's line at its next write of a file another program wrote an assert into, its steer %s", async steer => {
+    const { worker, checks, edit, busy, release, results, steers, drops, delivery } = busyChecks();
     release();
     await busy;
+    if (steer === "not sent") vi.spyOn(delivery, "requestSteer").mockRejectedValueOnce(new Error("send failed"));
     await checks.check([edit("a.py")], 1, "ai-output", "steer");
+    const text = "assert e\nassert x\n";
     await checks.check([edit("a.py", "assert x\n", text)], 2, "ai-output", "log", "repository");
-    drops.drop(steers[0]);
-    await checks.check([edit("a.py", text, `${text}y = 2\n`)], 3, "ai-output", "steer");
-    expect(results.at(-1)!.violations?.map(violation => violation.span?.startLine)).toEqual(lines);
+    if (steer !== "not sent") drops.drop(steers[0]);
+    const next = `${text}y = 2\n`;
+    vi.spyOn(worker, "run").mockResolvedValueOnce(assertLines("a.py", next));
+    await checks.check([edit("a.py", text, next)], 3, "ai-output", "steer");
+    expect(results.at(-1)!.violations?.map(violation => violation.span?.startLine)).toEqual([1]);
   });
 
   // Each event reads the checkout's rules (`rulesChanged`); the turn's end reaches every checkout's checks.

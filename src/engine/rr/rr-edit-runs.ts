@@ -8,11 +8,13 @@
  * A finding's position is read in the file on disk, while the lines an edit wrote are measured in the text it wrote.
  * So a file whose findings are kept by those lines runs only while the file on disk still holds that text, checked
  * when the run's turn comes and again once it has ended; a file another writer changed meanwhile waits for this
- * session's next write of it. A checkout removed by the turn, or while its run ran (`rr-removed-checkout.ts`), runs
- * nothing more: its files are dropped.
+ * session's next write of it, unless its check is owed again (a missed turn, the turn's end, a dropped steer): that
+ * check runs on the text on disk, for the session's lines it still holds. A checkout removed by the turn, or while its
+ * run ran (`rr-removed-checkout.ts`), runs nothing more: its files are dropped.
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { type Change, diffLines } from "diff";
 import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder, type AuditResult, type AuditScope, isCoverageGap } from "../audit/audit.js";
 import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
@@ -144,10 +146,76 @@ function survivingDisk(root: string, file: Gathered): Gathered | undefined {
   }
 }
 
-/** The text another program's change of `file` left, as a preimage: none for a deleted file. */
-function leftBy(file: Gathered): ReportBase {
-  const left = file.edit.generatedText;
-  return left === undefined ? {} : { previousText: left };
+/** A kept preimage of one preimage per rule (`rr-local-checks.ts`): another program's change rebases each. */
+export interface PerRuleBase extends ReportBase {
+  readonly rebased: (rebase: (base: ReportBase) => ReportBase) => ReportBase;
+}
+
+function isPerRule(base: ReportBase): base is PerRuleBase {
+  return "rebased" in base;
+}
+
+/** `text`'s lines, each with its line break. */
+function linesOf(text: string): string[] {
+  return text.split(/(?<=\n)/u).filter(line => line !== "");
+}
+
+/** Whether the session wrote each line of `written` since `base` (none for a file it created). */
+function sessionLines(base: string | undefined, written: string): boolean[] {
+  return diffLines(base ?? "", written).filter(change => !change.removed)
+    .flatMap(change => linesOf(change.value).map(() => change.added));
+}
+
+function isEdit(change: Change): boolean {
+  return change.added || change.removed;
+}
+
+/** `changes` in runs: each run of unchanged lines alone, each run of removed and added lines together. */
+function changeRuns(changes: readonly Change[]): Change[][] {
+  const runs: Change[][] = [];
+  for (const change of changes) {
+    const last = runs.at(-1);
+    if (last !== undefined && isEdit(change) && isEdit(last[0]!)) last.push(change);
+    else runs.push([change]);
+  }
+  return runs;
+}
+
+/**
+ * `disk` less the session's lines: each line `written` added since `base` that `disk` holds unchanged, and each line
+ * written in place of one of those (a formatter's rewrite of the session's line). A line added beside them is not one.
+ */
+function withoutSession(base: string | undefined, written: string, disk: string): string {
+  const session = sessionLines(base, written);
+  let at = 0;
+  let kept = "";
+  for (const run of changeRuns(diffLines(written, disk))) {
+    const before = run.filter(change => !change.added).flatMap(change => linesOf(change.value));
+    const mine = before.map((_, i) => session[at + i] === true);
+    at += before.length;
+    if (!isEdit(run[0]!)) kept += before.filter((_, i) => !mine[i]).join("");
+    else if (!mine.includes(true)) kept += run.filter(change => change.added).map(change => change.value).join("");
+  }
+  return kept;
+}
+
+/**
+ * The kept preimage `base`, measured to the text `written` the session's newest write of the file left, once another
+ * program's `change` is on disk: the text that change left less the session's lines (`withoutSession`), so a check
+ * measured from it reports those lines as the session's and none that program added. A deleted file leaves none. Where
+ * the session's lines are unknown (no text written, or a preimage that could not be read), the text the change left.
+ */
+function projectedBase(base: ReportBase, written: string | undefined, change: CodeRuleEdit): ReportBase {
+  if (isPerRule(base)) return base.rebased(each => projectedBase(each, written, change));
+  const left = change.generatedText;
+  if (change.deleted === true || left === undefined) return {};
+  if (written === undefined || base.previousReadError !== undefined) return { previousText: left };
+  return { previousText: withoutSession(base.previousText, written, left) };
+}
+
+/** `report` once another program's `change` of its file is on disk (`projectedBase`): measured to the text it left. */
+function projected(report: OwedReport, change: CodeRuleEdit): OwedReport {
+  return { ...report, base: projectedBase(report.base, report.written, change), written: change.generatedText };
 }
 
 type Retry = (files: Gathered[]) => Promise<void>;
@@ -326,6 +394,8 @@ export class OwedAttempt {
 
 interface OwedReport {
   readonly base: ReportBase;
+  /** The text the session's newest write of the file left, which `base` measures its lines to; none if unknown. */
+  written: string | undefined;
   /** The sources of one steer share its finding ids. The first retry takes them for the next report. */
   elsewhere?: Set<string>;
 }
@@ -412,7 +482,8 @@ export class OwedEdits {
     const sent = this.#sent.get(path);
     this.#sent.delete(path);
     const report = this.#bases.get(path)
-      ?? (sent !== undefined && (sent.discarded || this.#dropped(path, sent.file.revision) !== undefined) ? sent.report : { base: file.base });
+      ?? (sent !== undefined && (sent.discarded || this.#dropped(path, sent.file.revision) !== undefined) ? sent.report : { base: file.base, written: undefined });
+    report.written = file.edit.generatedText;
     this.#bases.set(path, report);
     return { ...file, base: report.base };
   }
@@ -504,28 +575,18 @@ export class OwedEdits {
   }
 
   /**
-   * Another program changed `files`: the lines no check reported are no longer this record's alone, so the text that
-   * program left (none for a deleted file) becomes each file's kept preimage, and that of its last steer, which the
-   * runtime may still drop: a later check of the file reports only lines written after that change. A check of the file
-   * waiting to run again still runs, and its steer is recorded against that text, so a drop of it is checked again.
+   * Another program changed `files` (each file that program's edit): each file's kept preimage, and that of its last
+   * steer, which the runtime may still drop, are projected onto the text that program left (`projectedBase`), so a
+   * later check of the file reports the session's lines there and none that program added. A check of the file waiting
+   * to run again still runs, and its steer is recorded against that text, so a drop of it is checked again.
    */
-  forgetPreimages(files: readonly Gathered[]): void {
+  projectPreimages(files: readonly Gathered[]): void {
     for (const file of files) {
-      const owed = this.#bases.get(file.edit.path);
-      if (owed !== undefined) this.#bases.set(file.edit.path, { ...owed, base: leftBy(file) });
-    }
-    this.forgetSentPreimages(files);
-  }
-
-  /**
-   * Another program changed `files`: the text it left becomes the preimage of each file's last steer, which the runtime
-   * may still drop, so a check of a dropped steer reports only lines written after that change. The file's own kept
-   * preimage stays.
-   */
-  forgetSentPreimages(files: readonly Gathered[]): void {
-    for (const file of files) {
-      const sent = this.#sent.get(file.edit.path);
-      if (sent !== undefined) this.#sent.set(file.edit.path, { ...sent, report: { ...sent.report, base: leftBy(file) } });
+      const path = file.edit.path;
+      const owed = this.#bases.get(path);
+      if (owed !== undefined) this.#bases.set(path, projected(owed, file.edit));
+      const sent = this.#sent.get(path);
+      if (sent !== undefined) this.#sent.set(path, { ...sent, report: projected(sent.report, file.edit) });
     }
   }
 
@@ -648,9 +709,13 @@ export class OwedEdits {
   }
 }
 
-/** The record the checkout's resident checks and its runs after edits share, asking `target` of their lane's drops. */
+/**
+ * The record the checkout's resident checks and its runs after edits share, asking `target` of their lane's drops. A
+ * file another program changed since its edit is checked again on the text on disk, for the session's lines it still
+ * holds, as the file-local checks do.
+ */
 export function checkoutOwedEdits(root: string, target: SteerTarget): OwedEdits {
-  return new OwedEdits(root, (path, revision) => steerDropped(target, path, revision, CHECKOUT_LANE));
+  return new OwedEdits(root, (path, revision) => steerDropped(target, path, revision, CHECKOUT_LANE), true);
 }
 
 export class RerailEditRuns implements RrRunOwner {

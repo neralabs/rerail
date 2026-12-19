@@ -13,7 +13,7 @@ import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js"
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import { editViolations, type ReportBase } from "../code-rule/edit-findings/generated-lines.js";
 import { steerByRevision, steerDropped, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
-import { asWritten, type OwedAttempt, OwedEdits, reportScope, steeringFiles, type Gathered } from "./rr-edit-runs.js";
+import { asWritten, type OwedAttempt, OwedEdits, type PerRuleBase, reportScope, steeringFiles, type Gathered } from "./rr-edit-runs.js";
 import type { RrLocalEdit, RrLocalOutcome, RrLocalPool } from "./rr-local-pool.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
 import { unchangedRules } from "./rr-rule-files.js";
@@ -121,7 +121,7 @@ function joined(results: readonly AuditResult[]): AuditResult {
 }
 
 /** After a catalog change, siblings in one program can owe different lines of the same file. */
-class MergedBase implements ReportBase {
+class MergedBase implements PerRuleBase {
   // Let any surviving line through the disk retry check. Reporting below uses each rule's actual preimage.
   readonly previousText = "";
   readonly inherited = new Map<string, ReportBase>();
@@ -133,6 +133,12 @@ class MergedBase implements ReportBase {
 
   forRule(id: string): ReportBase {
     return this.inherited.get(id) ?? this.#current;
+  }
+
+  rebased(rebase: (base: ReportBase) => ReportBase): MergedBase {
+    const merged = new MergedBase(rebase(this.#current));
+    for (const [id, base] of this.inherited) merged.inherited.set(id, rebase(base));
+    return merged;
   }
 }
 
@@ -225,9 +231,9 @@ export class RerailLocalChecks {
    * Checks `edits` (each taken by some file-local rule) via `inputFiles` on the fast-lane pool; resolves once the
    * check is recorded and any steer is delivered. Session edits whose disk text differs (`!asWritten`) keep their
    * oldest preimage in `OwedEdits` and stay deferred for retry on `turnEnded()` or the session's next write. A
-   * repository edit never reads, clears, or supersedes that preimage, so the session's lines a formatter rewrote still
-   * report. Where it changed or deleted a file, the text it left becomes the preimage of the session's last steer of
-   * that file, so a check of that steer after the runtime drops it reports none of the other program's lines.
+   * repository edit never supersedes a session check. Where it changed or deleted a file, that preimage, and that of
+   * the session's last steer of the file, are projected onto the text it left: the session's lines it still holds, and
+   * a formatter's rewrite of them, still report, and no line the other program added does.
    */
   async check(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner = "session"): Promise<void> {
     await this.#schedule(edits, revision, scope, mode, owner, undefined).all;
@@ -299,14 +305,14 @@ export class RerailLocalChecks {
   }
 
   /**
-   * Another program changed or deleted `files`: in each session program, the text it left becomes the preimage of the
-   * file's last steer (`OwedEdits.forgetSentPreimages`), so a check of that steer after the runtime drops it reports
-   * none of that program's lines as the session's.
+   * Another program changed or deleted `files`: in each session program, the file's kept preimage and that of its last
+   * steer are projected onto the text that program left (`OwedEdits.projectPreimages`), so a later check of the file
+   * reports the session's lines there, a formatter's rewrite of them included, and none that program added.
    */
   #rebaseSession(files: readonly Gathered[]): void {
     const changed = files.filter(file => file.edit.deleted === true || file.edit.generatedText !== file.edit.previousText);
     if (changed.length === 0) return;
-    for (const program of this.#programs.values()) if (program.owner === "session") program.owed.forgetSentPreimages(changed);
+    for (const program of this.#programs.values()) if (program.owner === "session") program.owed.projectPreimages(changed);
   }
 
   #split(files: Gathered[], owner: AuditOwner, matched: readonly MatchedLocalShard[], waitMs?: number): SplitLocalCheck {
