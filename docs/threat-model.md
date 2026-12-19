@@ -654,9 +654,9 @@ its daemon stopped opens nothing.
 <details>
 <summary>Mitigation and what remains</summary>
 
-A lookup probes `/healthz` in `probeDaemon` (`src/runtime/daemon-control.ts`). A hook whose daemon answers the start
-check on `POST /events` sends the capability on that socket after the same process and pipe checks. The daemon checks
-the capability and the recorded pid before it answers whether to send the event body. Every start mints a new
+A lookup probes `/healthz` in `probeDaemon` (`src/runtime/daemon-control.ts`). A hook can instead use `POST /events`
+on the recorded engine socket after the process and pipe checks. The daemon checks the request's capability and
+recorded pid before it tells the hook whether to send the event body. Every start mints a new
 capability (B1), so the one a state file or an open dashboard tab holds works only while the daemon that minted it
 runs.
 
