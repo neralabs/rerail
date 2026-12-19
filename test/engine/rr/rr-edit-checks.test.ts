@@ -654,6 +654,30 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     expect(fake.steers).toEqual([]);
   });
 
+  it("checks a session edit owed at the turn's end then, though another program changed its file first", async () => {
+    const fake = checks([rule("assert")]);
+    await warmed(fake);
+    onDisk("a.py", "assert a\n");
+    // The steer's send fails: the check waits for the turn's end to run and steer again.
+    vi.spyOn(fake.delivery, "requestSteer").mockRejectedValueOnce(new Error("send failed"));
+    const checked = fake.check(1, written("a.py", "assert a\n", ""));
+    await settled(() => expect(fake.runs).toHaveLength(2));
+    fake.runs[1]!(completed([finding("assert", "a.py", 0, 0, 8)]));
+    await checked;
+    onDisk("a.py", "assert a\nassert b\n");
+    const repository = fake.edits.check([written("a.py", "assert a\nassert b\n", "assert a\n")], 2, "touched-files", "log", "repository");
+    const found = completed([finding("assert", "a.py", 0, 0, 8), finding("assert", "a.py", 1, 9, 17)]);
+    await settled(() => expect(fake.runs).toHaveLength(3));
+    fake.runs[2]!(found);
+    await repository;
+    fake.edits.turnEnded();
+    await settled(() => expect(fake.runs).toHaveLength(4));
+    fake.runs[3]!(found);
+    await settled(() => expect(fake.steers.map(s => s.metadata)).toMatchObject([{
+      revision: 1, scope: ["a.py"], generatedEdit: { violations: [{ path: "a.py", span: { startLine: 0 } }, { path: "a.py", span: { startLine: 1 } }] },
+    }]));
+  });
+
   it("reports nothing once the session's checks end", async () => {
     const assert = rule("assert");
     const fake = checks([assert]);

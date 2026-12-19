@@ -498,6 +498,14 @@ export class OwedEdits {
   }
 
   /**
+   * Another program changed `files`: the lines no check reported are no longer this record's alone, so each file's kept
+   * preimage goes. A check of the file waiting to run again still runs.
+   */
+  forgetPreimages(files: readonly Gathered[]): void {
+    for (const file of files) this.#bases.delete(file.edit.path);
+  }
+
+  /**
    * How a check that gave no findings ends: `superseded` once a newer write owns every file, else `completed` when each
    * failure is a coverage gap (a wait or a budget kill, decision 0781 section 5), else `failed`.
    */
