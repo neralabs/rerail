@@ -1383,6 +1383,8 @@ Minor ways another OS user on the same machine could see Rerail's secrets or sta
   listens in a `run` folder beside its database under the 0700 Rerail home (`chooseEngineSocketPath`) and records the
   path in `daemon.json` for hooks. Start fails only if no folder is usable, naming each folder, why it was refused,
   and who must remove it.
+- **Compile cache** of the Claude Code hook and launched daemons lives in `tmpdir()/rerail-<uid>/node-compile-cache/`,
+  only while that folder passes the socket's checks, else none (`src/runtime/daemon/compile-cache.ts`).
 - **Error text.** `app.onError` returns a generic error and logs the detail.
 
 </details>
