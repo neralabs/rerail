@@ -1,0 +1,9 @@
+name = "upgrade-proofs"
+defaultTargets = ["UpgradeProofs"]
+
+[[lean_lib]]
+name = "UpgradeProofs"
+
+[[lean_exe]]
+name = "semver-diff"
+root = "SemverDiff"
