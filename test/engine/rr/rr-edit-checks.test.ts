@@ -654,7 +654,7 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     expect(fake.steers).toEqual([]);
   });
 
-  it("checks a session edit owed at the turn's end then, though another program changed its file first", async () => {
+  it("checks a session edit owed at the turn's end then, though another program changed its file first, and again once that steer is dropped", async () => {
     const fake = checks([rule("assert")]);
     await warmed(fake);
     onDisk("a.py", "assert a\n");
@@ -673,9 +673,38 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     fake.edits.turnEnded();
     await settled(() => expect(fake.runs).toHaveLength(4));
     fake.runs[3]!(found);
-    await settled(() => expect(fake.steers.map(s => s.metadata)).toMatchObject([{
-      revision: 1, scope: ["a.py"], generatedEdit: { violations: [{ path: "a.py", span: { startLine: 0 } }, { path: "a.py", span: { startLine: 1 } }] },
-    }]));
+    const lines = { violations: [{ path: "a.py", span: { startLine: 0 } }, { path: "a.py", span: { startLine: 1 } }] };
+    await settled(() => expect(fake.steers.map(s => s.metadata)).toMatchObject([{ revision: 1, scope: ["a.py"], generatedEdit: lines }]));
+    // The runtime drops that steer: the next turn's end checks the file again and steers at its revision now.
+    fake.drops.drop(fake.steers[0]!.metadata);
+    fake.edits.turnEnded();
+    await settled(() => expect(fake.runs).toHaveLength(5));
+    fake.runs[4]!(found);
+    await settled(() => expect(fake.steers[1]?.metadata).toMatchObject({ revision: 2, scope: ["a.py"], generatedEdit: lines }));
+  });
+
+  it("reports none of another program's lines when the session writes a file again after its queued steer was dropped", async () => {
+    const fake = checks([rule("assert")], "ai-output");
+    await warmed(fake);
+    onDisk("a.py", "x = 1\nassert y\n");
+    const first = fake.check(1, written("a.py", "x = 1\nassert y\n", "x = 1\n"));
+    await settled(() => expect(fake.runs).toHaveLength(2));
+    fake.runs[1]!(completed([finding("assert", "a.py", 1, 6, 14)]));
+    await first;
+    onDisk("a.py", "x = 1\nassert y\nassert ext\n");
+    const repository = fake.edits.check([written("a.py", "x = 1\nassert y\nassert ext\n", "x = 1\nassert y\n")], 2, "ai-output", "log", "repository");
+    const found = completed([finding("assert", "a.py", 1, 6, 14), finding("assert", "a.py", 2, 15, 25)]);
+    await settled(() => expect(fake.runs).toHaveLength(3));
+    fake.runs[2]!(found);
+    await repository;
+    // The runtime drops the session's steer as the other program's change moved the file on; the session writes it again.
+    fake.drops.drop(fake.steers[0]!.metadata);
+    onDisk("a.py", "x = 1\nassert y\nassert ext\ny = 2\n");
+    const next = fake.check(3, written("a.py", "x = 1\nassert y\nassert ext\ny = 2\n", "x = 1\nassert y\nassert ext\n"));
+    await settled(() => expect(fake.runs).toHaveLength(4));
+    fake.runs[3]!(found);
+    await next;
+    expect(fake.finished.at(-1)).toMatchObject({ status: "completed", violations: [] });
   });
 
   it("reports nothing once the session's checks end", async () => {

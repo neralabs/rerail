@@ -498,11 +498,21 @@ export class OwedEdits {
   }
 
   /**
-   * Another program changed `files`: the lines no check reported are no longer this record's alone, so each file's kept
-   * preimage goes. A check of the file waiting to run again still runs.
+   * Another program changed `files`: the lines no check reported are no longer this record's alone, so the text that
+   * program left (none for a deleted file) becomes each file's kept preimage, and that of its last steer, which the
+   * runtime may still drop: a later check of the file reports only lines written after that change. A check of the file
+   * waiting to run again still runs, and its steer is recorded against that text, so a drop of it is checked again.
    */
   forgetPreimages(files: readonly Gathered[]): void {
-    for (const file of files) this.#bases.delete(file.edit.path);
+    for (const file of files) {
+      const path = file.edit.path;
+      const left = file.edit.generatedText;
+      const base: ReportBase = left === undefined ? {} : { previousText: left };
+      const owed = this.#bases.get(path);
+      if (owed !== undefined) this.#bases.set(path, { ...owed, base });
+      const sent = this.#sent.get(path);
+      if (sent !== undefined) this.#sent.set(path, { ...sent, report: { ...sent.report, base } });
+    }
   }
 
   /**
