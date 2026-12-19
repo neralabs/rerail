@@ -1,11 +1,13 @@
 /**
  * Filesystem fault points for the upgrade path's property tests. {@link crashes} counts intercepted synchronous
- * `node:fs` calls and throws {@link Crash} at one of them and at later intercepted changes, so intercepted cleanup
+ * `node:fs` calls and throws {@link Crash} at one of them and at later intercepted calls, so intercepted cleanup
  * cannot keep writing. A failing write may put down a prefix of its text first.
  *
- * Only the sync calls in `CHANGES` and selected `openSync` reads are modelled. Completed calls are treated as durable
- * and renames as atomic; async/native-addon writes, SQLite WAL, fsync ordering, concurrent writers and real
- * process kills or power loss are not modelled.
+ * Only the sync calls in `CHANGES` and `openSync` reads inside `reads` (excluding `.git/` folders) are modelled. When
+ * `reads` is non-empty, calls touching only paths outside `reads` or under `.git/` (and fd calls on file descriptors
+ * opened outside `reads` or by unmodelled read-only opens) are not crash points and pass through even after a crash.
+ * Completed calls are treated as durable and renames as atomic; async/native-addon writes, SQLite WAL, fsync ordering,
+ * concurrent writers and real process kills or power loss are not modelled.
  *
  * The test file must spy on `node:fs` (`vi.mock("node:fs", { spy: true })`), so every module's imports of it are the
  * spies this replaces.
@@ -75,10 +77,11 @@ const FD_CHANGES = new Set<Change>(["appendFileSync", "fchmodSync", "writeFileSy
 
 /**
  * Runs `run` with the file system changes of `fs` (the spied `node:fs`) counted, dying at point `at` (0-based) when
- * it is given; a read of a file under one of `reads` is a point too. When `reads` is non-empty, calls touching only
- * paths outside `reads` (such as the test runner's own ambient temp home) are passed through uncounted so cold-vs-warm
- * runner caches do not shift crash indices. A write that dies with `partial` puts the first half of its text down
- * first. Returns what `run` returned (undefined when it died) and the points it passed.
+ * it is given; a read of a file under one of `reads` (outside `.git/`) is a point too. When `reads` is non-empty,
+ * calls touching only paths outside `reads` or under `.git/` (such as the test runner's own ambient temp home, plus fd
+ * operations on descriptors opened there) pass through uncounted even after a crash, so cold-vs-warm runner caches do
+ * not shift crash indices. A write that dies with `partial` puts the first half of its text down first. Returns what
+ * `run` returned (undefined when it died) and the points it passed.
  */
 export async function crashes<T>(
   fs: typeof Fs,

@@ -144,7 +144,7 @@ function installPacks(home: string, packIds: readonly string[], packCopy?: PackC
   const coreVersion = runningCoreVersion();
   const refreshFolder = join(home, PACK_REFRESH_FOLDER);
   mkdirSync(refreshFolder, { recursive: true });
-  writeFileSync(join(refreshFolder, `${encodeURIComponent(coreVersion)}.json`), `${JSON.stringify({ coreVersion, refreshedAt: SEED_NOW }, null, 2)}\n`);
+  writeFileSync(join(refreshFolder, `${encodeURIComponent(coreVersion)}.json`), `${JSON.stringify({ coreVersion })}\n`);
 }
 
 /**
