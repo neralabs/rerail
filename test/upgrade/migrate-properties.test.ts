@@ -251,10 +251,27 @@ function losses(
   return found;
 }
 
+/** Replaces raw, POSIX-slash, and JSON-escaped occurrences of `state.root` and `state.home` (for Windows `\\` paths). */
+function redactPaths(text: string, state: Pick<State, "root" | "home">): string {
+  const pairs: readonly [string, string][] = [
+    [JSON.stringify(state.root).slice(1, -1), "<root>"],
+    [JSON.stringify(state.home).slice(1, -1), "<home>"],
+    [state.root.replaceAll("\\", "/"), "<root>"],
+    [state.home.replaceAll("\\", "/"), "<home>"],
+    [state.root, "<root>"],
+    [state.home, "<home>"],
+  ];
+  let out = text;
+  for (const [needle, token] of pairs) out = out.replaceAll(needle, token);
+  return out;
+}
+
 /** A report with what differs between two runs elsewhere taken out: the folders, and the backup's name. */
-function comparable(document: MigrationDocument, state: State): string {
-  return JSON.stringify({ ...document, home: "<home>", repository: "<root>", backup: document.backup === null ? null : "<backup>" })
-    .replaceAll(state.root, "<root>").replaceAll(state.home, "<home>");
+function comparable(document: MigrationDocument, state: Pick<State, "root" | "home">): string {
+  return JSON.stringify(
+    { ...document, home: "<home>", repository: "<root>", backup: document.backup === null ? null : "<backup>" },
+    (_key, value) => (typeof value === "string" ? redactPaths(value, state) : value),
+  );
 }
 
 /** The state's repository, home and database rows, its folders written as `<root>` and `<home>` so states compare. */
@@ -272,7 +289,7 @@ function snapshot(state: State, normalizeSyncTime = false): { tree: Tree; home: 
   } finally {
     database.close();
   }
-  const placed = (row: string): string => row.replaceAll(state.root, "<root>").replaceAll(state.home, "<home>");
+  const placed = (row: string): string => redactPaths(row, state);
   return { tree: readTree(state.root), home: homeTree(state.home), rows: Object.fromEntries(Object.entries(rows).map(([table, list]) => [table, list.map(placed).sort()])) };
 }
 
@@ -293,6 +310,41 @@ describe("the no-loss oracle rejects lying reports", () => {
     const after = { tree: {}, home: { "rules/kept.json": '{"id":"other"}' }, rows: database };
     const lost = losses(state, before, after, [{ kind: "rule", id: "kept", outcome: "move", to: "/home/rules/kept.json", applied: true }]);
     expect(lost.some(line => line.includes("destination does not hold its id"))).toBe(true);
+  });
+
+  it("redacts Windows backslash root and home paths inside comparable reports", () => {
+    const first = { root: String.raw`D:\a\_temp\run-1\app`, home: String.raw`D:\a\_temp\run-1\home` };
+    const second = { root: String.raw`D:\a\_temp\run-2\app`, home: String.raw`D:\a\_temp\run-2\home` };
+    const doc = (where: typeof first): MigrationDocument => ({
+      schema: "rerail.migrate/1",
+      applied: true,
+      repositoryFiles: true,
+      home: where.home,
+      repository: where.root,
+      backup: `${where.home}\\backups\\migrate-1`,
+      pending: false,
+      repositoryPending: false,
+      refused: [],
+      steps: [{
+        step: "configuration",
+        title: "Configuration",
+        scope: "repository",
+        pending: true,
+        lines: [`Saved in ${where.home}\\rules`],
+        files: [{ path: `${where.root}\\.rerail\\rerail.json`, action: "write", diff: "" }],
+        database: false,
+        items: [],
+        questions: [],
+        applied: true,
+        converged: true,
+        result: [],
+        waiting: null,
+        stopped: null,
+      }],
+    });
+    const rendered = comparable(doc(first), first);
+    expect(rendered).toBe(comparable(doc(second), second));
+    expect(rendered).not.toContain("run-1");
   });
 
   it.each(["row", "file"] as const)("checks symbolic home retention against the actual %s", location => {
