@@ -1,4 +1,4 @@
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -35,9 +35,13 @@ afterEach(() => {
   clients.clear();
 });
 
-function live(databasePath: string): number {
+function connections(databasePath: string): Database.Database[] {
   const file = realpathSync.native(databasePath);
-  return [...clients].filter(client => client.open && !client.memory && realpathSync.native(client.name) === file).length;
+  return [...clients].filter(client => client.open && !client.memory && realpathSync.native(client.name) === file);
+}
+
+function live(databasePath: string): number {
+  return connections(databasePath).length;
 }
 
 function failCatalogClose() {
@@ -144,14 +148,34 @@ it("opens the API's handle, session store and audit controls on the record write
     health: () => ({ pid: process.pid, database: { path, exists: true }, native: { ok: true } }),
     origin: () => "http://127.0.0.1:1",
   });
+  function read() {
+    stores.reader.session("s");
+    stores.audits.list();
+    stores.preferences().list();
+  }
   try {
-    stores.database();
-    stores.sessionStore();
+    read();
+    expect(existsSync(path)).toBe(false);
+    const store = stores.sessionStore();
+    store.openSession({ host: "claude-code", sessionId: "s", cwd: "/work" }, 1_000);
     stores.auditControls();
-    expect(live(path)).toBe(1);
+    read();
+    stores.preferences().upsert({ host: "", repository: "", presence: "silent" });
+    // Only the change feed's observer must see commits from another connection.
+    const versions = () => connections(path).map(client => client.pragma("data_version", { simple: true }));
+    for (const eventId of ["e1", "e2"]) {
+      const observed = stores.dataVersion();
+      const before = versions();
+      store.append({ sessionId: "s", eventId, kind: "user-prompt", observedAt: 2_000, payload: { text: "edit" } });
+      read();
+      expect(stores.dataVersion()).not.toBe(observed);
+      expect(versions().filter((version, i) => version !== before[i])).toHaveLength(1);
+      expect(live(path)).toBe(2);
+    }
   } finally {
     stores.close();
   }
+  expect(live(path)).toBe(0);
 });
 
 it("makes a record asked inside a transaction on the shared connection once that transaction ends", async () => {

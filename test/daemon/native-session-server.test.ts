@@ -7,14 +7,14 @@ import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { queryObjects } from "node:v8";
 import Database from "better-sqlite3";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import type { RerailDaemon } from "../../src/daemon/index.js";
 import { DeliveryWait } from "../../src/daemon/delivery-wait.js";
 import { NativeSessionServer } from "../../src/daemon/native-session-server.js";
 import { NativeSessionClient } from "../../src/harness/index.js";
 import { RerailRuntime, SqliteSessionReader } from "../../src/runtime/index.js";
-import { CodeRuleBridge, RepositoryWorktreeWalks, SqliteAuditStore } from "../../src/engine/index.js";
+import { CheckoutCatalogs, CodeRuleBridge, RepositoryWorktreeWalks, SqliteAuditStore } from "../../src/engine/index.js";
 import { closeNativeTestDaemons, startNativeTestDaemon } from "../support/native-daemon.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { startTestRepository, stopTestRepository } from "../support/started-repository.js";
@@ -45,6 +45,29 @@ describe("NativeSessionServer request boundary", () => {
       workspaceRoot: join(root, "other"), sessionId: "s", host: "omp", operation: "close",
     })).rejects.toThrow("native workspace mismatch");
     await server.close();
+  });
+
+  it("keeps the native session's conversation catalog cache across recorded events", async () => {
+    root = await mkdtemp(join(tmpdir(), "rerail-native-server-"));
+    vi.stubEnv("RERAIL_HOME", join(root, "home"));
+    const databasePath = join(root, "rerail.sqlite");
+    startTestRepository(root, databasePath);
+    server = new NativeSessionServer({ workspaceRoot: root, modelPath: resolve("model"), databasePath });
+    const session = { workspaceRoot: root, sessionId: "s", host: "omp" };
+    const opened = vi.spyOn(CheckoutCatalogs.prototype, "conversationRules");
+    try {
+      await server.handle({ ...session, operation: "initialize", entries: [] });
+      const catalog = opened.mock.contexts[0];
+      assert(catalog instanceof CheckoutCatalogs);
+      const client = catalog.database.$client;
+      const version = client.pragma("data_version", { simple: true });
+      await server.handle({ ...session, operation: "ingest", event: { kind: "user-prompt", sessionId: "s", eventId: "p", text: "hi" } });
+      expect(client.pragma("data_version", { simple: true })).toBe(version);
+      await server.close();
+      expect(client.open).toBe(false);
+    } finally {
+      opened.mockRestore();
+    }
   });
 
   it("counts acknowledged steers once in the session HUD", async () => {
