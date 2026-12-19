@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { type EncodingOption, mkdirSync, type PathLike, realpathSync, writeFileSync } from "node:fs";
+import { type EncodingOption, mkdirSync, type PathLike, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { chmod, mkdtemp, mkdir, readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -64,6 +64,17 @@ function closeAfterTest<T extends { close(): void }>(connection: T): T {
   return connection;
 }
 
+/** The owner (`dbstat`) of each page `path`'s WAL holds, sorted: the pages the commits since its last reset wrote. */
+function walPageOwners(database: Database.Database, path: string): string[] {
+  const owners = new Map((database.prepare("SELECT pageno, name FROM dbstat").all() as Array<{ pageno: number; name: string }>).map(row => [row.pageno, row.name]));
+  const pageSize = database.pragma("page_size", { simple: true }) as number;
+  const wal = readFileSync(`${path}-wal`);
+  const pages: string[] = [];
+  // A 32-byte header, then each frame: 24 bytes whose first four name its page, then the page.
+  for (let at = 32; at < wal.length; at += 24 + pageSize) pages.push(owners.get(wal.readUInt32BE(at)) ?? `page ${wal.readUInt32BE(at)}`);
+  return pages.sort();
+}
+
 async function hudFixture(sessionId: string) {
   const root = await temporaryDirectory();
   const path = defaultRerailDatabasePath();
@@ -117,6 +128,39 @@ describe("SQLite session persistence", () => {
     expect(decoded.count).toBe(1n);
     expect(decoded.self).toBe(decoded);
     database.close();
+  });
+
+  // Each page a commit writes is a WAL frame. An event of a kind no read finds by kind writes its row (its payload's
+  // text once, past one page here), its duplicate key and its place in the session, the event numbers' counter, and the
+  // file's first page, which the new page's allocation changes.
+  it("writes a recorded event's row with its payload once, its key, its place in the session and nothing of its kind", async () => {
+    const root = await temporaryDirectory();
+    const path = join(root, "rerail.sqlite");
+    const store = closeAfterTest(new SqliteSessionStore(path));
+    store.openSession({ host: "omp", sessionId: "session-1", cwd: "/workspace" }, 100);
+    store.append({ sessionId: "session-1", eventId: "event-1", kind: "call", observedAt: 110, payload: { tool: "read" } });
+    const database = closeAfterTest(new Database(path));
+    database.pragma("wal_checkpoint(TRUNCATE)");
+    store.append({ sessionId: "session-1", eventId: "event-2", kind: "result", observedAt: 120, payload: { output: "x".repeat(6000) } });
+    expect(walPageOwners(database, path)).toEqual(["events", "events", "events_session_event", "events_session_sequence", "sqlite_schema", "sqlite_sequence"]);
+  });
+
+  it("reads a session's newest coverage, before each one it records, through the index of the kinds read by kind", async () => {
+    const { store, session } = await hudFixture("covered");
+    store.openSession(session);
+    const reads = vi.spyOn(Object.getPrototypeOf(closeAfterTest(new Database(":memory:")).prepare("SELECT 1")) as Database.Statement, "get");
+    let calls: Array<{ statement: Database.Statement; params: unknown[] }> = [];
+    try {
+      store.recordRuleCoverage(session, { repositoryId: "repository", ownerCheckoutPaths: [], activeRuleCount: 1, ruleSignature: "signature" });
+      calls = reads.mock.contexts.map((statement, index) => ({ statement: statement as Database.Statement, params: reads.mock.calls[index]! }));
+    } finally {
+      reads.mockRestore();
+    }
+    // Read once to skip an unchanged coverage, and once more under the write lock.
+    const plans = calls.filter(({ params }) => params.includes("rule-coverage"))
+      .map(({ statement, params }) => (statement.database.prepare(`EXPLAIN QUERY PLAN ${statement.source}`).all(...params) as Array<{ detail: string }>)
+        .map(step => step.detail).join(" | "));
+    expect(plans).toEqual(Array(2).fill("SEARCH events USING INDEX events_session_kind_sequence (session_id=? AND kind=?)"));
   });
 
   it("creates a private session store directory without changing caller-owned parent permissions", async ({ skip }) => {

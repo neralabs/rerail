@@ -498,7 +498,7 @@ describe("source-scoped steers", () => {
       const database = new Database(join(store, "rerail.sqlite"), { readonly: true });
       try {
         return database.prepare<[string], { payloadJson: string; bytes: number }>(
-          "SELECT payload_json AS payloadJson, length(payload_json) + length(payload_v8) AS bytes FROM events WHERE session_id = ? AND kind = 'source-discovery-gap' ORDER BY sequence",
+          "SELECT payload_json AS payloadJson, length(payload_json) + ifnull(length(payload_v8), 0) AS bytes FROM events WHERE session_id = ? AND kind = 'source-discovery-gap' ORDER BY sequence",
         ).all(session.sessionId).map(row => ({ payload: JSON.parse(row.payloadJson) as unknown, bytes: row.bytes }));
       } finally {
         database.close();

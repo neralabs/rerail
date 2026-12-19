@@ -25,7 +25,7 @@ import { listRepositoryRules } from "../engine/catalog/rule-configuration.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { sessionRuleCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
 import { recordedRuleFiles } from "../engine/catalog/repository-rules/recorded-rules.js";
-import { checkouts, events, repositories, ruleAttachments, sessions } from "../engine/storage/schema.js";
+import { checkouts, events, eventsOfKind, repositories, ruleAttachments, sessions } from "../engine/storage/schema.js";
 import { holdsTable } from "../engine/storage/table-probe.js";
 import { clearSetupReview } from "../engine/catalog/setup-review.js";
 import { ADAPTER_CAPABILITIES, type RerailHost } from "../engine/adapter-contract.js";
@@ -504,7 +504,7 @@ export function startSetUpRepository(database: RerailDatabase, checkout: Checkou
 function sessionSteeredRules({ database, log }: EventSource, host: RerailHost, sessionId: string): string[] {
   const receipts = database.select({ eventId: events.eventId, payloadJson: events.payloadJson })
     .from(events).innerJoin(sessions, eq(sessions.sessionId, events.sessionId))
-    .where(and(eq(events.sessionId, sessionId), eq(sessions.host, host), eq(events.kind, "steering-delivered")))
+    .where(and(eq(events.sessionId, sessionId), eq(sessions.host, host), eventsOfKind("steering-delivered")))
     .orderBy(asc(events.sequence)).all();
   return [...new Set(receipts.flatMap(({ eventId, payloadJson }) => {
     const ruleIds = storedReceiptRuleIds(payloadJson);

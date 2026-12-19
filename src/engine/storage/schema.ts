@@ -428,6 +428,18 @@ export const sessions = sqliteTable(
   ],
 );
 
+/**
+ * The event kinds a read finds by session and kind. `events_session_kind_sequence` holds only these, so the other
+ * events, nearly every one a session records, write no page of it. SQLite takes a partial index only for a query that
+ * holds the index's condition as written, so a read by kind goes through `eventOfKind`.
+ */
+export const EVENT_KINDS_READ_BY_KIND = [
+  "code-rules-pending", "events-dropped", "events-lost", "ignore-rules-changed", "ignored-edit", "rule-coverage",
+  "source-discovery-gap", "source-discovery-pending", "steering-delivered",
+] as const;
+export type EventKindReadByKind = (typeof EVENT_KINDS_READ_BY_KIND)[number];
+const KINDS_READ_BY_KIND = sql.raw(EVENT_KINDS_READ_BY_KIND.map(kind => `'${kind}'`).join(", "));
+
 export const events = sqliteTable(
   "events",
   {
@@ -438,14 +450,20 @@ export const events = sqliteTable(
     observedAt: integer("observed_at").notNull(),
     /** Stable JSON form of the payload; `{ "encoding": "node:v8" }` when it was not JSON-representable. */
     payloadJson: text("payload_json").notNull(),
+    /** The payload's `node:v8` copy, written only when `payload_json` does not read back as the whole payload. */
     payloadV8: blob("payload_v8", { mode: "buffer" }),
   },
   table => [
     unique("events_session_event").on(table.sessionId, table.eventId),
     index("events_session_sequence").on(table.sessionId, table.sequence),
-    index("events_session_kind_sequence").on(table.sessionId, table.kind, table.sequence),
+    index("events_session_kind_sequence").on(table.sessionId, table.kind, table.sequence).where(sql`${table.kind} IN (${KINDS_READ_BY_KIND})`),
   ],
 );
+
+/** The events of `kinds`, with the condition of `events_session_kind_sequence` (`EVENT_KINDS_READ_BY_KIND`). */
+export function eventsOfKind(...kinds: [EventKindReadByKind, ...EventKindReadByKind[]]): SQL {
+  return sql`${inArray(events.kind, kinds)} AND ${events.kind} IN (${KINDS_READ_BY_KIND})`;
+}
 
 /**
  * Loose association from a session to an external reference (git branch,

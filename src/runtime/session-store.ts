@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { deserialize, serialize } from "node:v8";
 import { and, asc, count, desc, eq, gt, gte, inArray, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
@@ -19,14 +20,14 @@ import { flushRecordWrites, openRecordWriter, type RecordWrite, type RecordWrite
 import { nameOnce, type StoredListLog } from "../engine/storage/stored-list.js";
 import { ruleConfigurationSignature } from "../engine/catalog/rule-configuration.js";
 import type { RuleCatalog } from "../engine/catalog/repository-model.js";
-import { auditClaimants, audits, auditViolations, checkouts, events, inRepositories, ownedByRepository, ruleViolationRollup, sessionInCheckout, sessions, sessionsMatchingScope, steerFeedback, workLinks, type WorkLinkRow } from "../engine/storage/schema.js";
+import { auditClaimants, audits, auditViolations, checkouts, events, eventsOfKind, inRepositories, ownedByRepository, ruleViolationRollup, sessionInCheckout, sessions, sessionsMatchingScope, steerFeedback, workLinks, type WorkLinkRow } from "../engine/storage/schema.js";
 import { violationIdentity } from "../engine/storage/audit-history.js";
 import { stableJsonText } from "../engine/stable-json.js";
 import { scrubSecrets } from "../engine/secret-scrub.js";
 import type { DroppedEvents, LostEvent, LostEvents } from "./session-state.js";
 import { eventNumbersBehindRemotes, keepEventNumbersPastRemotes } from "./remote-cursors.js";
 import { SteerReceiptSchema, type SteerReceipt } from "./event-protocol.js";
-import { payloadText } from "../engine/storage/damage/event-payload.js";
+import { payloadText, V8_ONLY_PAYLOAD } from "../engine/storage/damage/event-payload.js";
 import { conflictFooter, type ConflictFooter } from "./merge-assist/notes.js";
 import { mergeAssistExperimentEnabled } from "../engine/experimental-features.js";
 import { physicalPath, withinCheckout } from "../engine/catalog/checkout-control.js";
@@ -177,7 +178,7 @@ const RULE_NAMED = sql`typeof(rule.key) = 'integer' AND rule.type = 'text'`;
  */
 const LAST_STEER_SENT = sql`(
   SELECT max(${events.observedAt}) FROM ${events}, ${receiptRules(sql`json_valid(${events.payloadJson})`)}
-  WHERE ${events.sessionId} = note.session_id AND ${events.kind} = 'steering-delivered'
+  WHERE ${events.sessionId} = note.session_id AND ${eventsOfKind("steering-delivered")}
     AND ${events.observedAt} <= note.recorded_at AND ${RULE_NAMED} AND rule.value = note.rule_id)`;
 
 /**
@@ -249,7 +250,7 @@ const sessionFindings = (session: SQL, scope: Scope, checkout?: string) => sql`(
 const steerTotal = (where: SQL) => sql`(
   SELECT coalesce(sum(CASE WHEN json_valid(${events.payloadJson})
     THEN max(1, coalesce(json_array_length(${events.payloadJson}, '$.ruleIds'), 0)) ELSE 0 END), 0)
-  FROM ${events} WHERE ${events.kind} = 'steering-delivered' AND ${where})`;
+  FROM ${events} WHERE ${eventsOfKind("steering-delivered")} AND ${where})`;
 
 /** How many steers reached `session`'s coding agent (`steerTotal`). */
 const steerCount = (session: SQL) => steerTotal(sql`${events.sessionId} = ${session}`);
@@ -369,7 +370,7 @@ const deliveredAudits = (receipts: SQL | undefined, valid: SQL) => {
 
 /** Each audit and rule of `session` whose steer reached the coding agent (`deliveredAudits`). */
 const deliveredSteersOf = (session: SQL) => deliveredAudits(
-  sql`${events.sessionId} = ${session} AND ${events.kind} = 'steering-delivered'`, sql`json_valid(${events.payloadJson})`);
+  sql`${events.sessionId} = ${session} AND ${eventsOfKind("steering-delivered")}`, sql`json_valid(${events.payloadJson})`);
 
 /**
  * How many steered violations of `session` a steer reached the coding agent for: the violations of each audit and rule
@@ -405,7 +406,7 @@ export function violationOutcomeQuery({ outcome }: {
     const notes = and(scoped(sql`note.session_id`), ruleId === null ? undefined : sql`note.rule_id = ${ruleId}`) ?? sql`1 = 1`;
     const declined = sql`SELECT ${DECLINED_AUDIT} AS auditId, note.rule_id AS ruleId FROM ${steerFeedback} note WHERE ${notes}`;
     if (outcome === "declined") return { kind: outcome, declined };
-    const receipts = and(eq(events.kind, "steering-delivered"), scoped(sql`${events.sessionId}`), ruleId === null ? undefined : sql`rule.value = ${ruleId}`);
+    const receipts = and(eventsOfKind("steering-delivered"), scoped(sql`${events.sessionId}`), ruleId === null ? undefined : sql`rule.value = ${ruleId}`);
     return { kind: outcome, declined, delivered: deliveredAudits(receipts, sql`json_valid(${events.payloadJson})`) };
   };
   return { outcomeFilter };
@@ -649,7 +650,7 @@ function listDiscoveryGaps(database: RerailDatabase, sessionId: string, limit: n
   return database
     .select({ observedAt: events.observedAt, payloadJson: events.payloadJson })
     .from(events)
-    .where(and(eq(events.sessionId, sessionId), eq(events.kind, "source-discovery-gap"), more ? undefined : ne(events.eventId, MORE_DISCOVERY_GAPS_EVENT)))
+    .where(and(eq(events.sessionId, sessionId), eventsOfKind("source-discovery-gap"), more ? undefined : ne(events.eventId, MORE_DISCOVERY_GAPS_EVENT)))
     .orderBy(asc(events.sequence))
     .limit(limit)
     .all()
@@ -767,7 +768,7 @@ const hudTrackingPayloadSchema = z.object({ complete: z.boolean().optional() });
 /** The newest rule coverage of session `sessionId`; undefined when it has none, or that event reads with no payload. */
 function hudCoverage(source: EventSource, sessionId: string): CoveragePayload | undefined {
   const row = source.database.select({ eventId: events.eventId, payloadJson: events.payloadJson }).from(events)
-    .where(and(eq(events.sessionId, sessionId), eq(events.kind, "rule-coverage"))).orderBy(desc(events.sequence)).limit(1).get();
+    .where(and(eq(events.sessionId, sessionId), eventsOfKind("rule-coverage"))).orderBy(desc(events.sequence)).limit(1).get();
   return storedPayload(source, sessionId, row, coveragePayloadSchema);
 }
 
@@ -812,7 +813,7 @@ function trackedFromStart(source: EventSource, sessionId: string): boolean {
  * `ruleIds` is no list. A receipt whose text is no JSON is not counted, and is named once (`readPastDamage`).
  */
 function steeringCount(source: EventSource, sessionId: string): number {
-  const receipts = and(eq(events.sessionId, sessionId), eq(events.kind, "steering-delivered"));
+  const receipts = and(eq(events.sessionId, sessionId), eventsOfKind("steering-delivered"));
   return readPastDamage(source, receipts, valid => source.database.select({
     total: sql<number>`coalesce(sum(CASE WHEN ${valid} THEN max(1, coalesce(json_array_length(${events.payloadJson}, '$.ruleIds'), 0)) ELSE 0 END), 0)`,
   }).from(events).where(receipts).get()!.total);
@@ -1241,7 +1242,7 @@ export class SqliteSessionStore {
   }
 }
 
-type EventRow = typeof events.$inferInsert & { eventId: string; payloadJson: string; payloadV8: Buffer };
+type EventRow = typeof events.$inferInsert & { eventId: string; payloadJson: string; payloadV8: Buffer | null };
 
 /** The event a steer's receipt is recorded as: its id is the receipt's, so a receipt recorded twice counts once. */
 function steerEvent(session: AdapterSession, receiptId: string, ruleIds: readonly string[]): SessionEvent {
@@ -1253,14 +1254,24 @@ function steerEvent(session: AdapterSession, receiptId: string, ruleIds: readonl
  * and its id, where it has none, made now: a write that waits for the lock is made later with both.
  */
 function eventRow(event: SessionEvent, happenedAt?: number): EventRow {
+  const payloadJson = payloadText(event.payload);
   return {
     sessionId: event.sessionId,
     eventId: event.eventId ?? randomUUID(),
     kind: event.kind,
     observedAt: event.observedAt ?? happenedAt ?? Date.now(),
-    payloadJson: payloadText(event.payload),
-    payloadV8: serialize(event.payload),
+    payloadJson,
+    payloadV8: binaryCopy(event.payload, payloadJson),
   };
+}
+
+/**
+ * The payload's `node:v8` copy, only where its text does not read back as the whole payload (a BigInt, a circular
+ * value, a Date, a member set to undefined): a text that does holds all of it, and a second copy would double the row
+ * and the pages each event writes.
+ */
+function binaryCopy(payload: unknown, payloadJson: string): Buffer | null {
+  return payloadJson !== V8_ONLY_PAYLOAD && isDeepStrictEqual(JSON.parse(payloadJson), payload) ? null : serialize(payload);
 }
 
 /**
@@ -1300,7 +1311,7 @@ function uncountedLostEvents(database: RerailDatabase, sessionId: string, lost: 
 /** The event the session's newest record of lost events names (one read on `events_session_kind_sequence`). */
 function newestLostEventsEnd(database: RerailDatabase, sessionId: string): string | undefined {
   const row = database.select({ eventId: events.eventId }).from(events)
-    .where(and(eq(events.sessionId, sessionId), eq(events.kind, LOST_EVENTS_KIND)))
+    .where(and(eq(events.sessionId, sessionId), eventsOfKind(LOST_EVENTS_KIND)))
     .orderBy(desc(events.sequence)).limit(1).get();
   return row?.eventId.slice(LOST_EVENTS_ID.length);
 }
@@ -1314,12 +1325,12 @@ function holdsEvent(database: RerailDatabase, sessionId: string, eventId: string
 /** The payload of the session's latest rule coverage event, as stored. */
 function latestCoverage(database: RerailDatabase, sessionId: string): string | undefined {
   return database.select({ payloadJson: events.payloadJson }).from(events)
-    .where(and(eq(events.sessionId, sessionId), eq(events.kind, "rule-coverage")))
+    .where(and(eq(events.sessionId, sessionId), eventsOfKind("rule-coverage")))
     .orderBy(desc(events.sequence)).limit(1).get()?.payloadJson;
 }
 
 function rowBytes(row: EventRow): number {
-  return row.payloadJson.length + row.payloadV8.byteLength;
+  return row.payloadJson.length + (row.payloadV8?.byteLength ?? 0);
 }
 
 /**
@@ -1427,7 +1438,7 @@ export class SqliteSessionReader {
   gaps(sessionId: string): SessionGaps {
     const database = this.#database.open();
     if (database === undefined) return { ...NO_GAPS };
-    const counts = and(eq(events.sessionId, sessionId), inArray(events.kind, ["events-dropped", LOST_EVENTS_KIND]));
+    const counts = and(eq(events.sessionId, sessionId), eventsOfKind("events-dropped", LOST_EVENTS_KIND));
     const row = readPastDamage({ database, log: this.#log }, counts, valid => database.all<Omit<SessionGaps, "discoveryGapsMore"> & { discoveryGapsMore: number }>(sql`
       SELECT
         coalesce(sum(CASE WHEN ${events.kind} = 'events-dropped' AND ${valid} THEN coalesce(json_extract(${events.payloadJson}, '$.count'), 0) END), 0) AS droppedEvents,
@@ -1440,7 +1451,7 @@ export class SqliteSessionReader {
         count(*) FILTER (WHERE ${events.kind} = 'source-discovery-gap' AND ${events.eventId} = ${MORE_DISCOVERY_GAPS_EVENT}) AS discoveryGapsMore
       FROM ${events}
       WHERE ${events.sessionId} = ${sessionId}
-        AND ${events.kind} IN ('events-dropped', 'events-lost', 'source-discovery-pending', 'code-rules-pending', 'ignored-edit', 'ignore-rules-changed', 'source-discovery-gap')
+        AND ${eventsOfKind("events-dropped", "events-lost", "source-discovery-pending", "code-rules-pending", "ignored-edit", "ignore-rules-changed", "source-discovery-gap")}
     `)[0]);
     return row === undefined ? { ...NO_GAPS } : { ...row, discoveryGapsMore: row.discoveryGapsMore > 0 };
   }
@@ -1498,7 +1509,7 @@ export class SqliteSessionReader {
   deliveredSteers(sessionIds: readonly string[]): Array<{ auditId: string; ruleId: string }> {
     const database = this.#database.open();
     if (database === undefined || sessionIds.length === 0) return [];
-    const receipts = and(inArray(events.sessionId, [...sessionIds]), eq(events.kind, "steering-delivered"));
+    const receipts = and(inArray(events.sessionId, [...sessionIds]), eventsOfKind("steering-delivered"));
     return readPastDamage({ database, log: this.#log }, receipts, valid => database.all<{ auditId: string; ruleId: string }>(
       deliveredAudits(receipts, valid)));
   }
@@ -1517,7 +1528,7 @@ export class SqliteSessionReader {
     const scope = repositoryIds ?? this.#repositoryIds;
     const matchedSessions = sessionsMatchingScope(scope, checkout);
     const scoped = (column: SQL) => (matchedSessions === undefined ? sql`1 = 1` : sql`${column} IN (${matchedSessions})`);
-    const receipts = and(eq(events.kind, "steering-delivered"), gte(events.observedAt, since), scoped(sql`${events.sessionId}`));
+    const receipts = and(eventsOfKind("steering-delivered"), gte(events.observedAt, since), scoped(sql`${events.sessionId}`));
     const rows = readPastDamage({ database, log: this.#log }, receipts, valid => database.all<DeliveredViolations & { ruleId: string }>(sql`
       WITH delivered_steers AS (${deliveredAudits(receipts, valid)}),
       ${declinedSteers(scoped(sql`note.session_id`))},
@@ -1653,7 +1664,7 @@ export class SqliteSessionReader {
     if (database === undefined) return new Map();
     const matchedSessions = sessionsMatchingScope(repositoryIds ?? this.#repositoryIds, checkout);
     const receipts = and(
-      eq(events.kind, "steering-delivered"),
+      eventsOfKind("steering-delivered"),
       gte(events.observedAt, since),
       matchedSessions === undefined ? undefined : sql`${events.sessionId} IN (${matchedSessions})`,
     );

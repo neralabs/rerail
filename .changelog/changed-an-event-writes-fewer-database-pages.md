@@ -1,0 +1,1 @@
+Recording a hook event writes fewer pages of `rerail.sqlite`: an event's `payload_v8` copy is written only when its JSON text cannot hold the whole payload, and the index of events by kind keeps only the kinds Rerail reads by kind. The first start after the upgrade builds that index again, once.
