@@ -147,9 +147,10 @@ function daemonEventLoop(configuration: EngineRuntimeConfiguration & { workspace
         try {
           const active = link ?? engineLink(await eventEndpoint(event, replaceOtherPackage, deadline));
           replaceOtherPackage = false;
+          // The next frame can go to a different daemon. Keep no idle socket for this one.
           const { eventId: _eventId, deliveries, ...facts } = await active.ingest(event, configuration).catch((error: unknown) => {
             throw sendFailure(error);
-          });
+          }).finally(active.close);
           answered = facts;
           return deliveries;
         } catch (error) {

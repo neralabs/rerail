@@ -124,20 +124,29 @@ export interface DaemonState {
    */
   readsSpelling?: boolean;
   /** The listener pair on which this daemon answers a hook's start check on the event itself. */
-  hookAddress?: string;
+  hookAddress?: string | undefined;
 }
 
-/** An older record, or one with either listener redirected, needs the full lookup through the dashboard. */
-export function hookAddress(state: Pick<DaemonState, "url" | "kernelSocketPath" | "pid" | "startedAt" | "packageRoot">): string {
-  return createHash("sha256").update(JSON.stringify([state.url, state.kernelSocketPath, state.pid, state.startedAt, state.packageRoot])).digest("hex");
+/**
+ * A changed listener pair needs the full lookup, even when another socket replaced the original at the same path.
+ * This identifies a record, not its owner. The socket's private directory and the Windows pipe proof protect access.
+ */
+export function hookAddress(state: Pick<DaemonState, "url" | "kernelSocketPath" | "pid" | "startedAt" | "packageRoot">): string | undefined {
+  try {
+    const socket = process.platform === "win32" ? undefined : statSync(state.kernelSocketPath, { bigint: true });
+    const file = socket && `${socket.dev}:${socket.ino}:${socket.ctimeNs}`;
+    return createHash("sha256").update(JSON.stringify([state.url, state.kernelSocketPath, file, state.pid, state.startedAt, state.packageRoot])).digest("hex");
+  } catch {
+    return undefined;
+  }
 }
 
-/** As for the presentation read, check the process and prove the pipe before sending the capability. */
+/** Older daemons and other packages still go through the normal lookup. The sender checks liveness before connecting. */
 export async function hookEventDaemon(): Promise<DaemonState | undefined> {
   const state = await readDaemonState(join(defaultRerailHome(), DAEMON_STATE_FILE));
-  if (state?.accessToken === undefined || state.hookAddress !== hookAddress(state)) return undefined;
+  if (state?.accessToken === undefined || state.hookAddress === undefined || state.hookAddress !== hookAddress(state)) return undefined;
   if (!await daemonUsesPackageRoot(state, PACKAGE_ROOT)) return undefined;
-  return await recordedDaemonStatusForEvent(state) === "alive" ? state : undefined;
+  return state;
 }
 
 /** Header a Rerail process, and the dashboard page, send the daemon's {@link DaemonState.accessToken} in. */

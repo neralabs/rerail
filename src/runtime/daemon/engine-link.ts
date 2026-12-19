@@ -2,7 +2,7 @@ import { Agent, request, type ClientRequest } from "node:http";
 import { realpath } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { AdapterDelivery, AdapterEvent } from "../../engine/adapter-contract.js";
-import { DAEMON_ACCESS_HEADER, ENGINE_ANSWER_WAIT_MS, engineEndpointOf, type DaemonState, type EngineEndpoint } from "../daemon-control.js";
+import { DAEMON_ACCESS_HEADER, ENGINE_ANSWER_WAIT_MS, engineEndpointOf, recordedDaemonStatusForEvent, type DaemonState, type EngineEndpoint } from "../daemon-control.js";
 import { PROBE_TIMEOUT_MS } from "./daemon-waits.js";
 import {
   decodeEngineRefusal,
@@ -124,6 +124,8 @@ async function hookHeader(state: DaemonState, workspace: string): Promise<string
  * here can use the ordinary lookup: no event has gone out. Once admitted, only the event's own answer ends the send.
  */
 export async function openHookRequest(state: DaemonState, workspace: string): Promise<HookRequest | false | undefined> {
+  // A failed proof falls back to a local start read, not another proof for the presentation request.
+  if (await recordedDaemonStatusForEvent(state) !== "alive") return undefined;
   const endpoint = engineEndpointOf(state);
   const agent = new Agent({ keepAlive: true });
   const headers = { [HOOK_START_HEADER]: await hookHeader(state, workspace), [EVENT_ANSWER_HEADER]: String(EVENT_ANSWER_WITH_UNACCEPTED_NOTE) };
@@ -223,9 +225,10 @@ export interface EngineLink {
   handReceipt(receipt: SteerReceipt, configuration?: EngineRuntimeConfiguration, signal?: AbortSignal): Promise<boolean>;
 }
 
-export function engineLink(endpoint: EngineEndpoint, first?: HookRequest): EngineLink {
+export function engineLink(endpoint: EngineEndpoint, first?: HookRequest): EngineLink & { close(): void } {
   const agent = first?.agent ?? new Agent({ keepAlive: true });
   return {
+    close: () => agent.destroy(),
     ingest: (event, configuration, written) => {
       if (first === undefined || first.sent.writableEnded) return ingestEngineEventAnswer(endpoint, event, configuration, agent, written);
       return postEngineEvent(endpoint, event, configuration, { agent, opened: first }, written);

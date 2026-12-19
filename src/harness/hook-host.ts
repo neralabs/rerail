@@ -114,7 +114,7 @@ export async function hookRerailStarted(
 
 export interface HookOptions {
   /** The request whose headers already got the daemon's start answer. */
-  link?: EngineLink;
+  link?: ReturnType<typeof engineLink>;
   storageRoot?: string;
   modelPath?: string;
   databasePath?: string;

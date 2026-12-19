@@ -531,6 +531,9 @@ describe("Claude Code hook with a running daemon", () => {
     expect(start).toEqual({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: note } });
     const event = process.platform === "win32" ? ["POST /proof", "POST /events"] : ["POST /events"];
     expect(requests).toEqual([...event, ...event]);
+
+    stopTestRepository(root);
+    expect(await runClaudeHook({ session_id: "stopped", cwd: root, hook_event_name: "SessionStart", source: "startup" }, options)).toEqual({});
   });
 
   // Claude Code cancels a SessionEnd hook past 1.5 s and tells the person it failed. A parent session's end waited 2 to
