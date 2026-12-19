@@ -197,7 +197,8 @@ function maxBusyTimeoutDuring(run: () => void): number {
     return wrapped as unknown as Database.Transaction<F>;
   };
   statementProto.run = function (this: Database.Statement, ...params: unknown[]) {
-    recordConnectionTimeout(this.database);
+    // A prepared `PRAGMA busy_timeout = …` waits for nothing itself: the statements run after it read the wait it set.
+    if (!/^\s*PRAGMA\s+busy_timeout\b/iu.test(this.source)) recordConnectionTimeout(this.database);
     return originalRun.apply(this, params);
   };
   statementProto.get = function (this: Database.Statement, ...params: unknown[]) {
@@ -334,6 +335,20 @@ it("lets SQLite work counters see calls on a connection opened before the counte
   const insert = $client.prepare("INSERT INTO records VALUES (?)");
   $client.transaction(() => insert.run(1)).immediate();
   expect(methods.filter((_, i) => counters[i]!.mock.calls.length === 0)).toEqual([]);
+});
+
+it("checks the file for a store that borrows the connection a record writer opened as it is", async () => {
+  const root = await mkdtemp(join(tmpdir(), "rerail-record-writes-"));
+  roots.push(root);
+  const path = join(root, "rerail.sqlite");
+  const { borrowConnection, openRecordWriter } = await recordWrites();
+  borrowConnection(path, "checked").close();
+  const newer = new Database(path);
+  newer.pragma("user_version = 999");
+  newer.close();
+  const records = openRecordWriter(path);
+  closers.push(() => records.close());
+  expect(() => borrowConnection(path, "checked")).toThrow(`${path} was written by a newer Rerail (schema v999); this Rerail supports schema v`);
 });
 
 describe("record writes while another process holds the write lock", () => {

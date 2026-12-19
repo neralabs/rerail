@@ -4,11 +4,12 @@ import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import type Database from "better-sqlite3";
 import { afterEach, expect, it, vi } from "vitest";
+import { DatabaseApiStores } from "../../../src/api/index.js";
 import { CheckoutCatalogs } from "../../../src/engine/index.js";
 import { ingestEngineEvent, startEngineService } from "../../../src/runtime/engine-service.js";
 import * as repositoryStart from "../../../src/runtime/repository-start.js";
 import { RerailRuntime } from "../../../src/runtime/runtime.js";
-import { openRuntimeDatabase } from "../../../src/runtime/session-store.js";
+import { openRuntimeDatabase, SqliteSessionStore } from "../../../src/runtime/session-store.js";
 import { temporaryDirectories, testEmbedder } from "../../support/hook-events.js";
 import { testEngineEndpoint } from "../../support/platform/engine-endpoint.js";
 import { startTestRepository } from "../../support/started-repository.js";
@@ -77,7 +78,7 @@ it("releases the database after the stores close when a session rejects during d
   const failure = new Error("auditor close failed");
   let openWhileClosing: number | undefined;
   const close = vi.fn<() => Promise<void>>().mockRejectedValueOnce(failure).mockImplementationOnce(async () => {
-    // Let the first rejection reach dispose while the other session still needs both clients.
+    // Let the first rejection reach dispose while the other session still needs the connection.
     await setImmediate();
     openWhileClosing = live(databasePath);
   });
@@ -96,7 +97,7 @@ it("releases the database after the stores close when a session rejects during d
   }
   const openAtClose = failCatalogClose();
   await expect(runtime.dispose()).rejects.toBe(failure);
-  expect(openWhileClosing).toBe(2);
+  expect(openWhileClosing).toBe(1);
   expect(openAtClose).toEqual([true]);
   expect(live(databasePath)).toBe(0);
 });
@@ -114,6 +115,63 @@ it("keeps the other borrower's connection open after a duplicate release", async
   }
 });
 
+it("keeps the runtime connection's page cache across the hook events its session store records", async () => {
+  const path = join(await temporaryDirectory({ started: false }), "rerail.sqlite");
+  const runtime = openRuntimeDatabase(path);
+  const store = new SqliteSessionStore(path, { database: runtime.database });
+  try {
+    store.openSession({ host: "claude-code", sessionId: "s", cwd: "/work" }, 1_000);
+    // SQLite moves a connection's data_version each time it empties that connection's page cache, which it does at the
+    // connection's next read after another connection committed (pager_reset).
+    const cacheResets = runtime.database.$client.prepare<[], number>("PRAGMA data_version").pluck();
+    const versions = [cacheResets.get()];
+    for (const eventId of ["e1", "e2", "e3"]) {
+      store.append({ sessionId: "s", eventId, kind: "user-prompt", observedAt: 2_000, payload: { text: "edit" } });
+      versions.push(cacheResets.get());
+    }
+    expect(versions).toEqual([versions[0], versions[0], versions[0], versions[0]]);
+  } finally {
+    store.close();
+    runtime.close();
+  }
+});
+
+it("opens the API's handle, session store and audit controls on the record writer's connection", async () => {
+  const path = join(await temporaryDirectory({ started: false }), "rerail.sqlite");
+  const stores = new DatabaseApiStores(path, {
+    health: () => ({ pid: process.pid, database: { path, exists: true }, native: { ok: true } }),
+    origin: () => "http://127.0.0.1:1",
+  });
+  try {
+    stores.database();
+    stores.sessionStore();
+    stores.auditControls();
+    expect(live(path)).toBe(1);
+  } finally {
+    stores.close();
+  }
+});
+
+it("makes a record asked inside a transaction on the shared connection once that transaction ends", async () => {
+  const path = join(await temporaryDirectory({ started: false }), "rerail.sqlite");
+  const runtime = openRuntimeDatabase(path);
+  const store = new SqliteSessionStore(path, { database: runtime.database });
+  try {
+    store.openSession({ host: "claude-code", sessionId: "s", cwd: "/work" }, 1_000);
+    const events = runtime.database.$client.prepare<[], number>("SELECT count(*) FROM events").pluck();
+    const inside = runtime.database.$client.transaction(() => {
+      store.append({ sessionId: "s", eventId: "e1", kind: "user-prompt", observedAt: 2_000, payload: { text: "edit" } });
+      return events.get();
+    })();
+    expect(inside).toBe(0);
+    // The write waits as for a held lock: the writer's lock wait finds the lock free once the transaction ended.
+    await vi.waitFor(() => expect(events.get()).toBe(1), { timeout: 5_000, interval: 10 });
+  } finally {
+    store.close();
+    runtime.close();
+  }
+});
+
 it("keeps databases with the same filename in different folders separate", async () => {
   const first = openRuntimeDatabase(join(await temporaryDirectory({ started: false }), "rerail.sqlite"));
   const otherPath = join(await temporaryDirectory({ started: false }), "rerail.sqlite");
@@ -126,7 +184,7 @@ it("keeps databases with the same filename in different folders separate", async
   }
 });
 
-it("shares one SQLite connection across six runtimes alongside the queued writer until the last closes", async () => {
+it("shares one SQLite connection across six runtimes and the record writer until the last closes", async () => {
   const root = await temporaryDirectory({ started: false });
   const databasePath = join(root, "rerail.sqlite");
   const socketPath = testEngineEndpoint(root);
@@ -148,13 +206,13 @@ it("shares one SQLite connection across six runtimes alongside the queued writer
     const endFirst = await start("first");
     const others = [];
     for (let i = 0; i < 5; i += 1) others.push(await start(String(i)));
-    expectOpen(6, 2);
+    expectOpen(6, 1);
     for (const end of others) await end();
-    expectOpen(6, 2);
+    expectOpen(6, 1);
     await service.closeUnusedRuntimes();
-    expectOpen(1, 2);
+    expectOpen(1, 1);
     await endFirst();
-    expectOpen(1, 2);
+    expectOpen(1, 1);
     await service.closeUnusedRuntimes();
     expectOpen(0, 0);
   } finally {

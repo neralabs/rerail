@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { deserialize, serialize } from "node:v8";
 import { and, asc, count, desc, eq, gt, gte, inArray, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
@@ -15,7 +15,7 @@ import { sessionRuleCatalog } from "../engine/catalog/packs-file/checkout-packs.
 import { recordedRuleFiles } from "../engine/catalog/repository-rules/recorded-rules.js";
 import { LazyReadonlyRerailDatabase, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { decodeCursor, encodeCursor } from "../engine/storage/page-cursor.js";
-import { flushRecordWrites, openRecordWriter, type RecordWrite, type RecordWriter } from "../engine/storage/record-writes.js";
+import { borrowConnection, flushRecordWrites, openRecordWriter, type BorrowedConnection, type RecordWrite, type RecordWriter } from "../engine/storage/record-writes.js";
 import { nameOnce, type StoredListLog } from "../engine/storage/stored-list.js";
 import { ruleConfigurationSignature } from "../engine/catalog/rule-configuration.js";
 import type { RuleCatalog } from "../engine/catalog/repository-model.js";
@@ -860,26 +860,12 @@ export function decodeEventPayload(payload: Uint8Array): unknown {
   return deserialize(payload);
 }
 
-const runtimeDatabases = new Map<string, { database: RerailDatabase; users: number }>();
-
-/** Each runtime borrows the file's connection until its stores close. The queued record writer keeps its own. */
-export function openRuntimeDatabase(path: string): { database: RerailDatabase; close(): void } {
-  const key = resolve(path);
-  const entry = runtimeDatabases.get(key) ?? { database: openRerailDatabase(key), users: 0 };
-  runtimeDatabases.set(key, entry);
-  entry.users += 1;
-  let closed = false;
-  return {
-    database: entry.database,
-    close() {
-      if (closed) return;
-      closed = true;
-      entry.users -= 1;
-      if (entry.users !== 0) return;
-      runtimeDatabases.delete(key);
-      entry.database.$client.close();
-    },
-  };
+/**
+ * Each runtime borrows the file's connection until its stores close: the record writer's, so the hook events it
+ * records leave the pages the runtime reads cached (`borrowConnection`).
+ */
+export function openRuntimeDatabase(path: string): BorrowedConnection {
+  return borrowConnection(path, "checked");
 }
 
 /**
