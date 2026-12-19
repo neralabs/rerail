@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
@@ -22,6 +22,8 @@ import { setUpTestRepository } from "../../support/repository-rules.js";
 const home = realpathSync(mkdtempSync(join(tmpdir(), "rr-local-python-")));
 const source = "def run(code):\n    try:\n        return eval(code)\n    except:\n        pass\n";
 const expected = ["bandit-b110-try-except-pass", "bandit-b307-eval", "ruff-e722-bare-except"];
+/** The pack of each program stored once the pack was added, read before any case prepares one itself. */
+let storedAtInstall: string[] = [];
 
 beforeAll(async () => {
   vi.stubEnv("RERAIL_HOME", home);
@@ -31,6 +33,8 @@ beforeAll(async () => {
   ], 160);
   const added = await addPackSpecs([python], linkingPackStore(home, {}));
   expect(added).not.toHaveProperty("problem");
+  const programs = join(home, "rr-programs");
+  storedAtInstall = existsSync(programs) ? readdirSync(programs).map(key => readFileSync(join(programs, key, "pack"), "utf8")) : [];
 }, PACK_RULE_TIMEOUT);
 
 afterEach(() => {
@@ -80,6 +84,10 @@ async function installedProgram(): Promise<void> {
   vi.stubEnv("RERAIL_HOME", home);
   await prepareInstalledPacks(home, loadRuleCatalog(), [{ id: "python" }]);
 }
+
+it("stores the Python pack's program when the pack is added", () => {
+  expect(storedAtInstall).toEqual(["python"]);
+});
 
 it.each(["bad.py", "test_bad.py", "__init__.py", "bad.pyi", "reused.py", "configured.py", "upgraded.py", "slow.py"])(
   "reads a prepared Python program on the first edit of %s", { timeout: PACK_RULE_TIMEOUT }, async name => {
