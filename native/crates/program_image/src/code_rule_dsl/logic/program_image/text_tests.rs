@@ -42,6 +42,25 @@ fn unicode_and_empty_atoms_survive_writing_owned_loading_and_shared_loading() {
 }
 
 #[test]
+fn copied_string_pools_drop_unused_region_bytes_before_interning() {
+    let (written, _) = image(&["a"]);
+    let mut bytes = written.bytes().to_vec();
+    let header = 16 + 24 * R::StrBytes as usize;
+    let offset = u64::from_le_bytes(bytes[header + 16..header + 24].try_into().unwrap()) as usize;
+    bytes[header + 8..header + 16].copy_from_slice(&2u64.to_le_bytes());
+    bytes[offset + 1] = b'x';
+    let owned = Image::open(&bytes).expect("unused region bytes are allowed");
+    let mapped = Image::open_shared(shared(&bytes)).expect("shared image");
+    for loaded in [owned, mapped] {
+        let mut pool = loaded.strings();
+        let first = pool.find("a").expect("original atom");
+        assert_eq!(pool.text(first), "a");
+        let added = pool.intern("é");
+        assert_eq!(pool.text(added), "é");
+    }
+}
+
+#[test]
 fn release_writers_reject_every_invalid_single_byte_before_text_reads() {
     for byte in 0x80..=0xff {
         let mut layout = Layout::default();

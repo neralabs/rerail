@@ -197,9 +197,10 @@ impl Strings {
         if let Some(id) = find_in(&t.buckets, &t.over, t.level, t.split, h, |id| self.get(id) == s.as_bytes()) {
             return id;
         }
-        let id = self.ends.len() as u32;
+        let id = u32::try_from(self.ends.len()).expect("a string id fits u32");
+        let end = u32::try_from(self.bytes.len() + s.len()).expect("string-table bytes fit u32");
         self.bytes.extend_from_slice(s.as_bytes());
-        self.ends.push(self.bytes.len() as u32);
+        self.ends.push(end);
         self.hashes.push(h);
         let hashes = &self.hashes;
         self.table.insert(h, id, |i| hashes[i as usize]);
@@ -212,21 +213,34 @@ impl Strings {
     pub fn parts(&self) -> (&[u8], &[u32], &Table) {
         (&self.bytes, &self.ends, &self.table)
     }
-    /// The table of an image's regions (`parts`, as `Encoder::finish` wrote them), its hashes made again: what
-    /// interning its texts in id order makes, which is how the image's table was made, without a lookup and an insert
-    /// a text (`Encoder::with_ids_of`, each derivation's first step: 5% of the 50-file data layer's main thread).
-    pub fn of_parts(bytes: &[u8], ends: &[u32], buckets: &[[u64; 8]], over: &[[u64; 8]], level: u32, split: u32) -> Strings {
+    /// An image's owned string pool, without interning every entry again. Copy first: a shared image's bytes do
+    /// not inherit an owned image's immutable UTF-8 proof. Unused trailing region bytes are not part of any string.
+    pub fn of_image(image: &super::Image) -> Strings {
+        use super::{R, meta};
+        let ends: Vector<u32> = image.u32s(R::StrEnds).iter().copied().collect();
+        let used = ends.last().copied().unwrap_or(0) as usize;
+        let bytes = image.u8s(R::StrBytes)[..used].to_vec();
         let mut start = 0;
         let hashes: Vector<u64> = ends
             .iter()
             .map(|&e| {
-                let h = hash(&bytes[start..e as usize]);
+                let text = &bytes[start..e as usize];
+                if !image.owned_utf8_checked {
+                    std::str::from_utf8(text).expect("a copied image string is valid UTF-8");
+                }
+                let h = hash(text);
                 start = e as usize;
                 h
             })
             .collect();
-        let table = Table { buckets: buckets.iter().copied().collect(), over: over.iter().copied().collect(), level, split, count: ends.len() as u64 };
-        Strings { bytes: bytes.to_vec(), ends: ends.iter().copied().collect(), hashes, table }
+        let table = Table {
+            buckets: image.buckets(R::StrBuckets).iter().copied().collect(),
+            over: image.buckets(R::StrOver).iter().copied().collect(),
+            level: image.meta(meta::HASH_LEVEL) as u32,
+            split: image.meta(meta::HASH_SPLIT) as u32,
+            count: ends.len() as u64,
+        };
+        Strings { bytes, ends, hashes, table }
     }
 }
 

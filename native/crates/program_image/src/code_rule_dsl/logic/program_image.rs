@@ -465,9 +465,9 @@ impl Image {
             std::str::from_utf8(b).expect("corrupt ProgramImage UTF-8")
         }
     }
-    /// Its own atoms' string table, as the encoder that wrote it held it (`Strings::of_parts`).
+    /// Its own atoms' string table, copied before an untrusted shared source's strings are checked.
     pub fn strings(&self) -> strings::Strings {
-        strings::Strings::of_parts(self.u8s(R::StrBytes), self.u32s(R::StrEnds), self.buckets(R::StrBuckets), self.buckets(R::StrOver), self.meta(meta::HASH_LEVEL) as u32, self.meta(meta::HASH_SPLIT) as u32)
+        strings::Strings::of_image(self)
     }
     /// The atom of `text`, if this image holds it.
     pub fn find(&self, text: &str) -> Option<AtomId> {
@@ -990,6 +990,17 @@ impl Placing {
     /// The image written: its own immutable buffer. Release writers check meta and strings before reads reuse the
     /// UTF-8 proof; debug writers also check every node and reference, as `open` does.
     pub fn finish(self) -> Result<Image, String> {
+        self.finish_with_strings(None)
+    }
+
+    // Copy the typed pool last: its owned bytes came from &str or a checked image copy. No raw writer can change
+    // the copied strings before the buffer becomes immutable, so the encoder needs no second UTF-8 scan.
+    fn finish_with_strings(mut self, strings: Option<&strings::Strings>) -> Result<Image, String> {
+        if let Some(strings) = strings {
+            let (bytes, ends, _) = strings.parts();
+            self.u8s(R::StrBytes).copy_from_slice(bytes);
+            self.u32s(R::StrEnds).copy_from_slice(ends);
+        }
         let regions = self.regions;
         let mut image = Image { regions, ..Image::over(Buf::Owned(self.buf), self.len) };
         if image.u64s(R::Meta).len() != meta::WORDS {
@@ -997,7 +1008,7 @@ impl Placing {
         }
         if cfg!(debug_assertions) {
             image.check(Depth::Full)?;
-        } else {
+        } else if strings.is_none() {
             image.check_strings()?;
         }
         image.owned_utf8_checked = true;
