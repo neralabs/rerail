@@ -198,11 +198,7 @@ class FileRecordWriter {
   /** A write was dropped behind the waiting writes: later ones are dropped too until those are made (`#keep`). */
   #refusing = false;
   #lockWait: AbortController | undefined;
-  #transaction: {
-    begin: Database.Statement; commit: Database.Statement; rollback: Database.Statement;
-    /** The transaction's wait for another connection's lock: none; then the connection's own, for the stores that share it. */
-    noLockWait: Database.Statement; busyTimeout: Database.Statement;
-  } | undefined;
+  #transaction: { begin: Database.Statement; commit: Database.Statement; rollback: Database.Statement } | undefined;
 
   constructor(path: string, ended: () => void) {
     this.#path = path;
@@ -240,10 +236,7 @@ class FileRecordWriter {
     if (this.#borrowed === undefined) {
       const borrowed = borrowConnection(this.#path, "as-is");
       const statement = (text: string): Database.Statement => borrowed.database.$client.prepare(text);
-      this.#transaction = {
-        begin: statement("BEGIN IMMEDIATE"), commit: statement("COMMIT"), rollback: statement("ROLLBACK"),
-        noLockWait: statement("PRAGMA busy_timeout = 0"), busyTimeout: statement(`PRAGMA busy_timeout = ${String(BUSY_TIMEOUT_MS)}`),
-      };
+      this.#transaction = { begin: statement("BEGIN IMMEDIATE"), commit: statement("COMMIT"), rollback: statement("ROLLBACK") };
       this.#borrowed = borrowed;
     }
     return this.#borrowed.database;
@@ -262,21 +255,21 @@ class FileRecordWriter {
   /**
    * True once `write` is made in one immediate transaction, and its listeners told (`onRecordsWritten`); false when the
    * lock was held, before any statement ran. Other failures roll it back and throw. The transaction's statements are
-   * prepared once per connection. The transaction waits for another connection's lock as `lockWait` sets, not at all
-   * unless given, then the connection gets back the wait every Rerail connection has, for the stores that share it.
-   * While a store's transaction is open on the shared connection, the write waits as for a held lock, so it commits
-   * after that transaction and never inside it.
+   * prepared once per connection. The transaction waits up to `lockWaitMs` for another connection's lock, then the
+   * connection gets back the wait every Rerail connection has, for the stores that share it: SQLite sets the wait as it
+   * prepares a `PRAGMA busy_timeout`, so each is prepared anew. While a store's transaction is open on the shared
+   * connection, the write waits as for a held lock, so it commits after that transaction and never inside it.
    */
-  #makeNow(write: RecordWrite, lockWait?: Database.Statement): boolean {
+  #makeNow(write: RecordWrite, lockWaitMs = 0): boolean {
     const database = this.#connection();
-    const transaction = this.#transaction!;
-    if (database.$client.inTransaction) return false;
-    (lockWait ?? transaction.noLockWait).run();
+    const client = database.$client;
+    if (client.inTransaction) return false;
+    client.pragma(`busy_timeout = ${String(lockWaitMs)}`);
     let made: boolean;
     try {
       made = this.#madeInTransaction(write, database);
     } finally {
-      transaction.busyTimeout.run();
+      client.pragma(`busy_timeout = ${String(BUSY_TIMEOUT_MS)}`);
     }
     if (made) tellWritten(this.#path);
     return made;
@@ -380,9 +373,9 @@ class FileRecordWriter {
   }
 
   /** As `#makeNow`, a failure other than the lock reported rather than thrown: its caller has moved on. */
-  #makeReported(write: RecordWrite, lockWait?: Database.Statement): boolean {
+  #makeReported(write: RecordWrite, lockWaitMs = 0): boolean {
     try {
-      return this.#makeNow(write, lockWait);
+      return this.#makeNow(write, lockWaitMs);
     } catch (error) {
       process.stderr.write(`rerail: record write failed: ${messageOf(error)}\n`);
       return true;
@@ -428,10 +421,8 @@ class FileRecordWriter {
    * asked `BUSY_TIMEOUT_MS` ago or more gets one try, so this thread never waits that bound twice for the same writes.
    */
   #makeOnThisThread(): void {
-    const client = this.#connection().$client;
     const waitMs = Math.max(0, Math.ceil(this.#waiting[0]!.deadline - performance.now()));
-    const lockWait = client.prepare(`PRAGMA busy_timeout = ${String(waitMs)}`);
-    while (this.#waiting.length > 0 && this.#makeReported(this.#waiting[0]!.write, lockWait)) this.#shiftWaiting();
+    while (this.#waiting.length > 0 && this.#makeReported(this.#waiting[0]!.write, waitMs)) this.#shiftWaiting();
   }
 }
 

@@ -5,7 +5,7 @@ import { setImmediate } from "node:timers/promises";
 import type Database from "better-sqlite3";
 import { afterEach, expect, it, vi } from "vitest";
 import { DatabaseApiStores } from "../../../src/api/index.js";
-import { CheckoutCatalogs } from "../../../src/engine/index.js";
+import { BUSY_TIMEOUT_MS, CheckoutCatalogs } from "../../../src/engine/index.js";
 import { ingestEngineEvent, startEngineService } from "../../../src/runtime/engine-service.js";
 import * as repositoryStart from "../../../src/runtime/repository-start.js";
 import { RerailRuntime } from "../../../src/runtime/runtime.js";
@@ -130,6 +130,8 @@ it("keeps the runtime connection's page cache across the hook events its session
       versions.push(cacheResets.get());
     }
     expect(versions).toEqual([versions[0], versions[0], versions[0], versions[0]]);
+    // The runtime's own writes on the connection still wait for another process's lock, as on every Rerail connection.
+    expect(runtime.database.$client.pragma("busy_timeout", { simple: true })).toBe(BUSY_TIMEOUT_MS);
   } finally {
     store.close();
     runtime.close();
@@ -159,11 +161,13 @@ it("makes a record asked inside a transaction on the shared connection once that
   try {
     store.openSession({ host: "claude-code", sessionId: "s", cwd: "/work" }, 1_000);
     const events = runtime.database.$client.prepare<[], number>("SELECT count(*) FROM events").pluck();
-    const inside = runtime.database.$client.transaction(() => {
+    const inside: unknown[] = [];
+    const append = runtime.database.$client.transaction(() => {
       store.append({ sessionId: "s", eventId: "e1", kind: "user-prompt", observedAt: 2_000, payload: { text: "edit" } });
-      return events.get();
-    })();
-    expect(inside).toBe(0);
+      inside.push(events.get());
+    });
+    expect(() => append()).not.toThrow();
+    expect(inside).toEqual([0]);
     // The write waits as for a held lock: the writer's lock wait finds the lock free once the transaction ended.
     await vi.waitFor(() => expect(events.get()).toBe(1), { timeout: 5_000, interval: 10 });
   } finally {
