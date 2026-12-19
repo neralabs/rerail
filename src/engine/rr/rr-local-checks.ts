@@ -224,8 +224,10 @@ export class RerailLocalChecks {
   /**
    * Checks `edits` (each taken by some file-local rule) via `inputFiles` on the fast-lane pool; resolves once the
    * check is recorded and any steer is delivered. Session edits whose disk text differs (`!asWritten`) keep their
-   * oldest preimage in `OwedEdits` and stay deferred for retry on `turnEnded()` or the session's next write; repository
-   * edits never read, clear, or supersede session tracking.
+   * oldest preimage in `OwedEdits` and stay deferred for retry on `turnEnded()` or the session's next write. A
+   * repository edit never reads, clears, or supersedes that preimage, so the session's lines a formatter rewrote still
+   * report. Where it changed or deleted a file, the text it left becomes the preimage of the session's last steer of
+   * that file, so a check of that steer after the runtime drops it reports none of the other program's lines.
    */
   async check(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner = "session"): Promise<void> {
     await this.#schedule(edits, revision, scope, mode, owner, undefined).all;
@@ -285,6 +287,7 @@ export class RerailLocalChecks {
   }
 
   #prepare(files: Gathered[], owner: AuditOwner, programs: Program[]): Gathered[][] {
+    if (owner !== "session") this.#rebaseSession(files);
     const moved = files.map(file => this.#move(file, owner, programs));
     const onDisk = files.map(file => asWritten(this.#host.workspaceRoot, file));
     return programs.map(program => {
@@ -293,6 +296,17 @@ export class RerailLocalChecks {
       if (owner === "session") program.owed.deferUnwritten(noted.filter((_, i) => !onDisk[i]), ready => this.#runWritten(ready, program));
       return written;
     });
+  }
+
+  /**
+   * Another program changed or deleted `files`: in each session program, the text it left becomes the preimage of the
+   * file's last steer (`OwedEdits.forgetSentPreimages`), so a check of that steer after the runtime drops it reports
+   * none of that program's lines as the session's.
+   */
+  #rebaseSession(files: readonly Gathered[]): void {
+    const changed = files.filter(file => file.edit.deleted === true || file.edit.generatedText !== file.edit.previousText);
+    if (changed.length === 0) return;
+    for (const program of this.#programs.values()) if (program.owner === "session") program.owed.forgetSentPreimages(changed);
   }
 
   #split(files: Gathered[], owner: AuditOwner, matched: readonly MatchedLocalShard[], waitMs?: number): SplitLocalCheck {

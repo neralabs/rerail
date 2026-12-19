@@ -144,6 +144,12 @@ function survivingDisk(root: string, file: Gathered): Gathered | undefined {
   }
 }
 
+/** The text another program's change of `file` left, as a preimage: none for a deleted file. */
+function leftBy(file: Gathered): ReportBase {
+  const left = file.edit.generatedText;
+  return left === undefined ? {} : { previousText: left };
+}
+
 type Retry = (files: Gathered[]) => Promise<void>;
 
 /**
@@ -505,13 +511,21 @@ export class OwedEdits {
    */
   forgetPreimages(files: readonly Gathered[]): void {
     for (const file of files) {
-      const path = file.edit.path;
-      const left = file.edit.generatedText;
-      const base: ReportBase = left === undefined ? {} : { previousText: left };
-      const owed = this.#bases.get(path);
-      if (owed !== undefined) this.#bases.set(path, { ...owed, base });
-      const sent = this.#sent.get(path);
-      if (sent !== undefined) this.#sent.set(path, { ...sent, report: { ...sent.report, base } });
+      const owed = this.#bases.get(file.edit.path);
+      if (owed !== undefined) this.#bases.set(file.edit.path, { ...owed, base: leftBy(file) });
+    }
+    this.forgetSentPreimages(files);
+  }
+
+  /**
+   * Another program changed `files`: the text it left becomes the preimage of each file's last steer, which the runtime
+   * may still drop, so a check of a dropped steer reports only lines written after that change. The file's own kept
+   * preimage stays.
+   */
+  forgetSentPreimages(files: readonly Gathered[]): void {
+    for (const file of files) {
+      const sent = this.#sent.get(file.edit.path);
+      if (sent !== undefined) this.#sent.set(file.edit.path, { ...sent, report: { ...sent.report, base: leftBy(file) } });
     }
   }
 

@@ -242,6 +242,22 @@ describe("RerailLocalChecks", () => {
     expect(results.map(result => result.violations?.length)).toEqual([1, 1]);
   });
 
+  // The session writes `assert x`, which steers; another program saves the file, and the runtime drops the steer. The
+  // one finding is the file's first line: the session's `assert x` in a file saved unchanged, else the other's assert.
+  it.each([
+    { saved: "with an assert above the session's line", text: "assert e\nassert x\n", lines: [] },
+    { saved: "unchanged", text: "assert x\n", lines: [0] },
+  ])("reports only the session's lines at its next write of a file another program saved $saved after its steer was dropped", async ({ text, lines }) => {
+    const { checks, edit, busy, release, results, steers, drops } = busyChecks();
+    release();
+    await busy;
+    await checks.check([edit("a.py")], 1, "ai-output", "steer");
+    await checks.check([edit("a.py", "assert x\n", text)], 2, "ai-output", "log", "repository");
+    drops.drop(steers[0]);
+    await checks.check([edit("a.py", text, `${text}y = 2\n`)], 3, "ai-output", "steer");
+    expect(results.at(-1)!.violations?.map(violation => violation.span?.startLine)).toEqual(lines);
+  });
+
   // Each event reads the checkout's rules (`rulesChanged`); the turn's end reaches every checkout's checks.
   it.each([
     { event: "an event", next: (checks: RerailLocalChecks) => checks.rulesChanged() },
