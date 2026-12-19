@@ -44,11 +44,17 @@ fn unicode_and_empty_atoms_survive_writing_owned_loading_and_shared_loading() {
 #[test]
 fn copied_string_pools_drop_unused_region_bytes_before_interning() {
     let (written, _) = image(&["a"]);
-    let mut bytes = written.bytes().to_vec();
-    let header = 16 + 24 * R::StrBytes as usize;
-    let (offset, _) = written.region(R::StrBytes);
-    bytes[header + 8..header + 16].copy_from_slice(&2u64.to_le_bytes());
-    bytes[offset + 1] = b'x';
+    let mut layout = Layout { counts: written.regions.map(|(_, count)| count) };
+    layout.counts[R::StrBytes as usize] += 1;
+    let placing = layout.place();
+    let regions = placing.regions;
+    let mut bytes = Image::over(super::Buf::Owned(placing.buf), placing.len).bytes().to_vec();
+    for (r, &(from, count)) in written.regions.iter().enumerate() {
+        let to = regions[r].0;
+        let len = count * super::WIDTH[r] as usize;
+        bytes[to..to + len].copy_from_slice(&written.bytes()[from..from + len]);
+    }
+    bytes[regions[R::StrBytes as usize].0 + 1] = b'x';
     let owned = Image::open(&bytes).expect("unused region bytes are allowed");
     let mapped = Image::open_shared(shared(&bytes)).expect("shared image");
     for loaded in [owned, mapped] {

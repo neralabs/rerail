@@ -179,7 +179,7 @@ impl Strings {
     }
     /// The text of `id`.
     pub fn text(&self, id: u32) -> &str {
-        // SAFETY: every entry was interned from a `&str`.
+        // SAFETY: entries came from &str, a checked image copy, or the explicit trust-mapped contract.
         unsafe { std::str::from_utf8_unchecked(self.get(id)) }
     }
     /// The hash of `id`'s text (`hash`), as the table keeps it.
@@ -213,8 +213,8 @@ impl Strings {
     pub fn parts(&self) -> (&[u8], &[u32], &Table) {
         (&self.bytes, &self.ends, &self.table)
     }
-    /// An image's owned string pool, without interning every entry again. Copy first: a shared image's bytes do
-    /// not inherit an owned image's immutable UTF-8 proof. Unused trailing region bytes are not part of any string.
+    /// An image's owned string pool, without interning every entry again. Copy shared bytes before checking them,
+    /// unless trust-mapped explicitly opts out. Unused trailing region bytes are not part of any string.
     pub fn of_image(image: &super::Image) -> Strings {
         use super::{R, meta};
         let ends: Vector<u32> = image.u32s(R::StrEnds).iter().copied().collect();
