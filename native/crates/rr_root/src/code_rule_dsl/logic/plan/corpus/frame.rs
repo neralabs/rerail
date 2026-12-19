@@ -276,6 +276,9 @@ pub fn put_async_with(
         // Bind moved captures as locals after `_in` so they drop while still inside the carried run
         // (`ContentStore::drop` queues atoms through `write_back`, which reads `Budgets`, decision 0442).
         let (store, make_payload, reads, plans, summary) = (store, make_payload, reads, plans, summary);
+        // Bind an independent write-back wave scope (dropped before `store` and `_finish`) so `frame::put` is always
+        // sealed even if the spawning phase's `Waves` guard already dropped before this background thread ran.
+        let _waves = crate::content_store::write_back::run_waves();
         let (image, layers) = make_payload();
         put(&store, &key, &Frame { reads, plans, summary, image: image.into(), layers, then: None });
     }) {

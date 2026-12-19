@@ -3427,6 +3427,9 @@ pub fn persist_async(store: Arc<ContentStore>, args: PersistArgs) {
         let _in = carry.enter("memo_layer::persist_async");
         // Bind moved captures after `_in` so `Arc<ContentStore>` drops inside the carried run (decision 0442).
         let (store, args) = (store, args);
+        // Bind an independent write-back wave scope (dropped before `store` and `_finish`) so `write_meta` is always
+        // sealed even if the spawning phase's `Waves` guard already dropped before this background thread ran.
+        let _waves = crate::content_store::write_back::run_waves();
         if let Err(e) = persist_snapshot(&store, args) {
             eprintln!("rerail: memo layer async persist failed: {e}");
         }
@@ -3932,5 +3935,59 @@ mod tests {
         }
         w1.join().unwrap();
         w2.join().unwrap();
+    }
+
+    #[test]
+    fn persist_async_seals_write_meta_after_parent_waves_drop() {
+        let (_dir, store) = make_store();
+        let key = layer_key("/repo", &[9u8; 32], Some("phase"));
+        let table_tag = [12u8; 32];
+        let s_tag = settings_tag(None);
+        let ids_dig = [23u8; 32];
+
+        for iter in 0u64..5 {
+            let doc_key = (iter + 1) as i64;
+            let mut entry = Entry { key: doc_key, nodes: 10 + iter, ..Default::default() };
+            entry.rows.insert(OWN_DOCS.to_owned(), (1, rerail_blocks::vector![1]));
+            let mut collector = MemoLayerCollector::default();
+            collector.record_entry(
+                &store,
+                doc_key,
+                Content::Stored(SourceId(200 + doc_key)),
+                None,
+                "a.py",
+                None,
+                0,
+                &entry,
+                &[],
+                &|_| false,
+                None,
+            );
+            let args = PersistArgs {
+                key,
+                table_tag,
+                settings_tag: s_tag,
+                memo_ids_digest: ids_dig,
+                memo_ids: BTreeMap::new(),
+                prior: None,
+                live_doc_keys: [doc_key].into_iter().collect(),
+                collector,
+                chunk_collectors: Vec::new(),
+                probe_specs: Vec::new(),
+                now_exports: Vec::new(),
+                probe_phased: BTreeMap::new(),
+                probe_blocks: BlockFacts::new(),
+            };
+            {
+                let _parent_waves = crate::content_store::write_back::run_waves();
+                persist_async(Arc::clone(&store), args);
+            }
+            // Subsequent run opens under a distinct wave; `open_raw` must see the updated meta + `.blk` digest.
+            let _next_waves = crate::content_store::write_back::run_waves();
+            let loaded = LoadedMemoLayer::open_raw(&store, key)
+                .expect("persist_async must seal write_meta even after its spawning wave guard drops");
+            assert_eq!(loaded.docs.len(), 1);
+            assert_eq!(loaded.docs.layer().get(0, 0), doc_key);
+        }
     }
 }

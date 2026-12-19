@@ -1189,7 +1189,7 @@ jobs:
       - name: Take the test binaries
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/check/ci/download-artifact.mjs --run "$GITHUB_RUN_ID" --name native-tests --dest "$RUNNER_TEMP/native-tests" --timeout 900 --attempt-timeout 360 --retries 3
+        run: node scripts/check/ci/download-artifact.mjs --run "$GITHUB_RUN_ID" --name native-tests --dest "$RUNNER_TEMP/native-tests" --timeout 600 --attempt-timeout 120 --retries 4 --parallel 4
 
       - name: Run ${{ matrix.name }}
         run: node scripts/check/ci/native-test-legs.mjs run "${{ matrix.leg }}" "$RUNNER_TEMP/native-tests"

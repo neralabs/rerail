@@ -8,15 +8,17 @@
 //   node scripts/check/ci/download-artifact.mjs --write-manifest <dir> [file-or-dir ...]
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, cpSync, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, cpSync, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { Readable, Transform } from "node:stream";
+import { Readable, Transform, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 
 const DEFAULT_TIMEOUT_SEC = 300;
 const DEFAULT_RETRIES = 3;
+const DEFAULT_PARALLEL = 1;
+const DEFAULT_CHUNK_BYTES = 16 << 20;
 const RETRY_DELAY_MS = 2_000;
 // How long one try may wait for a response or for the next bytes of the archive before it is dropped and tried again.
 // A connection that stops sending otherwise holds the whole --timeout, and the download fails with no try left.
@@ -199,6 +201,7 @@ export function parseArgs(argv) {
     timeoutSec: DEFAULT_TIMEOUT_SEC,
     attemptTimeoutSec: 0,
     retries: DEFAULT_RETRIES,
+    parallel: DEFAULT_PARALLEL,
   };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -216,6 +219,7 @@ export function parseArgs(argv) {
     else if (arg === "--timeout") opts.timeoutSec = Number(argv[++i]);
     else if (arg === "--attempt-timeout") opts.attemptTimeoutSec = Number(argv[++i]);
     else if (arg === "--retries") opts.retries = Number(argv[++i]);
+    else if (arg === "--parallel") opts.parallel = Number(argv[++i]);
     else if (opts.writeManifest && !arg.startsWith("-")) opts.manifestFiles.push(arg);
     else throw new Error(`download-artifact: unknown argument ${arg}`);
   }
@@ -231,6 +235,9 @@ export function parseArgs(argv) {
   }
   if (!Number.isFinite(opts.attemptTimeoutSec) || opts.attemptTimeoutSec < 0) {
     throw new Error(`download-artifact: invalid --attempt-timeout ${opts.attemptTimeoutSec}`);
+  }
+  if (!Number.isInteger(opts.parallel) || opts.parallel < 1) {
+    throw new Error(`download-artifact: invalid --parallel ${opts.parallel}`);
   }
   return opts;
 }
@@ -305,17 +312,18 @@ export function touchTree(dir, now = new Date()) {
   }
 }
 
-/** Runs `fn(remainingMs)` with retries bounded by a single overall wall-clock `deadline`. */
-async function withDeadlineRetries(deadline, retries, retryDelayMs, fn) {
+/** Runs `fn(remainingMs, attempt)` with retries bounded by a single overall wall-clock `deadline`. */
+async function withDeadlineRetries(deadline, retries, retryDelayMs, fn, onRetry) {
   let lastError;
   for (let attempt = 0; attempt <= retries; attempt++) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw lastError ?? new Error("download-artifact: timed out");
     try {
-      return await fn(remaining);
+      return await fn(remaining, attempt);
     } catch (error) {
       lastError = error;
       if (attempt === retries) break;
+      onRetry?.(error, attempt);
       const wait = Math.min(retryDelayMs, Math.max(0, deadline - Date.now()));
       if (wait <= 0) break;
       await new Promise((done) => setTimeout(done, wait));
@@ -343,60 +351,308 @@ async function resolveArtifactId({ apiUrl, repo, token, run, name, deadline, ret
   });
 }
 
+function parseContentRange(header) {
+  const match = /^bytes (\d+)-(\d+)\/(\d+)$/u.exec(header ?? "");
+  if (!match) return null;
+  const start = Number(match[1]);
+  const end = Number(match[2]);
+  const total = Number(match[3]);
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || !Number.isSafeInteger(total) || end < start || end >= total) {
+    return null;
+  }
+  return { start, end, total };
+}
+
+function makeStallGuard(id, stallMs, label) {
+  const stalled = new AbortController();
+  let timer;
+  const heard = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => stalled.abort(new Error(`download-artifact: ${label ?? `artifact ${id}`} sent nothing for ${stallMs} ms`)), stallMs);
+  };
+  const signal = (ms) => AbortSignal.any([AbortSignal.timeout(Math.max(1, ms)), stalled.signal]);
+  const clear = () => clearTimeout(timer);
+  return { stalled, heard, signal, clear };
+}
+
+async function writeBodyToFd(body, fd, startOffset, expectedBytes, signal, heard) {
+  let written = 0;
+  const sink = new Writable({
+    write(chunk, _encoding, done) {
+      try {
+        heard();
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        let pos = 0;
+        while (pos < buf.length) {
+          pos += writeSync(fd, buf, pos, buf.length - pos, startOffset + written + pos);
+        }
+        written += buf.length;
+        done();
+      } catch (error) {
+        done(error);
+      }
+    },
+  });
+  await pipeline(Readable.fromWeb(body), sink, { signal });
+  if (expectedBytes !== undefined && written !== expectedBytes) {
+    throw new Error(`download-artifact: short range read (expected ${expectedBytes} bytes, got ${written})`);
+  }
+  return written;
+}
+
 /**
  * Downloads the artifact zip to `zipPath`; sends `Authorization` only to the GitHub API, never to redirected storage.
  * A try that gets no response or no bytes for `stallMs`, or exceeds `attemptTimeoutMs` on a slow trickle, ends and the
  * next try starts on a fresh connection within the overall deadline.
  */
-async function fetchZip({ apiUrl, repo, token, id, zipPath, deadline, retries, retryDelayMs, stallMs, attemptTimeoutMs, fetchImpl }) {
-  const apiZipUrl = `${apiUrl}/repos/${repo}/actions/artifacts/${encodeURIComponent(id)}/zip`;
-  await withDeadlineRetries(deadline, retries, retryDelayMs, async (remaining) => {
-    const attemptDeadline = Date.now() + (attemptTimeoutMs > 0 ? Math.min(remaining, attemptTimeoutMs) : remaining);
-    const stalled = new AbortController();
-    let timer;
-    const heard = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => stalled.abort(new Error(`download-artifact: artifact ${id} sent nothing for ${stallMs} ms`)), stallMs);
-    };
-    const signal = (ms) => AbortSignal.any([AbortSignal.timeout(ms), stalled.signal]);
+async function fetchZipSingle({ apiZipUrl, token, id, zipPath, deadline, retries, retryDelayMs, stallMs, attemptTimeoutMs, fetchImpl }) {
+  await withDeadlineRetries(
+    deadline,
+    retries,
+    retryDelayMs,
+    async (remaining) => {
+      const attemptDeadline = Date.now() + (attemptTimeoutMs > 0 ? Math.min(remaining, attemptTimeoutMs) : remaining);
+      const { stalled, heard, signal, clear } = makeStallGuard(id, stallMs);
+      heard();
+      try {
+        const first = await fetchImpl(apiZipUrl, {
+          headers: { Authorization: `Bearer ${token}` },
+          redirect: "manual",
+          signal: signal(attemptDeadline - Date.now()),
+        });
+        let download = first;
+        if (first.status >= 300 && first.status < 400) {
+          const location = first.headers.get("location");
+          await first.text().catch(() => "");
+          if (!location) throw new Error(`HTTP ${first.status} without redirect Location for artifact ${id}`);
+          const left = attemptDeadline - Date.now();
+          if (left <= 0) throw new Error("download-artifact: timed out before storage download");
+          heard();
+          download = await fetchImpl(location, { signal: signal(left) });
+        }
+        if (!download.ok || !download.body) {
+          await download.text().catch(() => "");
+          throw new Error(`HTTP ${download.status} downloading artifact ${id}`);
+        }
+        const left = attemptDeadline - Date.now();
+        if (left <= 0) throw new Error("download-artifact: attempt timed out before reading storage body");
+        heard();
+        const bodySignal = signal(left);
+        const progress = new Transform({
+          transform(chunk, _encoding, done) {
+            heard();
+            done(null, chunk);
+          },
+        });
+        await pipeline(Readable.fromWeb(download.body), progress, createWriteStream(zipPath), { signal: bodySignal });
+      } catch (error) {
+        throw stalled.signal.aborted ? stalled.signal.reason : error;
+      } finally {
+        clear();
+      }
+    },
+    (error, attempt) => {
+      console.error(`download-artifact: artifact ${id} attempt ${attempt + 1} failed (${error.message}), retrying`);
+    },
+  );
+}
+
+/**
+ * Downloads a redirected storage archive in parallel ranged chunks so a slow or stalled TCP stream only retries one
+ * chunk instead of restarting the full archive. Falls back to single-stream streaming when the server answers 200.
+ */
+async function fetchZipRanged({ apiZipUrl, token, id, zipPath, deadline, retries, retryDelayMs, stallMs, attemptTimeoutMs, parallel, chunkBytes, fetchImpl }) {
+  const resolveStorageUrl = () =>
+    withDeadlineRetries(deadline, retries, retryDelayMs, async (remaining) => {
+      const { stalled, heard, signal, clear } = makeStallGuard(id, stallMs);
+      heard();
+      try {
+        const first = await fetchImpl(apiZipUrl, {
+          headers: { Authorization: `Bearer ${token}` },
+          redirect: "manual",
+          signal: signal(Math.min(remaining, Math.max(stallMs, 30_000))),
+        });
+        if (first.status >= 300 && first.status < 400) {
+          const location = first.headers.get("location");
+          await first.text().catch(() => "");
+          if (!location) throw new Error(`HTTP ${first.status} without redirect Location for artifact ${id}`);
+          return { location, directResponse: null };
+        }
+        if (!first.ok || !first.body) {
+          await first.text().catch(() => "");
+          throw new Error(`HTTP ${first.status} downloading artifact ${id}`);
+        }
+        return { location: null, directResponse: first };
+      } catch (error) {
+        throw stalled.signal.aborted ? stalled.signal.reason : error;
+      } finally {
+        clear();
+      }
+    });
+
+  let { location, directResponse } = await resolveStorageUrl();
+  if (directResponse !== null) {
+    // Non-redirected response: drain directly to `zipPath`, retrying via single-stream if it fails.
+    const { stalled, heard, signal, clear } = makeStallGuard(id, stallMs);
     heard();
     try {
-      const first = await fetchImpl(apiZipUrl, {
-        headers: { Authorization: `Bearer ${token}` },
-        redirect: "manual",
-        signal: signal(Math.max(1, attemptDeadline - Date.now())),
-      });
-      let download = first;
-      if (first.status >= 300 && first.status < 400) {
-        const location = first.headers.get("location");
-        await first.text().catch(() => "");
-        if (!location) throw new Error(`HTTP ${first.status} without redirect Location for artifact ${id}`);
-        const left = attemptDeadline - Date.now();
-        if (left <= 0) throw new Error("download-artifact: timed out before storage download");
-        heard();
-        download = await fetchImpl(location, { signal: signal(left) });
-      }
-      if (!download.ok || !download.body) {
-        await download.text().catch(() => "");
-        throw new Error(`HTTP ${download.status} downloading artifact ${id}`);
-      }
-      const left = attemptDeadline - Date.now();
-      if (left <= 0) throw new Error("download-artifact: attempt timed out before reading storage body");
-      heard();
-      const bodySignal = signal(left);
       const progress = new Transform({
         transform(chunk, _encoding, done) {
           heard();
           done(null, chunk);
         },
       });
-      await pipeline(Readable.fromWeb(download.body), progress, createWriteStream(zipPath), { signal: bodySignal });
-    } catch (error) {
-      throw stalled.signal.aborted ? stalled.signal.reason : error;
+      await pipeline(Readable.fromWeb(directResponse.body), progress, createWriteStream(zipPath), {
+        signal: signal(deadline - Date.now()),
+      });
+      return;
+    } catch {
+      clear();
+      await fetchZipSingle({ apiZipUrl, token, id, zipPath, deadline, retries, retryDelayMs, stallMs, attemptTimeoutMs, fetchImpl });
+      return;
     } finally {
-      clearTimeout(timer);
+      clear();
     }
-  });
+  }
+
+  let refreshing = null;
+  const refreshLocation = async (staleLocation) => {
+    if (location !== staleLocation) return location;
+    if (!refreshing) {
+      refreshing = resolveStorageUrl()
+        .then((res) => {
+          if (!res.location) throw new Error(`download-artifact: expected redirect refreshing artifact ${id}`);
+          location = res.location;
+          return location;
+        })
+        .finally(() => {
+          refreshing = null;
+        });
+    }
+    return refreshing;
+  };
+
+  const fd = openSync(zipPath, "w");
+  try {
+    // Probe with chunk 0 via `Range`: gets both the first chunk's bytes and total size without an extra HEAD call.
+    const probe = await withDeadlineRetries(
+      deadline,
+      retries,
+      retryDelayMs,
+      async (remaining) => {
+        const attemptDeadline = Date.now() + (attemptTimeoutMs > 0 ? Math.min(remaining, attemptTimeoutMs) : remaining);
+        const { stalled, heard, signal, clear } = makeStallGuard(id, stallMs, `artifact ${id} chunk 0`);
+        const url = location;
+        heard();
+        try {
+          const response = await fetchImpl(url, {
+            headers: { Range: `bytes=0-${chunkBytes - 1}` },
+            signal: signal(attemptDeadline - Date.now()),
+          });
+          if (response.status === 401 || response.status === 403) {
+            await response.text().catch(() => "");
+            await refreshLocation(url);
+            throw new Error(`HTTP ${response.status} on initial range for artifact ${id} (refreshed URL)`);
+          }
+          if (response.status === 200 && response.body) {
+            // Storage ignored `Range` and returned the whole archive; stream it directly.
+            const left = attemptDeadline - Date.now();
+            if (left <= 0) throw new Error("download-artifact: timed out before reading archive body");
+            heard();
+            await writeBodyToFd(response.body, fd, 0, undefined, signal(left), heard);
+            return { done: true, total: 0, firstEnd: 0 };
+          }
+          if (response.status !== 206 || !response.body) {
+            await response.text().catch(() => "");
+            throw new Error(`HTTP ${response.status} on initial range for artifact ${id}`);
+          }
+          const range = parseContentRange(response.headers.get("content-range"));
+          if (!range || range.start !== 0) {
+            await response.text().catch(() => "");
+            throw new Error(`download-artifact: invalid Content-Range on artifact ${id}: ${response.headers.get("content-range")}`);
+          }
+          const left = attemptDeadline - Date.now();
+          if (left <= 0) throw new Error("download-artifact: timed out before reading initial chunk");
+          heard();
+          await writeBodyToFd(response.body, fd, 0, range.end - range.start + 1, signal(left), heard);
+          return { done: range.end + 1 >= range.total, total: range.total, firstEnd: range.end };
+        } catch (error) {
+          throw stalled.signal.aborted ? stalled.signal.reason : error;
+        } finally {
+          clear();
+        }
+      },
+      (error, attempt) => {
+        console.error(`download-artifact: artifact ${id} initial chunk attempt ${attempt + 1} failed (${error.message}), retrying`);
+      },
+    );
+
+    if (probe.done) return;
+
+    const chunks = [];
+    for (let start = probe.firstEnd + 1; start < probe.total; start += chunkBytes) {
+      chunks.push([start, Math.min(start + chunkBytes - 1, probe.total - 1)]);
+    }
+    let nextIdx = 0;
+    const workerCount = Math.min(parallel, chunks.length);
+    const workers = Array.from({ length: workerCount }, async () => {
+      for (;;) {
+        const idx = nextIdx++;
+        if (idx >= chunks.length) return;
+        const [start, end] = chunks[idx];
+        const expected = end - start + 1;
+        await withDeadlineRetries(
+          deadline,
+          retries,
+          retryDelayMs,
+          async (remaining) => {
+            const attemptDeadline = Date.now() + (attemptTimeoutMs > 0 ? Math.min(remaining, attemptTimeoutMs) : remaining);
+            const { stalled, heard, signal, clear } = makeStallGuard(id, stallMs, `artifact ${id} bytes ${start}-${end}`);
+            const url = location;
+            heard();
+            try {
+              const response = await fetchImpl(url, {
+                headers: { Range: `bytes=${start}-${end}` },
+                signal: signal(attemptDeadline - Date.now()),
+              });
+              if (response.status === 401 || response.status === 403) {
+                await response.text().catch(() => "");
+                await refreshLocation(url);
+                throw new Error(`HTTP ${response.status} on bytes ${start}-${end} (refreshed URL)`);
+              }
+              if (response.status !== 206 || !response.body) {
+                await response.text().catch(() => "");
+                throw new Error(`HTTP ${response.status} on bytes ${start}-${end}`);
+              }
+              const left = attemptDeadline - Date.now();
+              if (left <= 0) throw new Error(`download-artifact: timed out before reading bytes ${start}-${end}`);
+              heard();
+              await writeBodyToFd(response.body, fd, start, expected, signal(left), heard);
+            } catch (error) {
+              throw stalled.signal.aborted ? stalled.signal.reason : error;
+            } finally {
+              clear();
+            }
+          },
+          (error, attempt) => {
+            console.error(`download-artifact: artifact ${id} chunk ${start}-${end} attempt ${attempt + 1} failed (${error.message}), retrying`);
+          },
+        );
+      }
+    });
+    await Promise.all(workers);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+async function fetchZip({ apiUrl, repo, token, id, zipPath, deadline, retries, retryDelayMs, stallMs, attemptTimeoutMs, parallel, chunkBytes, fetchImpl }) {
+  const apiZipUrl = `${apiUrl}/repos/${repo}/actions/artifacts/${encodeURIComponent(id)}/zip`;
+  if (parallel > 1) {
+    await fetchZipRanged({ apiZipUrl, token, id, zipPath, deadline, retries, retryDelayMs, stallMs, attemptTimeoutMs, parallel, chunkBytes, fetchImpl });
+  } else {
+    await fetchZipSingle({ apiZipUrl, token, id, zipPath, deadline, retries, retryDelayMs, stallMs, attemptTimeoutMs, fetchImpl });
+  }
 }
 
 /** Extracts `zipPath` into `stagingDir` via `unzip`, falling back to `7z`. */
@@ -420,6 +676,8 @@ export async function downloadArtifact(
     retryDelayMs = RETRY_DELAY_MS,
     stallMs = STALL_TIMEOUT_MS,
     attemptTimeoutMs = opts.attemptTimeoutSec ? opts.attemptTimeoutSec * 1_000 : 0,
+    parallel = opts.parallel ?? DEFAULT_PARALLEL,
+    chunkBytes = DEFAULT_CHUNK_BYTES,
   } = {},
 ) {
   if (!repo) throw new Error("download-artifact: GITHUB_REPOSITORY is required");
@@ -436,7 +694,7 @@ export async function downloadArtifact(
     const zipPath = join(workDir, "artifact.zip");
     const stagingDir = join(workDir, "in");
     mkdirSync(stagingDir, { recursive: true });
-    await fetchZip({ apiUrl, repo, token, id, zipPath, deadline, retries: opts.retries, retryDelayMs, stallMs, attemptTimeoutMs, fetchImpl });
+    await fetchZip({ apiUrl, repo, token, id, zipPath, deadline, retries: opts.retries, retryDelayMs, stallMs, attemptTimeoutMs, parallel, chunkBytes, fetchImpl });
     if (opts.expectedDigest) {
       if (!SHA256_DIGEST.test(opts.expectedDigest)) {
         throw new Error(`download-artifact: invalid --expected-digest ${opts.expectedDigest}`);
