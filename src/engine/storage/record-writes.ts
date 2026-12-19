@@ -19,7 +19,7 @@
  */
 import { resolve } from "node:path";
 import Database from "better-sqlite3";
-import { BUSY_TIMEOUT_MS, openRerailDatabase, openSqliteDatabase, type RerailDatabase } from "./database.js";
+import { BUSY_TIMEOUT_MS, openRerailDatabase, openSqliteDatabase, type DatabaseConnection, type RerailDatabase } from "./database.js";
 import { isBusy } from "./sqlite-wal.js";
 import { apartFromLockWaits, busyPauseMs, waitForWriteLock } from "./write-lock-wait.js";
 
@@ -85,10 +85,7 @@ const written = new Map<string, Set<() => void>>();
 const connections = new Map<string, { readonly database: RerailDatabase; users: number; checked: boolean }>();
 
 /** A borrow of this process's connection to one database file, until its `close`. */
-export interface BorrowedConnection {
-  readonly database: RerailDatabase;
-  close(): void;
-}
+export type BorrowedConnection = DatabaseConnection;
 
 /**
  * Borrows this process's one connection to the database at `path`, the record writer's, until `close`; the last close
@@ -101,7 +98,7 @@ export interface BorrowedConnection {
  * opens it as `openSqliteDatabase` does, for a process that only records, as a hook's steer receipt. A connection
  * opened as-is has the file checked on a connection of its own at the first borrow that asks for it.
  */
-export function borrowConnection(path: string, schema: "checked" | "as-is"): BorrowedConnection {
+export function borrowConnection(path: string, schema: "checked" | "as-is" = "checked"): BorrowedConnection {
   const key = resolve(path);
   const entry = connectionTo(key, schema);
   entry.users += 1;

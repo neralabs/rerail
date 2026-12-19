@@ -13,7 +13,7 @@ import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { isWorktreePack, WORKTREE_PACK_ID } from "../engine/catalog/worktree-pack.js";
 import { sessionRuleCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
 import { recordedRuleFiles } from "../engine/catalog/repository-rules/recorded-rules.js";
-import { LazyReadonlyRerailDatabase, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
+import { LazyReadonlyRerailDatabase, openRerailDatabase, type OpenReader, type RerailDatabase } from "../engine/storage/database.js";
 import { decodeCursor, encodeCursor } from "../engine/storage/page-cursor.js";
 import { borrowConnection, flushRecordWrites, openRecordWriter, type BorrowedConnection, type RecordWrite, type RecordWriter } from "../engine/storage/record-writes.js";
 import { nameOnce, type StoredListLog } from "../engine/storage/stored-list.js";
@@ -1346,11 +1346,11 @@ export class SqliteSessionReader {
   readonly #log: StoredListLog;
 
   /** `log`: where the line that names an event whose stored text does not read goes (`sayLeftOut`). */
-  constructor(path: string, { repositoryId, log = process.stderr }: RepositoryScope & { log?: StoredListLog } = {}) {
+  constructor(path: string, { repositoryId, log = process.stderr, opener }: RepositoryScope & { log?: StoredListLog; opener?: OpenReader } = {}) {
     this.path = path;
     this.#repositoryIds = repositoryId;
     this.#log = log;
-    this.#database = new LazyReadonlyRerailDatabase(path);
+    this.#database = new LazyReadonlyRerailDatabase(path, opener);
   }
 
   sessions(repositoryIds: readonly string[] | undefined = undefined): readonly StoredSessionSummary[] {

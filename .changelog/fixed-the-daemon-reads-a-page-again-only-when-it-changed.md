@@ -1,1 +1,1 @@
-The daemon records each hook event on the same connection its checks read the database through, so after an event they find the pages it did not change still in memory instead of reading them from `rerail.sqlite` again.
+Recording a hook event no longer clears the daemon's database cache. Its checks, dashboard and status line can reuse pages still in memory instead of reading them again from `rerail.sqlite`.

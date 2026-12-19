@@ -80,7 +80,7 @@ export class DatabaseApiStores implements RerailApiStores {
   constructor(path: string, options: DatabaseApiStoresOptions) {
     this.#path = path;
     this.#options = options;
-    // The read-only views never upgrade, so bring an existing database to the current schema first.
+    // Check the schema and any reported damage at startup, without creating an absent database.
     if (existsSync(path)) {
       const { $client } = openRerailDatabase(path);
       try {
@@ -89,8 +89,8 @@ export class DatabaseApiStores implements RerailApiStores {
         $client.close();
       }
     }
-    this.reader = new SqliteSessionReader(path);
-    this.audits = new SqliteAuditReader(path);
+    this.reader = new SqliteSessionReader(path, { opener: borrowConnection });
+    this.audits = new SqliteAuditReader(path, { opener: borrowConnection });
   }
 
   health(): z.infer<typeof presentationDaemonSchema> {
