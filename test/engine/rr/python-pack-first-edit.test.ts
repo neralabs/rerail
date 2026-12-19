@@ -14,7 +14,7 @@ import { localWorkerBudgets, preparationBudgets } from "../../../src/engine/rr/r
 import { CheckoutRerailRuns } from "../../../src/engine/rr/rr-checkout-runs.js";
 import { RrLocalPool } from "../../../src/engine/rr/rr-local-pool.js";
 import { prepareCheckoutPrograms } from "../../../src/engine/rr/programs/rr-checkout-programs.js";
-import { localProgram, prepareInstalledPacks } from "../../../src/engine/rr/programs/rr-pack-program.js";
+import { localProgram } from "../../../src/engine/rr/programs/rr-pack-program.js";
 import { RrSession } from "../../../src/engine/rr/rr-session.js";
 import { addPackSpecs } from "../../../src/setup/index.js";
 import { PACK_RULE_TIMEOUT } from "../../support/engine/pack-rerail-rule.js";
@@ -121,11 +121,6 @@ function checkout(root: string, catalogs: CheckoutCatalogs, pool: RrLocalPool, o
   return { runs, edit };
 }
 
-/** The program installation stored: slow.py's installation under another engine replaces it, so each case keeps it. */
-async function installedProgram(): Promise<void> {
-  vi.stubEnv("RERAIL_HOME", home);
-  await prepareInstalledPacks(home, loadRuleCatalog(), [{ id: "python" }]);
-}
 
 it("adds the Python pack while another process prepares, and a repository's opening asks for the program it stored", { timeout: PACK_RULE_TIMEOUT }, async () => {
   const root = mkdtempSync(join(home, "checkout-"));
@@ -173,9 +168,8 @@ it("prepares the program of a repository whose Ruff configuration turns a pack r
   }
 });
 
-it.each(["bad.py", "test_bad.py", "__init__.py", "bad.pyi", "reused.py", "configured.py", "upgraded.py", "slow.py"])(
+it.each(["bad.py", "test_bad.py", "__init__.py", "bad.pyi", "reused.py", "configured.py", "upgraded.py"])(
   "reads a prepared Python program on the first edit of %s", { timeout: PACK_RULE_TIMEOUT }, async name => {
-    await installedProgram();
     const root = mkdtempSync(join(home, "checkout-"));
     mkdirSync(join(root, "app"));
     const repositoryKey = setUpTestRepository(root, { packs: ["python"] });
@@ -188,17 +182,6 @@ it.each(["bad.py", "test_bad.py", "__init__.py", "bad.pyi", "reused.py", "config
       });
     }
     if (name === "upgraded.py") vi.spyOn(checks, "engineBuild").mockReturnValue("new engine");
-    if (name === "slow.py") {
-      const catalog = loadRuleCatalog();
-      vi.spyOn(checks, "engineBuild").mockReturnValue("slow install");
-      // Preparation reads neither the description's deadline nor the file check's: each is 1 ms here.
-      vi.stubEnv("RERAIL_RR_DESCRIBE_DEADLINE_MS", "1");
-      vi.stubEnv("RERAIL_RR_DEADLINE_MS", "1");
-      await prepareInstalledPacks(home, catalog, [{ id: "python" }]);
-      vi.unstubAllEnvs();
-      vi.stubEnv("RERAIL_HOME", home);
-      vi.stubEnv("RERAIL_PROFILE_EACH", "1");
-    }
     const { runs, edit } = checkout(root, catalogs, pool, name === "upgraded.py" || name === "configured.py");
     try {
       if (name === "reused.py") {
@@ -231,7 +214,6 @@ it.each(["bad.py", "test_bad.py", "__init__.py", "bad.pyi", "reused.py", "config
 // A stored program holds no file of a checkout, and a file-local check reads only the file the hook reported: another
 // writer's file cannot change what it finds, and a full run finds that file's own.
 it("finds what a full run without the stored program finds in the reported file, beside a file no hook reported", { timeout: PACK_RULE_TIMEOUT }, async () => {
-  await installedProgram();
   const root = mkdtempSync(join(home, "checkout-"));
   mkdirSync(join(root, "app"));
   setUpTestRepository(root, { packs: ["python"] });

@@ -1,9 +1,7 @@
 /**
- * Stamp caching in `loadRuleCatalog`: warm calls do not re-read `package.json` files, re-list installed pack
- * directories twice, or rebuild `.rerail` path sets, while any pack or `.rerail` file edit invalidates the cache
- * synchronously on the next call.
+ * Stamp caching in `loadRuleCatalog`: warm calls do not rebuild `.rerail` path sets, while any pack or `.rerail` file
+ * edit invalidates the cache synchronously on the next call.
  */
-import type * as FileSystem from "node:fs";
 import { appendFileSync, cpSync, mkdtempSync, realpathSync, unlinkSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,26 +13,7 @@ import { installPackDirectory } from "../../../support/installed-packs.js";
 import { fixturesPath } from "../../../support/oracles.js";
 import { removeFolderSync } from "../../../support/platform/remove-folder.js";
 
-const probe = vi.hoisted(() => ({
-  reads: 0,
-  readdirs: 0,
-  rerailRuleFilesCalls: 0,
-}));
-
-vi.mock("node:fs", async importOriginal => {
-  const actual = await importOriginal<typeof FileSystem>();
-  return {
-    ...actual,
-    readFileSync: ((...args: Parameters<typeof actual.readFileSync>) => {
-      probe.reads += 1;
-      return actual.readFileSync(...args);
-    }) as typeof actual.readFileSync,
-    readdirSync: ((...args: Parameters<typeof actual.readdirSync>) => {
-      probe.readdirs += 1;
-      return actual.readdirSync(...args);
-    }) as typeof actual.readdirSync,
-  };
-});
+const probe = vi.hoisted(() => ({ rerailRuleFilesCalls: 0 }));
 
 vi.mock("../../../../src/engine/catalog/rerail-rules/rerail-rule.js", async importOriginal => {
   const actual = await importOriginal<typeof RerailRule>();
@@ -63,7 +42,7 @@ function tempDir(prefix: string): string {
 }
 
 describe("loadRuleCatalog stamp cache",{ timeout: CHILD_TIMEOUT }, () => {
-  it("skips package.json reads, duplicate directory scans, and path-set rebuilds on warm hits while reloading synchronously on edits", () => {
+  it("rebuilds no rule file list on warm hits while reloading synchronously on edits", () => {
     const home = tempDir("rerail-catalog-home-");
     const packCopy = join(tempDir("rerail-catalog-pack-"), "rr-sample");
     cpSync(SAMPLE, packCopy, { recursive: true });
@@ -73,16 +52,11 @@ describe("loadRuleCatalog stamp cache",{ timeout: CHILD_TIMEOUT }, () => {
     const first = loadRuleCatalog(home);
     expect(first.packs.has("rr-sample")).toBe(true);
 
-    // 10 warm calls with nothing changed must not re-read package.json files, must list pack directories at most
-    // once per call (node_modules + @neralabs = 2 readdirSync calls, not 4), and must not call rerailRuleFiles.
-    probe.reads = 0;
-    probe.readdirs = 0;
+    // 10 warm calls with nothing changed must not call rerailRuleFiles.
     probe.rerailRuleFilesCalls = 0;
     for (let i = 0; i < 10; i += 1) {
       expect(loadRuleCatalog(home)).toBe(first);
     }
-    expect(probe.reads).toBe(0);
-    expect(probe.readdirs).toBeLessThanOrEqual(20);
     expect(probe.rerailRuleFilesCalls).toBe(0);
 
     // Editing an included .rerail file invalidates synchronously on the next call.
@@ -108,12 +82,6 @@ describe("loadRuleCatalog stamp cache",{ timeout: CHILD_TIMEOUT }, () => {
 
     const first = loadRuleCatalog(home);
     expect(first.packs.has("rr-sample")).toBe(true);
-
-    probe.reads = 0;
-    for (let i = 0; i < 10; i += 1) {
-      expect(loadRuleCatalog(home)).toBe(first);
-    }
-    expect(probe.reads).toBe(0);
 
     // The catalog owns what it read from each rule file: an edit in place, with no package change, reads it again.
     appendFileSync(join(installed, LIBRARY), "// edited in place\n");

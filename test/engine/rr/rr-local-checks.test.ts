@@ -293,6 +293,8 @@ describe("RerailLocalChecks", () => {
     });
     const checked = checks.check([{ path: "a.ts", language: "typescript", generatedText: "const x = 1;\n", previousText: "" }], 1, "ai-output", "steer", "session");
     checks.close();
+    // At the close, while the audit store is open, not once the build ends; and nothing is recorded after it.
+    expect(results).toEqual([{ status: "interrupted" }]);
     build.resolve(true);
     await checked;
     expect(results).toEqual([{ status: "interrupted" }]);

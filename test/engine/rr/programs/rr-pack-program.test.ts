@@ -123,6 +123,22 @@ it.each([
   }
 });
 
+it("prepares under the full run's deadline, neither the description's nor the file check's", async () => {
+  const home = mkdtempSync(join(tmpdir(), "rr-deadline-"));
+  vi.spyOn(checks, "engineBuild").mockReturnValue("engine");
+  vi.stubEnv("RERAIL_RR_DESCRIBE_DEADLINE_MS", "1");
+  vi.stubEnv("RERAIL_RR_DEADLINE_MS", "1");
+  const child = vi.spyOn(childProcess, "runChild").mockResolvedValue({ status: "completed", value: true, wallMs: 1, peakRssBytes: 0 });
+  try {
+    await prepareLocalProgram(home, large);
+    expect(child.mock.calls.map(([, options]) => options.budgets?.deadlineMs)).toEqual([10 * 60_000]);
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    await removeFolder(home);
+  }
+});
+
 it("holds the program a session's warm-up asks for until the session closes", async () => {
   const home = mkdtempSync(join(tmpdir(), "rr-used-"));
   vi.stubEnv("RERAIL_HOME", home);
