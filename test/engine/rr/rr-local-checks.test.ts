@@ -1,16 +1,20 @@
 import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuditRecorder, AuditResult } from "../../../src/engine/audit/audit.js";
 import type { CodeRuleEdit, RuleSteerDelivery, SteerMetadata } from "../../../src/engine/code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import type { ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
 import { RerailLocalChecks } from "../../../src/engine/rr/rr-local-checks.js";
+import { pendingPreparation } from "../../../src/engine/rr/programs/rr-pack-program.js";
 import { RrLocalPool, type RrLocalOutcome, type RrLocalRequest } from "../../../src/engine/rr/rr-local-pool.js";
 import { PoolMemory } from "../../../src/engine/rr/rr-run-slots.js";
 import { ruleFileSha256 } from "../../../src/engine/rr/rr-rule-reads.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+
+// Every export keeps its own behaviour; a case makes an opening's build pending by its return value alone.
+vi.mock("../../../src/engine/rr/programs/rr-pack-program.js", { spy: true });
 
 const tempDirs: string[] = [];
 
@@ -268,6 +272,32 @@ describe("RerailLocalChecks", () => {
     } finally {
       await pool.release();
     }
+  });
+
+  it("records an edit waiting for its program's build as interrupted when its session closes", async () => {
+    const root = tempDir("rr-local-closed-");
+    const ruleDir = tempDir("rr-local-closed-rules-");
+    writeFileSync(join(root, "a.ts"), "const x = 1;\n");
+    // A pack of 128 rules is a group of its own, whose program an opening may still be preparing.
+    const pack = Array.from({ length: 128 }, (_, index) => makeRule(ruleDir, `pack-${index}`, ["**/*.ts"], "typescript"));
+    const build = Promise.withResolvers<boolean>();
+    vi.mocked(pendingPreparation).mockReturnValueOnce(build.promise);
+    const results: AuditResult[] = [];
+    const checks = new RerailLocalChecks({
+      sessionId: "s1",
+      workspaceRoot: root,
+      rules: () => pack,
+      catalogRevision: () => "v1",
+      audits: { start: () => "audit", finish: (_id, result) => { results.push(result); }, progress: () => undefined, interrupt: () => undefined },
+      steerTarget: { sessionId: "s1", delivery: { requestSteer: async () => undefined }, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
+      nestedCheckouts: () => [],
+      pool: {} as RrLocalPool,
+    });
+    const checked = checks.check([{ path: "a.ts", language: "typescript", generatedText: "const x = 1;\n", previousText: "" }], 1, "ai-output", "steer", "session");
+    checks.close();
+    build.resolve(true);
+    await checked;
+    expect(results).toEqual([{ status: "interrupted" }]);
   });
 
   it("isolates session preimages from repository edits and retries deferred !asWritten session edits at turn end", async () => {
