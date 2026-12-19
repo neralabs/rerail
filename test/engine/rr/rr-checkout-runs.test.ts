@@ -84,8 +84,7 @@ describe("a session's .rerail runs of one checkout", () => {
       expect(results).toMatchObject([{ status: "failed", failures: [{ ruleId: "check", code: "adapter-error" }] }]);
       rules[0] = readRule();
       runs.rulesChanged();
-      await new Promise(resolve => setImmediate(resolve));
-      expect(results.map(result => result.status)).toEqual(["failed", "completed"]);
+      await vi.waitFor(() => expect(results.map(result => result.status)).toEqual(["failed", "completed"]), { interval: 1 });
     } finally { await runs.close(); }
   });
 
@@ -103,15 +102,15 @@ describe("a session's .rerail runs of one checkout", () => {
       documents: [{ path: "/rules/cross-ts.rerail", scope: { include: ["**/*.ts"], exclude: [], text: [] }, language: "typescript" }],
       provenance: { ruleId: "cross-ts", revision: 1, payloadHash: "h", source: { kind: "pack", id: "sample", packId: "sample" }, repositoryKey: "repo", checkoutPath: root, placement: [] },
     };
-    const runs = checkoutRuns([crossRule], undefined, root);
+    const results: AuditResult[] = [];
+    const runs = checkoutRuns([crossRule], undefined, root, [], results);
     try {
       await runs.gather([{ path: "a.ts", language: "typescript", generatedText: "x\n" }], 1, "touched-files", "log", "repository");
-      // A first failure runs again at once, a second waits for the turn's end: each run settles within one turn of the
-      // event loop, as the session's answers are resolved promises.
-      await new Promise(resolve => setImmediate(resolve));
+      // A first failure runs again at once, a second waits for the turn's end: once both are recorded, no third ran.
+      await vi.waitFor(() => expect(results.map(result => result.status)).toEqual(["failed", "failed"]), { interval: 1 });
       expect(check).toHaveBeenCalledTimes(2);
       runs.turnEnded();
-      await new Promise(resolve => setImmediate(resolve));
+      await vi.waitFor(() => expect(results.map(result => result.status)).toEqual(["failed", "failed", "completed"]), { interval: 1 });
       expect(check).toHaveBeenCalledTimes(3);
     } finally {
       await runs.close();

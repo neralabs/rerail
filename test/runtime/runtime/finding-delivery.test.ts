@@ -201,13 +201,14 @@ describe("exact finding delivery in RerailRuntime", () => {
     }
   });
 
-  it("recovers an append-after-break line when Check 1 steers between Edit 2 PreToolUse and PostToolUse, and stays quiet when fixed", async () => {
+  it("tells Edit 2's check that Check 1's steer, queued between Edit 2 PreToolUse and PostToolUse, was dropped, steers in Edit 2's answer, and tells Edit 3's check of no drop once delivered", async () => {
     const firstCheckGate = Promise.withResolvers<void>();
     const auditedRevisions: number[] = [];
     const recordedFindings: { revision: number; mode: string; lines: number[] }[] = [];
     const published = new Map<string, { previousText: string | undefined; revision: number }>();
 
-    // The text the lane compares against: the published steer's own base when the runtime dropped that steer.
+    // A stand-in lane: the text it compares against is the published steer's own base when the runtime says it dropped
+    // that steer. The real lanes' choice of base (`OwedEdits.note`) is held by their own cases under test/engine/rr/.
     const baseTextOf = (delivery: RuleSteerDelivery, sid: string, edit: Edit): string | undefined => {
       const prior = published.get(edit.path);
       const dropped = prior !== undefined && delivery.wasUndelivered?.(sid, edit.path, prior.revision) === true;

@@ -489,7 +489,8 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
       await checked;
       expect(fake.runs).toHaveLength(1);
       expect.soft(fake.finished).toMatchObject([{
-        status: "completed", violations: [], failures: [{ ruleId: "assert", code: "budget-exceeded" }],
+        status: "completed", violations: [],
+        failures: [{ ruleId: "assert", code: "budget-exceeded", message: expect.stringMatching(/^Not checked: the \.rerail run waited \d+ s for its turn behind 1 other \.rerail run and did not start: a run waits no longer than its deadline of 50 ms\.$/u) }],
       }]);
       const text = newer ? "x = 1\nassert y\nassert z\n" : "x = 1\nassert y\n";
       if (newer) {

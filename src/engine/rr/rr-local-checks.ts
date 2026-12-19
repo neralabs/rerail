@@ -51,7 +51,7 @@ interface LocalCheck {
 }
 
 /** How much sooner than a boundary's wait the last check must have ended for the next to be waited for (as `rr-checkout-session.ts`). */
-const QUICK_MARGIN_MS = 150;
+export const QUICK_MARGIN_MS = 150;
 
 /** Whether `rule` is active in at least one folder of the checkout. */
 function isOn(rule: RerailRuleEntry): boolean {
@@ -102,8 +102,8 @@ interface Batch {
 }
 
 /** Estimate including queue time must fit 430 ms. Allow an admitted check a spike up to 850 ms. */
-const SHARD_QUICK_ADMIT_MS = 580;
-const SHARD_QUICK_CAP_MS = 1_000 - QUICK_MARGIN_MS;
+export const SHARD_QUICK_ADMIT_MS = 580;
+export const SHARD_QUICK_CAP_MS = 1_000 - QUICK_MARGIN_MS;
 
 function waitWithin(work: Promise<void>[], capMs: number): Promise<void> {
   return new Promise<void>((resolve, reject) => {

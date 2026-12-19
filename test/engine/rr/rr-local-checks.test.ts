@@ -6,7 +6,7 @@ import type { AuditRecorder, AuditResult } from "../../../src/engine/audit/audit
 import type { CodeRuleEdit, RuleSteerDelivery, SteerMetadata } from "../../../src/engine/code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import type { ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
-import { RerailLocalChecks } from "../../../src/engine/rr/rr-local-checks.js";
+import { QUICK_MARGIN_MS, RerailLocalChecks, SHARD_QUICK_ADMIT_MS, SHARD_QUICK_CAP_MS } from "../../../src/engine/rr/rr-local-checks.js";
 import type { RrRunOutcome } from "../../../src/engine/rr/rr-runner.js";
 import { RrLocalPool, type RrLocalOutcome, type RrLocalRequest } from "../../../src/engine/rr/rr-local-pool.js";
 import { PoolMemory } from "../../../src/engine/rr/rr-run-slots.js";
@@ -944,7 +944,11 @@ describe("RerailLocalChecks", () => {
     const slowGates = [Promise.withResolvers<RrRunOutcome>(), Promise.withResolvers<RrRunOutcome>()];
     let slowRun = 0;
     let medRun = 0;
-    const estimate = (fast: boolean, slow: boolean) => fast ? 30 : slow ? 450 : 380;
+    // A group is quick when its estimate and the margin fit the admission: med fits by 50 ms, slow passes it by 20 ms.
+    const medMs = SHARD_QUICK_ADMIT_MS - QUICK_MARGIN_MS - 50;
+    const slowMs = SHARD_QUICK_ADMIT_MS - QUICK_MARGIN_MS + 20;
+    const ended = (wallMs: number): RrRunOutcome => ({ status: "completed", files: 1, wallMs, peakRssBytes: 1024, failures: [], findings: [] });
+    const estimate = (fast: boolean, slow: boolean) => fast ? 30 : slow ? slowMs : medMs;
     const pool = new RrLocalPool(
       () => ({
         lost: undefined,
@@ -952,14 +956,11 @@ describe("RerailLocalChecks", () => {
           const isFast = run.policies.includes(fast.documents[0]!.path);
           const isSlow = run.policies.some(p => p.includes("slow-0"));
           if (run.inputFiles?.length === 0) {
-            // Fast = 30 ms (quick), Med = 380 ms (quick: 380 + 150 = 530 <= 580), Slow = 450 ms (> interactive shard cap 580 - 150 = 430, runs in background).
             return { status: "completed", files: 0, wallMs: estimate(isFast, isSlow), peakRssBytes: 1024, failures: [], findings: [] };
           }
-          if (isFast) return { status: "completed", files: 1, wallMs: 30, peakRssBytes: 1024, failures: [], findings: [] };
+          if (isFast) return ended(30);
           if (isSlow) return await slowGates[slowRun++]!.promise;
-          return medRun++ === 0
-            ? await medGate.promise
-            : { status: "completed", files: 1, wallMs: 380, peakRssBytes: 1024, failures: [], findings: [] };
+          return medRun++ === 0 ? await medGate.promise : ended(medMs);
         },
         forget: () => undefined,
         async close() { return undefined; },
@@ -986,22 +987,22 @@ describe("RerailLocalChecks", () => {
       const split = checks.checkSplit([edit], 1, "ai-output", "steer", "session", 1_000);
       expect(split.waited).toBeDefined();
 
-      // Even if a quick shard (med, 310 ms) stalls transiently, checkSplit's waited promise caps at 850 ms: the hook's
-      // 1,000 ms less the margin, so a quick shard slowed past 750 ms by load still steers in its own answer.
+      // Even if a quick shard (med) stalls transiently, checkSplit's waited promise ends at SHARD_QUICK_CAP_MS: the
+      // hook's 1,000 ms less the margin, so a quick shard slowed by load still steers in its own answer.
       let waitedDone = false;
       void split.waited!.then(() => { waitedDone = true; });
-      await vi.advanceTimersByTimeAsync(849);
+      await vi.advanceTimersByTimeAsync(SHARD_QUICK_CAP_MS - 1);
       expect(waitedDone).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       await split.waited;
       expect(waitedDone).toBe(true);
 
       // Slow shard still runs to completion in background (`all`) without being cancelled.
-      medGate.resolve({ status: "completed", files: 1, wallMs: 380, peakRssBytes: 1024, failures: [], findings: [] });
-      slowGates[0]!.resolve({ status: "completed", files: 1, wallMs: 450, peakRssBytes: 1024, failures: [], findings: [] });
+      medGate.resolve(ended(medMs));
+      slowGates[0]!.resolve(ended(slowMs));
       await split.all;
 
-      // Second check where fast and med finish immediately while slow (450 ms) stays held: waited must resolve
+      // Second check where fast and med finish immediately while slow stays held: waited must resolve
       // immediately with zero timer ticks (proving SHARD_QUICK_ADMIT_MS kept slow out of quick).
       const split2 = checks.checkSplit([edit], 2, "ai-output", "steer", "session", 1_000);
       expect(split2.waited).toBeDefined();
@@ -1010,12 +1011,12 @@ describe("RerailLocalChecks", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(waited2Done).toBe(true);
       await split2.waited;
-      slowGates[1]!.resolve({ status: "completed", files: 1, wallMs: 450, peakRssBytes: 1024, failures: [], findings: [] });
+      slowGates[1]!.resolve(ended(slowMs));
       await split2.all;
     } finally {
       vi.useRealTimers();
-      medGate.resolve({ status: "completed", files: 1, wallMs: 380, peakRssBytes: 1024, failures: [], findings: [] });
-      for (const g of slowGates) g.resolve({ status: "completed", files: 1, wallMs: 450, peakRssBytes: 1024, failures: [], findings: [] });
+      medGate.resolve(ended(medMs));
+      for (const g of slowGates) g.resolve(ended(slowMs));
       await pool.release();
     }
   });
