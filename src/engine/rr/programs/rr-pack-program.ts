@@ -204,8 +204,12 @@ function leftUnprepared(home: string, command: CommandPreparation): void {
     + `for all of ${preparationWaitMs() / 60_000} minutes. The next session that opens prepares them.\n`);
 }
 
-/** Under the lock a preparation holds; another process's preparation, or a failure here, leaves them to the next call. */
+/**
+ * Under the lock a preparation holds; another process's preparation, or a failure here, leaves them to the next call.
+ * While the daemon still reads a pack's rule files, that pack is installed but not in `catalog` yet: no image goes.
+ */
 async function endRemovedPacks(home: string, catalog: RuleCatalog): Promise<void> {
+  if (catalog.skipped.some(pack => pack.beingRead === true)) return;
   const kept = new Set(catalog.packs.keys());
   try {
     await withHomeLock(home, programsLock({}), () => endInstalledImages(home, kept));

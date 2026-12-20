@@ -3,10 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import * as checks from "../../../../src/engine/catalog/pack-compile-checks.js";
+import type { RuleCatalog } from "../../../../src/engine/catalog/repository-model.js";
 import type { RerailRuleEntry } from "../../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import * as fileLock from "../../../../src/engine/native/file-lock.js";
 import * as childProcess from "../../../../src/engine/rr/rr-child-process.js";
-import { localGroups, localProgram, prepareLocalProgram, programKey, usedPrograms, useProgram } from "../../../../src/engine/rr/programs/rr-pack-program.js";
+import { READING_IN_BACKGROUND } from "../../../../src/engine/rr/rr-rule-reads.js";
+import { localGroups, localProgram, prepareInstalledPacks, prepareLocalProgram, programKey, usedPrograms, useProgram } from "../../../../src/engine/rr/programs/rr-pack-program.js";
 import { publishImage, restoreImage, type ImageOwner } from "../../../../src/engine/rr/programs/rr-program-image.js";
 import { RerailLocalChecks, type RerailLocalChecksHost } from "../../../../src/engine/rr/rr-local-checks.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
@@ -74,6 +76,19 @@ it("keeps the programs of repositories opened in turn: the 8 stored last, and an
       utimesSync(join(home, "rr-programs", key), index, index);
     }
     expect(readdirSync(join(home, "rr-programs")).sort()).toEqual([inUse, ...opened.slice(1)]);
+  } finally {
+    await removeFolder(home);
+  }
+});
+
+it("keeps an installed pack's program while the daemon still reads that pack's rule files", async () => {
+  const home = mkdtempSync(join(tmpdir(), "rr-being-read-"));
+  const installed = "f".repeat(64);
+  const reading = { packs: new Map(), skipped: [{ path: join(home, "python"), packageName: null, version: null, reason: READING_IN_BACKGROUND, beingRead: true }] };
+  try {
+    await publish(home, installed, { pack: "python", used: new Set() });
+    await prepareInstalledPacks(home, reading as unknown as RuleCatalog, []);
+    expect(readdirSync(join(home, "rr-programs"))).toEqual([installed]);
   } finally {
     await removeFolder(home);
   }
