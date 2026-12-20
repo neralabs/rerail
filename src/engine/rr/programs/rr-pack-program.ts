@@ -14,7 +14,9 @@ import { endInstalledImages, hasImage, publishImage, usedImage } from "./rr-prog
 import { unchangedRules } from "../rr-rule-files.js";
 import { rrRunOptions, rrRunPolicies } from "../rr-runner.js";
 
-// Reserve disk and a preparer for large groups.
+// Reserve disk and a preparer for large groups, counted in rules on. A smaller group compiles in its worker sooner than
+// a stored program serves it: the javascript, typescript, react and node packs at their defaults, 102 rules on, gave a
+// first .ts check of 7.4 s compiled in the worker and of 10.2 s or more read from a stored program of all four.
 const LARGE_GROUP = 128;
 type LocalRule = Pick<RerailRuleEntry, "documents" | "config" | "files">;
 
@@ -53,7 +55,8 @@ export function fromPacks(group: readonly Pick<RerailRuleEntry, "provenance">[])
 
 /**
  * Keep the native batch stable across file scopes: each large pack is one group, which installation prepares, and the
- * smaller packs together are one more once their rules reach the same count, which session opening prepares. Packs
+ * smaller packs together are one more once their rules on reach the same count, which `prepareCheckoutPrograms`
+ * prepares where a command or the dashboard changes a repository's rules, and a session's opening otherwise. Packs
  * under it, the checkout's own rules and individual rules still run only their matches.
  */
 export function localGroups<Rule extends Grouped>(active: readonly Rule[], matching: readonly Rule[] = active): Rule[][] {
@@ -246,8 +249,10 @@ export async function prepareInstalledPacks(home: string, catalog: RuleCatalog, 
   await endRemovedPacks(home, catalog);
   for (const { id } of installed) {
     const pack = catalog.packs.get(id);
-    if (!pack || pack.rules.length < LARGE_GROUP) continue;
+    if (!pack) continue;
+    // The rules on at the pack's defaults, as a repository's catalog counts them (`localGroups`), not those it ships off.
     const ids = pack.rules.filter(rule => rule.on && !catalog.notRun.has(rule.id)).map(rule => rule.id);
+    if (ids.length < LARGE_GROUP) continue;
     const rules = ids.sort(compareDeterministicStrings).flatMap(rule => installedRule(catalog, rule));
     await prepareLocalProgram(home, localProgram(rules), { pack: id });
   }
