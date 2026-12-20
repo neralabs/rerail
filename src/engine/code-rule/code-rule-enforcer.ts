@@ -1840,8 +1840,28 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     const edit = stored.edit ?? { path, language };
     const base = keepsReportBase(stored) ? this.#failedBase(path, stored, edit) : edit;
     if (this.#versions.get(path) !== revision) return;
+    this.#keepFailed({ edit, base, revision, scope, mode, projectOnRead: mode === "steer" }, stored);
+  }
+
+  #keepFailed(file: Gathered, stored: StoredEdit): void {
     stored.references++;
-    this.#owed.defer({ edit, base, revision, scope, mode }, async ([file]) => this.#retryEdit(file!, stored), () => this.#release(stored));
+    this.#owed.defer(file, async ([due]) => {
+      // A log audit checks its own snapshot. A steer must describe the file the agent can see now.
+      if (stored.mode === "log") this.#retryEdit(due!, stored);
+      else this.#trackAudit(this.#retryStored(due!, stored), true);
+    }, () => this.#release(stored));
+  }
+
+  async #retryStored(file: Gathered, stored: StoredEdit): Promise<void> {
+    try {
+      const report = this.#reportingEdit(stored, await this.#load(stored));
+      await this.#retryCurrentFile({ ...file, ...report }, stored.attributed, stored.timedOut);
+    } catch (error) {
+      if (this.#owed.current([file]).length) this.#keepFailed(file, stored);
+      throw error;
+    } finally {
+      this.#release(stored);
+    }
   }
 
   /** A failed publish still owes its base. An older steer that reached the agent owes nothing. */
@@ -2090,31 +2110,48 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     });
   }
 
-  /** A log batch at this revision must finish its own audit before the retry takes its queue slot and publishes. */
-  async #retryCurrentFile(file: Gathered, attributed: AuditAttributed): Promise<void> {
-    const { path, language } = file.edit;
-    if (this.#versions.get(path) === file.revision) await this.#pump;
-    const edit = await this.#currentEdit(path, language);
-    const revision = this.#versions.get(path);
-    if (revision === undefined || revision > file.revision || !this.#owed.current([file]).length) return;
-    await this.#retryFromDisk(file, edit, revision, attributed);
+  /** A different session can advance the source without sending this checkout a batch. */
+  #retryRevision(file: Gathered, version: number): number {
+    const current = this.#sessionId === undefined ? undefined : this.#steerDelivery.sourceRevision?.(this.#sessionId, this.#presentPath(file.edit.path));
+    return Math.max(file.revision, version, current ?? 0);
   }
 
-  async #retryFromDisk(file: Gathered, edit: CodeRuleEdit, revision: number, attributed: AuditAttributed): Promise<void> {
-    const { scope, mode } = file;
-    const { path, generatedText } = edit;
-    const retry = async ([due]: Gathered[]) => this.#trackAudit(this.#retryCurrentFile(due!, attributed), true);
-    if (scope === "ai-output" && (generatedText === undefined || !hasSurvivingGeneratedLines(scope, file.edit, file.base, generatedText))) {
-      this.#owed.deferUnwritten([file], retry);
+  async #retryCurrentFile(file: Gathered, attributed: AuditAttributed, timedOut = false): Promise<void> {
+    const { path, language } = file.edit;
+    const version = this.#versions.get(path);
+    if (version === undefined) return;
+    // Let a log batch finish its own audit before taking its queue slot.
+    if (version >= file.revision) await this.#pump;
+    const revision = this.#retryRevision(file, version);
+    const edit = await this.#currentEdit(path, language);
+    const stored = await this.#retryFromDisk(file, edit, version, attributed);
+    // A new write takes the record. A log batch only makes this read stale: leave it for the next event.
+    if (stored && this.#retryStillCurrent(file, version, revision)) {
+      stored.timedOut = timedOut;
+      this.#retryEdit({ ...file, revision }, stored);
       return;
     }
+    if (stored) this.#release(stored);
+    this.#owed.deferUnwritten([file], async ([due]) => {
+      this.#trackAudit(this.#retryCurrentFile(due!, attributed, timedOut), true);
+    });
+  }
+
+  #retryStillCurrent(file: Gathered, version: number, revision: number): boolean {
+    return this.#owed.current([file]).length > 0 && this.#versions.get(file.edit.path) === version && this.#retryRevision(file, version) === revision;
+  }
+
+  async #retryFromDisk(file: Gathered, edit: CodeRuleEdit, version: number, attributed: AuditAttributed): Promise<StoredEdit | undefined> {
+    const { scope, mode } = file;
+    const { path, generatedText } = edit;
+    if (scope === "ai-output" && (generatedText === undefined || !hasSurvivingGeneratedLines(scope, file.edit, file.base, generatedText))) return undefined;
     try {
-      const stored = await this.#store(edit, revision, scope, mode, attributed);
+      const stored = await this.#store(edit, version, scope, mode, attributed);
       if (scope === "ai-output") stored.projected = { edit: file.edit, base: file.base };
-      this.#retryEdit(file, stored);
+      return stored;
     } catch (error) {
-      this.#owed.deferUnwritten([file], retry);
       this.#recordImmediate(scope, mode, file.revision, [path], [failure("spool", "adapter-error", errorMessage(error), path, "persistence")], attributed);
+      return undefined;
     }
   }
 
