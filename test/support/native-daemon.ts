@@ -7,7 +7,7 @@ import { defaultRerailDatabasePath, defaultRerailHome } from "../../src/engine/i
 import { holdHomeAsDaemon } from "./processes/home-lock.js";
 
 /** Count both listeners in this process: events on the engine socket and reads on the dashboard port. */
-export async function daemonRequests<T>(run: () => Promise<T>) {
+export async function daemonRequests<T>(run: () => Promise<T>, onEvent?: (incoming: IncomingMessage) => void) {
   const requests: string[] = [];
   const eventAnswers: number[] = [];
   const count = (message: unknown): void => {
@@ -15,7 +15,10 @@ export async function daemonRequests<T>(run: () => Promise<T>) {
     const { request, response } = message;
     if (!(request instanceof IncomingMessage) || !(response instanceof ServerResponse)) return;
     requests.push(`${request.method} ${request.url?.split("?")[0]}`);
-    if (request.url === "/events") response.once("finish", () => eventAnswers.push(response.statusCode));
+    if (request.url === "/events") {
+      response.once("finish", () => eventAnswers.push(response.statusCode));
+      onEvent?.(request);
+    }
   };
   subscribe("http.server.request.start", count);
   try {

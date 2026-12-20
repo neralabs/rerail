@@ -1,5 +1,7 @@
 import { readFile } from "node:fs/promises";
+import { once } from "node:events";
 import { type IncomingMessage, request } from "node:http";
+import { setImmediate } from "node:timers/promises";
 import { text } from "node:stream/consumers";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
@@ -80,14 +82,18 @@ it("leaves Codex's waiting patch alone on a 204 without reading the start state 
   expect(await readFile(patches)).toEqual(before);
 });
 
-it("refuses a start check for another pid before asking for an event", async () => {
+async function startCheck(pid: number) {
   const state = await readDaemonState(join(process.env.RERAIL_HOME!, "daemon.json"));
   if (state?.accessToken === undefined) throw new Error("No daemon record");
-  const fields = new URLSearchParams({ pid: String(process.pid + 1), repository: cwd });
-  const sent = request({
+  const fields = new URLSearchParams({ pid: String(pid), repository: cwd });
+  return request({
     socketPath: state.kernelSocketPath, method: "POST", path: "/events", agent: false,
     headers: { [DAEMON_ACCESS_HEADER]: state.accessToken, "x-rerail-hook-start": fields.toString() },
   });
+}
+
+it("refuses a start check for another pid before asking for an event", async () => {
+  const sent = await startCheck(process.pid + 1);
   const statuses: number[] = [];
   sent.on("information", info => statuses.push(info.statusCode));
   const response = Promise.withResolvers<IncomingMessage>();
@@ -95,6 +101,31 @@ it("refuses a start check for another pid before asking for an event", async () 
   const answer = await response.promise;
   expect([...statuses, answer.statusCode]).toEqual([400]);
   expect(await text(answer)).toBe("");
+});
+
+it("cuts off a partial event 30 seconds after its first byte, not its start check", async () => {
+  const sent = await startCheck(process.pid);
+  sent.on("error", () => {}); // The daemon will close the unfinished request.
+  const arrived = Promise.withResolvers<IncomingMessage>();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const { result: incoming } = await daemonRequests(() => {
+      sent.flushHeaders();
+      return arrived.promise;
+    }, arrived.resolve);
+    vi.advanceTimersByTime(29_000);
+    const body = once(incoming, "readable");
+    sent.write("{");
+    await body;
+    await setImmediate();
+    vi.advanceTimersByTime(29_999);
+    expect(incoming.destroyed).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(incoming.destroyed).toBe(true);
+  } finally {
+    vi.useRealTimers();
+    sent.destroy();
+  }
 });
 
 it("answers hooks without an agent id without reporting a disconnected hook", async () => {
