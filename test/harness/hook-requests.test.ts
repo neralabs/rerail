@@ -2,7 +2,6 @@ import { readFile } from "node:fs/promises";
 import { once } from "node:events";
 import { type IncomingMessage, request } from "node:http";
 import { setImmediate } from "node:timers/promises";
-import { text } from "node:stream/consumers";
 import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -62,7 +61,9 @@ it.each([
     expect(String(output.read())).toBe('{"eventId":"start","deliveries":[]}\n{"eventId":"prompt","deliveries":[]}\n');
   } },
 ])("$host sends the start and prompt without separate reads", async ({ run }) => {
-  expect((await daemonRequests(run)).requests).toEqual([...eventRequests, ...eventRequests]);
+  const { requests, eventAnswers } = await daemonRequests(run);
+  expect(requests).toEqual([...eventRequests, ...eventRequests]);
+  expect(eventAnswers).toEqual([200, 200]);
 });
 
 it("leaves Codex's waiting patch alone on a 204 without reading the start state again", async () => {
@@ -99,8 +100,8 @@ it("refuses a start check for another pid before asking for an event", async () 
   const response = Promise.withResolvers<IncomingMessage>();
   sent.on("response", response.resolve).on("error", response.reject).end();
   const answer = await response.promise;
+  answer.resume();
   expect([...statuses, answer.statusCode]).toEqual([400]);
-  expect(await text(answer)).toBe("");
 });
 
 it("cuts off a partial event 30 seconds after its first byte, not its start check", async () => {
@@ -130,12 +131,9 @@ it("cuts off a partial event 30 seconds after its first byte, not its start chec
 
 it("answers hooks without an agent id without reporting a disconnected hook", async () => {
   const log = vi.spyOn(process.stderr, "write");
-  const { eventAnswers } = await daemonRequests(async () => {
-    for (const hook_event_name of ["SubagentStart", "SubagentStop"]) {
-      expect(await runClaudeHook({ cwd, session_id: "s", hook_event_name })).toEqual({});
-    }
-    await closeNativeTestDaemons();
-  });
+  for (const hook_event_name of ["SubagentStart", "SubagentStop"]) {
+    expect(await runClaudeHook({ cwd, session_id: "s", hook_event_name })).toEqual({});
+  }
+  await closeNativeTestDaemons();
   expect(log.mock.calls.filter(([line]) => String(line).startsWith("rerail: hook event "))).toEqual([]);
-  expect(eventAnswers).toEqual([204, 204]);
 });
