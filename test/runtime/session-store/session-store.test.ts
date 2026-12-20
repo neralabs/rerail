@@ -164,16 +164,18 @@ describe("SQLite session persistence", () => {
   it("reads a session's newest coverage, before each one it records, through the index of the kinds read by kind", async () => {
     const { store, session } = await hudFixture("covered");
     store.openSession(session);
-    const reads = vi.spyOn(Object.getPrototypeOf(closeAfterTest(new Database(":memory:")).prepare("SELECT 1")) as Database.Statement, "get");
+    const methods: Database.Statement = Object.getPrototypeOf(closeAfterTest(new Database(":memory:")).prepare("SELECT 1"));
+    const reads = [vi.spyOn(methods, "get"), vi.spyOn(methods, "all"), vi.spyOn(methods, "iterate")];
     let calls: Array<{ statement: Database.Statement; params: unknown[] }> = [];
     try {
       store.recordRuleCoverage(session, { repositoryId: "repository", ownerCheckoutPaths: [], activeRuleCount: 1, ruleSignature: "signature" });
-      calls = reads.mock.contexts.map((statement, index) => ({ statement: statement as Database.Statement, params: reads.mock.calls[index]! }));
+      calls = reads.flatMap(read => read.mock.calls.map((params, i) => ({ statement: read.mock.contexts[i] as Database.Statement, params })));
     } finally {
-      reads.mockRestore();
+      for (const read of reads) read.mockRestore();
     }
-    const plans = calls.filter(({ statement }) => /\bfrom\s+[`"]?events\b/iu.test(statement.source))
-      .map(({ statement, params }) => (statement.database.prepare(`EXPLAIN QUERY PLAN ${statement.source}`).all(...params) as Array<{ detail: string }>)
+    // The bound kind identifies the lookup even when the query omits the partial index's literal list.
+    const plans = calls.filter(({ statement, params }) => params.flat().includes("rule-coverage") && /\bfrom\s+[`"]?events\b/iu.test(statement.source))
+      .map(({ statement, params }) => statement.database.prepare<unknown[], { detail: string }>(`EXPLAIN QUERY PLAN ${statement.source}`).all(...params)
         .map(step => step.detail).join(" | "));
     expect(new Set(plans)).toEqual(new Set(["SEARCH events USING INDEX events_session_kind_sequence (session_id=? AND kind=?)"]));
   });

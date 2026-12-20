@@ -440,6 +440,11 @@ export const EVENT_KINDS_READ_BY_KIND = [
 export type EventKindReadByKind = (typeof EVENT_KINDS_READ_BY_KIND)[number];
 const KINDS_READ_BY_KIND = sql.raw(EVENT_KINDS_READ_BY_KIND.map(kind => `'${kind}'`).join(", "));
 
+// Bump the generation when the indexed kinds change. SQLite stores the comment with the index in sqlite_master.
+export const EVENT_KIND_INDEX_GENERATION = 1;
+export const EVENT_KIND_INDEX_TAG = "event-kind-index:";
+const KIND_INDEX_STAMP = sql.raw(`/* ${EVENT_KIND_INDEX_TAG}${EVENT_KIND_INDEX_GENERATION} */`);
+
 export const events = sqliteTable(
   "events",
   {
@@ -456,7 +461,8 @@ export const events = sqliteTable(
   table => [
     unique("events_session_event").on(table.sessionId, table.eventId),
     index("events_session_sequence").on(table.sessionId, table.sequence),
-    index("events_session_kind_sequence").on(table.sessionId, table.kind, table.sequence).where(sql`${table.kind} IN (${KINDS_READ_BY_KIND})`),
+    index("events_session_kind_sequence").on(table.sessionId, table.kind, table.sequence)
+      .where(sql`${KIND_INDEX_STAMP} ${table.kind} IN (${KINDS_READ_BY_KIND})`),
   ],
 );
 

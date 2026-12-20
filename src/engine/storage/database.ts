@@ -406,13 +406,17 @@ const SCHEMA_OBJECTS = RERAIL_SCHEMA_STATEMENTS
  */
 export const UNNAMED_SCHEMA_STATEMENTS: readonly string[] = RERAIL_SCHEMA_STATEMENTS.filter(statement => !SCHEMA_OBJECT_NAME.test(statement));
 
-/** SQLite omits IF NOT EXISTS from the stored SQL. A change to the kinds in eventsOfKind changes the index too. */
+/**
+ * Builds sharing a database must not take turns replacing this index. Keep its name for builds that check only
+ * names. An unmarked index predates the partial index. Replace only older generations, never a different rendering.
+ */
 const EVENT_KIND_INDEX = "events_session_kind_sequence";
-const EVENT_KIND_SQL = RERAIL_SCHEMA_STATEMENTS.find(statement => SCHEMA_OBJECT_NAME.exec(statement)?.[1] === EVENT_KIND_INDEX)!
-  .replace(" IF NOT EXISTS", "");
-const STALE_EVENT_KIND_INDEX = sql`type = 'index' AND name = ${EVENT_KIND_INDEX} AND sql IS NOT ${EVENT_KIND_SQL}`;
+const TAG_AT = sql`instr(sql, ${schema.EVENT_KIND_INDEX_TAG})`;
+const STALE_EVENT_KIND_INDEX = sql`type = 'index' AND name = ${EVENT_KIND_INDEX} AND (
+  ${TAG_AT} = 0 OR CAST(substr(sql, ${TAG_AT} + ${schema.EVENT_KIND_INDEX_TAG.length}) AS INTEGER) < ${schema.EVENT_KIND_INDEX_GENERATION}
+)`;
 
-/** A reader can use the session index instead. Only a writer needs the current list of event kinds. */
+/** A reader whose kind list differs can still read the rows through events_session_sequence. */
 function missingSchemaObjects(database: RerailDatabase): string[] {
   const current = database.$client.readonly ? sql`` : sql`WHERE NOT (${STALE_EVENT_KIND_INDEX})`;
   const present = new Set(database.all<{ name: string }>(sql`SELECT name FROM sqlite_master ${current}`).map(row => row.name));

@@ -136,6 +136,37 @@ describe("a writable open while another connection holds the database's write lo
   }, 30_000);
 });
 
+describe("the event kind index across builds", () => {
+  const index = "events_session_kind_sequence";
+  const definition = (client: Database.Database) => client.prepare<[], { sql: string }>(`SELECT sql FROM sqlite_master WHERE name = '${index}'`).get()!.sql;
+
+  it.each(["newer", "reformatted"])("keeps a %s event kind index without waiting for a writer", async change => {
+    const path = await currentFile();
+    const client = opened(path);
+    const changed = change === "newer"
+      ? `CREATE INDEX ${index} ON events(session_id, kind, sequence) WHERE /* event-kind-index:10 */ kind IN ('rule-coverage', 'call')`
+      : definition(client).replace(" WHERE ", " WHERE   ");
+    expect(changed).not.toBe(definition(client));
+    client.exec(`DROP INDEX ${index}; ${changed}`);
+    holdWriteLock(path);
+    expect(definition(opened(path))).toBe(changed);
+  });
+
+  it("rebuilds the event kind index once when two openers find an older list", async () => {
+    const path = await currentFile();
+    const client = opened(path);
+    const current = definition(client);
+    client.exec(`DROP INDEX ${index}; CREATE INDEX ${index} ON events(session_id, kind, sequence) WHERE kind IN ('events-lost')`);
+    const version = Number(client.pragma("schema_version", { simple: true }));
+    const other = openAgainBeforeTheLock(path);
+    const writer = opened(path);
+    expect(other()).toBe(true);
+    expect(definition(writer)).toBe(current);
+    // SQLite advances the schema version once for DROP and once for CREATE.
+    expect(writer.pragma("schema_version", { simple: true })).toBe(version + 2);
+  });
+});
+
 describe("two openers that both find a step due", () => {
   // The first finds the step pending without the lock; the second opens, runs the step and commits before the first
   // takes the lock. The first reads the file again under the lock and runs nothing.

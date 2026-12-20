@@ -461,14 +461,14 @@ describe("the migration path", () => {
     expect(stampOf(baseline)).toEqual(stampOf(fresh));
   });
 
-  it("rebuilds the event kind index when a kind joins the list after the file ran every step", async () => {
+  it("opens an older event kind index read-only without upgrading it", async () => {
     const path = await temporaryDatabase();
-    const index = RERAIL_SCHEMA_STATEMENTS.find(statement => statement.includes("`events_session_kind_sequence`"))!;
-    const beforeCoverage = index.replace("'rule-coverage', ", "");
-    expect(beforeCoverage).not.toBe(index);
-    stampedFile(path, `DROP INDEX events_session_kind_sequence; ${beforeCoverage}`);
-    openRerailDatabase(path).$client.close();
-    expect(shapeOf(path).events?.indexes).toContain(index.replace(" IF NOT EXISTS", ""));
+    const index = RERAIL_BASELINE_SCHEMA_STATEMENTS.find(statement => statement.includes("`events_session_kind_sequence`"))!;
+    stampedFile(path, `DROP INDEX events_session_kind_sequence; ${index}`);
+    const before = settledBytes(path);
+    openRerailDatabaseAsIs(path).$client.close();
+    openRerailDatabase(path, { readonly: true }).$client.close();
+    expect(settledBytes(path)).toEqual(before);
   });
 
   // `audits-repository-owner` drops `audits.session_id`'s NOT NULL in place: rebuilding `audits` would cascade its

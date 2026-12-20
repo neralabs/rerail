@@ -4,14 +4,25 @@ import { globSync, readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { repositoryPath } from "../support/oracles.ts";
 
+// Calls and prompts are outside the index. Follow the list and the argument of the context lookup, not their names.
+function evidenceReads(source) {
+  const tally = /const\s+(\w+)\s*=\s*\[(?=[^\]]*["']user-prompt["'])(?=[^\]]*["']call["'])/u.exec(source)?.[1];
+  return source.replace(/inArray\(\s*events\.kind\s*,\s*(\w+)\s*\)/gu, (filter, list) => list === tally ? "" : filter)
+    .replace(/const\s+(\w+)\s*=\s*\((\w+)\s*:[^)]*\)\s*=>[^;]+/gu, (body, lookup, parameter) => {
+      const calls = [...source.matchAll(new RegExp(String.raw`\b${lookup}\(\s*([^)]*?)\s*\)`, "gu"))];
+      if (!calls.length || !calls.every(([, kind]) => /^["'](?:user-prompt|call)["']$/u.test(kind))) return body;
+      return body.replace(/eq\(\s*events\.kind\s*,\s*(\w+)\s*\)/gu, (filter, name) => name === parameter ? "" : filter);
+    });
+}
+
 function outsideKindLookups(path, source) {
   if (path === "src/engine/storage/schema.ts") return source.replace(/export function eventsOfKind\b[^]*?\n\}/u, "");
-  // Evidence includes calls and prompts, which do not belong in the index.
-  if (path === "src/cli/rule-evidence.ts") return source.replace("inArray(events.kind, TALLIED_KINDS)", "").replace("eq(events.kind, kind)", "");
+  if (path === "src/cli/rule-evidence.ts") return evidenceReads(source);
   if (path !== "src/runtime/session-store.ts") return source;
   // The HUD checks one unique event id. lastRecordedEvent deliberately walks backwards in sequence order.
-  return source.replace('eq(events.eventId, "hud-tracking-start"), eq(events.kind, "hud-tracking-start")', "")
-    .replace("+${events.kind} IN", "").replace(/(?:CASE WHEN|FILTER \(WHERE) \$\{events\.kind\}/gu, "");
+  return source.split(";").map(statement => /eq\(\s*events\.eventId\s*,\s*["']hud-tracking-start["']\s*\)/u.test(statement)
+    ? statement.replace(/eq\(\s*events\.kind\s*,\s*["']hud-tracking-start["']\s*\)/u, "") : statement).join(";")
+    .replace(/\+\s*\$\{events\.kind\}\s+IN/gu, "").replace(/(?:CASE WHEN|FILTER \(WHERE) \$\{events\.kind\}/gu, "");
 }
 
 function bypassesHelper(source) {
@@ -30,6 +41,8 @@ it("filters events by kind through eventsOfKind", () => {
   for (const file of files) {
     const path = `src/${file.replaceAll("\\", "/")}`;
     const source = outsideKindLookups(path, readFileSync(repositoryPath(path), "utf8"))
+      // Excluding one kind still needs rows outside the partial index.
+      .replace(/\bne\(\s*events\.kind\s*,/gu, "")
       .replace(/(?:kind:\s*|groupBy\(|asc\()events\.kind\b|\$\{events\.kind\} AS kind/gu, "");
     if (bypassesHelper(source)) bypasses.push(path);
   }
