@@ -3,9 +3,8 @@ import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { build } from "esbuild";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { handleClaudeEvent, routeWarmClaudeHook, tryWarmClaudeHook } from "../../../src/hosts/claude/index.js";
@@ -27,6 +26,64 @@ async function makeTempDir(prefix: string): Promise<string> {
   const dir = await mkdtemp(join(tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
+}
+
+async function warmDaemon({ repositoryState = "started", healthPid = process.pid, deliveries = [] }: {
+  repositoryState?: "started" | "stopped";
+  healthPid?: number;
+  deliveries?: readonly unknown[];
+} = {}) {
+  vi.stubGlobal("fetch", vi.fn());
+  const work = await makeTempDir("rerail-warm-hook-");
+  const home = join(work, "home");
+  const workspace = join(work, "repo");
+  const storageRoot = join(work, "sessions");
+  await mkdir(home);
+  await mkdir(workspace);
+  const seen: string[] = [];
+  const http = createServer((req, res) => {
+    const path = (req.url ?? "").split("?")[0]!;
+    seen.push(path);
+    res.setHeader("content-type", "application/json");
+    if (path === "/api/presentation") res.end(JSON.stringify({ presence: "compact", repositoryState }));
+    else if (path === "/healthz") res.end(JSON.stringify({ status: "ok", pid: healthPid }));
+    else res.writeHead(404).end();
+  });
+  servers.push(http);
+  await once(http.listen(0, "127.0.0.1"), "listening");
+  const address = http.address();
+  if (!address || typeof address === "string") throw new Error("Missing daemon address");
+  const { port } = address;
+  const dashboard = `http://127.0.0.1:${port}/`;
+  const socketPath = testEngineEndpoint(work);
+  const engine = createServer((req, res) => {
+    seen.push(req.url ?? "");
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const { event } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ eventId: event.eventId, deliveries, dashboard }));
+    });
+  });
+  servers.push(engine);
+  await once(engine.listen(socketPath), "listening");
+
+  const env = { RERAIL_HOME: home, RERAIL_STORAGE_ROOT: storageRoot, CLAUDE_PROJECT_DIR: workspace };
+  const input = {
+    hook_event_name: "PreToolUse", session_id: "sess-1", cwd: workspace,
+    tool_name: "Read", tool_use_id: "tu-1", tool_input: { file_path: join(workspace, "a.ts") },
+  };
+  async function send(overrides: Record<string, unknown> = {}, platform: NodeJS.Platform = "linux") {
+    await writeFile(join(home, DAEMON_STATE_FILE), JSON.stringify({
+      pid: process.pid, host: "127.0.0.1", port, version: "0.2.6",
+      url: overrides.tlsFingerprint256 ? dashboard.replace("http:", "https:") : dashboard,
+      databasePath: join(home, RERAIL_DATABASE_FILE), kernelSocketPath: socketPath, ui: "bundled",
+      startedAt: Date.now() - 1_000, packageRoot: PACKAGE_ROOT, accessToken: "tok-warm-1", ...overrides,
+    }));
+    return await tryWarmClaudeHook(input, { env, platform, packageRoot: PACKAGE_ROOT });
+  }
+  return { send, seen, input, dashboard, storageRoot };
 }
 
 describe("warm hook fast path and lazy session crypto", () => {
@@ -83,157 +140,56 @@ describe("warm hook fast path and lazy session crypto", () => {
     }
   });
 
-  it("posts warm POSIX events only for a running checkout and hands steers to routing", async () => {
-    vi.stubGlobal("fetch", vi.fn());
-
-    const work = await makeTempDir("rerail-warm-hook-");
-    const home = join(work, "home");
-    const workspace = join(work, "repo");
-    const storageRoot = join(work, "sessions");
-    await mkdir(home, { recursive: true });
-    await mkdir(workspace, { recursive: true });
-
-    const seen: string[] = [];
-    let repoState = "started";
-    let healthPid = process.pid;
-    let eventDeliveries: unknown[] = [];
-
-    const httpSrv = createServer((req, res) => {
-      const path = (req.url ?? "").split("?")[0]!;
-      seen.push(path);
-      if (path === "/api/presentation") {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ presence: "compact", repositoryState: repoState }));
-        return;
-      }
-      if (path === "/healthz") {
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({ status: "ok", pid: healthPid }));
-        return;
-      }
-      res.writeHead(404);
-      res.end();
-    });
-    servers.push(httpSrv);
-    await once(httpSrv.listen(0, "127.0.0.1"), "listening");
-    const port = (httpSrv.address() as AddressInfo).port;
-
-    const socketPath = testEngineEndpoint(work);
-    const engineSrv = createServer((req, res) => {
-      const chunks: Buffer[] = [];
-      req.on("data", (c: Buffer) => chunks.push(c));
-      req.on("end", () => {
-        seen.push(req.url ?? "");
-        const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { event: { eventId: string } };
-        res.writeHead(200, { "content-type": "application/json" });
-        res.end(JSON.stringify({
-          eventId: parsed.event.eventId,
-          deliveries: eventDeliveries,
-          dashboard: `http://127.0.0.1:${port}/`,
-        }));
-      });
-    });
-    servers.push(engineSrv);
-    await once(engineSrv.listen(socketPath), "listening");
-
-    const writeState = async (overrides: Record<string, unknown> = {}) => {
-      await writeFile(join(home, DAEMON_STATE_FILE), JSON.stringify({
-        pid: process.pid,
-        host: "127.0.0.1",
-        port,
-        url: `http://127.0.0.1:${port}/`,
-        version: "0.2.6",
-        databasePath: join(home, RERAIL_DATABASE_FILE),
-        kernelSocketPath: socketPath,
-        ui: "bundled",
-        startedAt: Date.now() - 1_000,
-        packageRoot: PACKAGE_ROOT,
-        accessToken: "tok-warm-1",
-        ...overrides,
-      }));
-    };
-
-    const env: NodeJS.ProcessEnv = {
-      RERAIL_HOME: home,
-      RERAIL_STORAGE_ROOT: storageRoot,
-      CLAUDE_PROJECT_DIR: workspace,
-    };
-    const readInput = {
-      hook_event_name: "PreToolUse",
-      session_id: "sess-1",
-      cwd: workspace,
-      tool_name: "Read",
-      tool_use_id: "tu-1",
-      tool_input: { file_path: join(workspace, "a.ts") },
-    };
-
-    // 1. Happy warm path: /api/presentation + /healthz in parallel -> /events -> {}
-    await writeState();
-    seen.length = 0;
-    const ok = await tryWarmClaudeHook(readInput, { env, platform: "linux", packageRoot: PACKAGE_ROOT });
-    expect(ok).toEqual({ status: "handled", output: {} });
+  it("posts one event after verifying a running checkout", async () => {
+    const { send, seen } = await warmDaemon();
+    expect(await send()).toEqual({ status: "handled", output: {} });
     expect([...seen].sort()).toEqual(["/api/presentation", "/events", "/healthz"]);
     expect(seen[2]).toBe("/events");
+  });
 
-    // 2. Stopped checkout: stops before /events (zero /events sent).
-    repoState = "stopped";
-    seen.length = 0;
-    const stopped = await tryWarmClaudeHook(readInput, { env, platform: "linux", packageRoot: PACKAGE_ROOT });
-    expect(stopped).toEqual({ status: "handled", output: {} });
-    expect(seen).not.toContain("/events");
-    repoState = "started";
+  it("answers a stopped checkout without posting an event", async () => {
+    const { send, seen } = await warmDaemon({ repositoryState: "stopped" });
+    expect(await send()).toEqual({ status: "handled", output: {} });
+    expect(seen.sort()).toEqual(["/api/presentation", "/healthz"]);
+  });
 
-    // 3. Wrong pid from /healthz: falls back BEFORE sending /events.
-    healthPid = process.pid + 99999;
-    seen.length = 0;
-    const wrongPid = await tryWarmClaudeHook(readInput, { env, platform: "linux", packageRoot: PACKAGE_ROOT });
-    expect(wrongPid).toEqual({ status: "fallback" });
-    expect(seen).not.toContain("/events");
-    healthPid = process.pid;
+  it("falls back before posting when health reports a different pid", async () => {
+    const { send, seen } = await warmDaemon({ healthPid: process.pid + 1 });
+    expect(await send()).toEqual({ status: "fallback" });
+    expect(seen.sort()).toEqual(["/api/presentation", "/healthz"]);
+  });
 
-    // 4. Wrong packageRoot: falls back BEFORE /events.
-    await writeState({ packageRoot: resolve(work, "other-pkg") });
-    seen.length = 0;
-    expect(await tryWarmClaudeHook(readInput, { env, platform: "linux", packageRoot: PACKAGE_ROOT })).toEqual({ status: "fallback" });
+  it.each([
+    { reason: "another package root", state: { packageRoot: join(PACKAGE_ROOT, "other-pkg") }, platform: "linux" },
+    { reason: "a version before engine proof", state: { version: "0.1.4" }, platform: "linux" },
+    { reason: "Windows pipe proof", state: {}, platform: "win32" },
+    { reason: "pinned HTTPS", state: { tlsFingerprint256: "AA:BB" }, platform: "linux" },
+  ] as const)("falls back without contacting the daemon for $reason", async ({ state, platform }) => {
+    const { send, seen } = await warmDaemon();
+    expect(await send(state, platform)).toEqual({ status: "fallback" });
     expect(seen).toEqual([]);
+  });
 
-    // 5. Pre-proof daemon version (< 0.1.5): falls back.
-    await writeState({ version: "0.1.4" });
-    expect(await tryWarmClaudeHook(readInput, { env, platform: "linux", packageRoot: PACKAGE_ROOT })).toEqual({ status: "fallback" });
-
-    // 6. Windows platform: ALWAYS falls back so Windows pipe proofs stay per-connection.
-    await writeState();
-    expect(await tryWarmClaudeHook(readInput, { env, platform: "win32", packageRoot: PACKAGE_ROOT })).toEqual({ status: "fallback" });
-
-    // 7. HTTPS daemon: falls back to PinnedDaemonAgent.
-    await writeState({ url: `https://127.0.0.1:${port}/`, tlsFingerprint256: "AA:BB" });
-    expect(await tryWarmClaudeHook(readInput, { env, platform: "linux", packageRoot: PACKAGE_ROOT })).toEqual({ status: "fallback" });
-
-    // 8. Steer delivery returned: hands deliveries + facts to routing without dropping or resending.
-    await writeState();
-    eventDeliveries = [{
-      sessionId: "sess-1",
-      requested: "steer",
-      mechanism: "additional-context",
-      content: "fix it",
-      ruleIds: ["r-1"],
-      rules: [{ id: "r-1", state: "steered" }],
+  it("routes a steer with the daemon's facts without posting again", async () => {
+    const deliveries = [{
+      sessionId: "sess-1", requested: "steer", mechanism: "additional-context", content: "fix it",
+      ruleIds: ["r-1"], rules: [{ id: "r-1", state: "steered" }],
     }];
-    seen.length = 0;
-    const steered = await tryWarmClaudeHook(readInput, { env, platform: "linux", packageRoot: PACKAGE_ROOT });
+    const { send, seen, input, dashboard } = await warmDaemon({ deliveries });
+    const steered = await send();
     if (steered.status !== "needs-routing") throw new Error(`Expected routing, got ${steered.status}`);
-    expect(steered.deliveries).toEqual(eventDeliveries);
-    expect(steered.facts).toEqual({ dashboard: `http://127.0.0.1:${port}/` });
-    expect(await routeWarmClaudeHook(readInput, steered)).toMatchObject({
+    expect(steered.deliveries).toEqual(deliveries);
+    expect(steered.facts).toEqual({ dashboard });
+    expect(await routeWarmClaudeHook(input, steered)).toMatchObject({
       hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: "fix it" },
     });
     expect([...seen].sort()).toEqual(["/api/presentation", "/events", "/healthz"]);
     expect(seen[2]).toBe("/events");
-    eventDeliveries = [];
+  });
 
-    // 9. Pending directory present: hands to routing so held steers are drained.
+  it("routes pending steers even when the event delivers none", async () => {
+    const { send, storageRoot } = await warmDaemon();
     await mkdir(join(storageRoot, "claude-code-pending"), { recursive: true });
-    const withPending = await tryWarmClaudeHook(readInput, { env, platform: "linux", packageRoot: PACKAGE_ROOT });
-    expect(withPending.status).toBe("needs-routing");
-  }, 30_000);
+    expect((await send()).status).toBe("needs-routing");
+  });
 });

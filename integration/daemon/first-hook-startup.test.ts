@@ -36,6 +36,8 @@ async function traceDaemonLoads(root: string) {
       registerHooks({
         resolve(specifier, context, next) {
           const resolved = next(specifier, context);
+          // A loopback HTTP start needs neither HTTPS nor TLS, even through import() or require().
+          if (resolved.url === "node:https" || resolved.url === "node:tls") log(resolved.url);
           if ((context.parentURL === entry && specifier === "better-sqlite3") || sqlite.has(context.parentURL)) {
             sqlite.add(resolved.url);
           }

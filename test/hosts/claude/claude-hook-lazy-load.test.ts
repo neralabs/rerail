@@ -67,18 +67,28 @@ describe("Claude Code hook lazy handler loading and compile cache", () => {
       import { registerHooks } from "node:module";
       import * as nodeModule from "node:module";
       const loaded = [];
+      const heavy = new Set(["http", "https", "tls", "crypto", "net", "worker_threads", "child_process", "stream"]);
+      const eager = [];
       registerHooks({
         resolve(specifier, context, next) {
           const resolved = next(specifier, context);
           loaded.push(resolved.url);
+          const builtin = resolved.url.replace(/^node:/u, "");
+          // The entry and full runner check process liveness. The warm hook needs no child process.
+          const liveness = builtin === "child_process" && /\/claude-hook(?:-runner)?\.js$/u.test(context.parentURL);
+          // The local database fallback has its own dependencies, outside hook startup.
+          if (heavy.has(builtin) && !liveness && !context.parentURL?.endsWith("/hook-fallback.js")) {
+            eager.push([builtin, context.parentURL]);
+          }
           return resolved;
         },
       });
       const mod = await import(process.env.HOOK_URL);
       const output = await mod.runClaudeHook(JSON.parse(process.env.HOOK_INPUT), { databasePath: process.env.HOOK_DB });
       const cacheDir = typeof nodeModule.getCompileCacheDir === "function" ? nodeModule.getCompileCacheDir() : undefined;
-      console.log(JSON.stringify({ output, loaded, cacheEnabled: cacheDir !== undefined }));
+      console.log(JSON.stringify({ output, loaded, eager, cacheEnabled: cacheDir !== undefined }));
     `;
+    type Probe = { output: unknown; loaded: string[]; eager: string[][]; cacheEnabled: boolean };
 
     const hookUrl = pathToFileURL(join(distDir, "claude-hook.js")).href;
     const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
@@ -100,8 +110,10 @@ describe("Claude Code hook lazy handler loading and compile cache", () => {
     const unsupported = await execFileAsync(process.execPath, ["--input-type=module", "-e", probe], {
       env: { ...baseEnv, HOOK_INPUT: JSON.stringify({ hook_event_name: "UnknownEvent", session_id: "s1", cwd: work }) },
     });
-    const unsupportedRes = JSON.parse(unsupported.stdout) as { output: unknown; loaded: string[]; cacheEnabled: boolean };
+    const unsupportedRes = JSON.parse(unsupported.stdout) as Probe;
     expect(unsupportedRes.output).toEqual({});
+    expect(unsupportedRes.loaded).toContain(new URL("claude-warm-hook.js", hookUrl).href);
+    expect(unsupportedRes.eager).toEqual([]);
     expect(unsupportedRes.loaded.some(u => u.includes("claude-hook-adapter"))).toBe(false);
     expect(unsupportedRes.cacheEnabled).toBe(true);
     // The cache is in this account's own folder, never in the `node-compile-cache` another account can make first.
@@ -111,8 +123,10 @@ describe("Claude Code hook lazy handler loading and compile cache", () => {
     const stopped = await execFileAsync(process.execPath, ["--input-type=module", "-e", probe], {
       env: { ...baseEnv, HOOK_INPUT: JSON.stringify({ hook_event_name: "PreToolUse", session_id: "s1", cwd: work }) },
     });
-    const stoppedRes = JSON.parse(stopped.stdout) as { output: unknown; loaded: string[]; cacheEnabled: boolean };
+    const stoppedRes = JSON.parse(stopped.stdout) as Probe;
     expect(stoppedRes.output).toEqual({});
+    expect(stoppedRes.loaded).toContain(new URL("claude-hook-runner.js", hookUrl).href);
+    expect(stoppedRes.eager).toEqual([]);
     expect(stoppedRes.loaded.some(u => u.includes("claude-hook-adapter"))).toBe(false);
     expect(stoppedRes.cacheEnabled).toBe(true);
 
@@ -124,7 +138,7 @@ describe("Claude Code hook lazy handler loading and compile cache", () => {
         HOOK_INPUT: JSON.stringify({ hook_event_name: "UnknownEvent", session_id: "s1", cwd: work }),
       },
     });
-    const disabledRes = JSON.parse(disabled.stdout) as { output: unknown; loaded: string[]; cacheEnabled: boolean };
+    const disabledRes = JSON.parse(disabled.stdout) as Probe;
     expect(disabledRes.output).toEqual({});
     expect(disabledRes.cacheEnabled).toBe(false);
 
