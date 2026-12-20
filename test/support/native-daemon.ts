@@ -1,6 +1,6 @@
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { mkdir } from "node:fs/promises";
-import { IncomingMessage } from "node:http";
+import { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { RerailDaemon } from "../../src/daemon/index.js";
 import { defaultRerailDatabasePath, defaultRerailHome } from "../../src/engine/index.js";
@@ -9,14 +9,17 @@ import { holdHomeAsDaemon } from "./processes/home-lock.js";
 /** Count both listeners in this process: events on the engine socket and reads on the dashboard port. */
 export async function daemonRequests<T>(run: () => Promise<T>) {
   const requests: string[] = [];
+  const eventAnswers: number[] = [];
   const count = (message: unknown): void => {
-    if (typeof message !== "object" || message === null || !("request" in message)) return;
-    const { request } = message;
-    if (request instanceof IncomingMessage) requests.push(`${request.method} ${request.url?.split("?")[0]}`);
+    if (typeof message !== "object" || message === null || !("request" in message) || !("response" in message)) return;
+    const { request, response } = message;
+    if (!(request instanceof IncomingMessage) || !(response instanceof ServerResponse)) return;
+    requests.push(`${request.method} ${request.url?.split("?")[0]}`);
+    if (request.url === "/events") response.once("finish", () => eventAnswers.push(response.statusCode));
   };
   subscribe("http.server.request.start", count);
   try {
-    return { result: await run(), requests };
+    return { result: await run(), requests, eventAnswers };
   } finally {
     unsubscribe("http.server.request.start", count);
   }

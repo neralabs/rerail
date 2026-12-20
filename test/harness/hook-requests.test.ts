@@ -59,10 +59,12 @@ it.each([
 
 it("answers hooks without an agent id without reporting a disconnected hook", async () => {
   const log = vi.spyOn(process.stderr, "write");
-  for (const hook_event_name of ["SubagentStart", "SubagentStop"]) {
-    expect(await runClaudeHook({ cwd, session_id: "s", hook_event_name })).toEqual({});
-  }
-  // Drain both connections before looking at the daemon's log.
-  await closeNativeTestDaemons();
+  const { eventAnswers } = await daemonRequests(async () => {
+    for (const hook_event_name of ["SubagentStart", "SubagentStop"]) {
+      expect(await runClaudeHook({ cwd, session_id: "s", hook_event_name })).toEqual({});
+    }
+    await closeNativeTestDaemons();
+  });
   expect(log.mock.calls.filter(([line]) => String(line).startsWith("rerail: hook event "))).toEqual([]);
+  expect(eventAnswers).toEqual([204, 204]);
 });

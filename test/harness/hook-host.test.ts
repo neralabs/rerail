@@ -30,6 +30,9 @@ import { runClaudeHook } from "../../src/hosts/claude/index.js";
 import { runCodexHook } from "../../src/hosts/codex/index.js";
 import { markCursorCloud, runCursorHook } from "../../src/hosts/cursor/index.js";
 import { hookOptions, serveText, temporaryDirectories, sessionDatabaseQuery } from "../support/hook-events.js";
+import { closeNativeTestDaemons, startNativeTestDaemon } from "../support/native-daemon.js";
+import { startTestRepository } from "../support/started-repository.js";
+import { presentedSessionNoteRules } from "../../src/presentation/index.js";
 import { fakeMachine } from "../support/platform/daemon-machine.js";
 import { gitRepository } from "../support/repository-setup.js";
 import { DEAD_PID } from "../support/processes/daemon-home.js";
@@ -591,6 +594,36 @@ describe("hook host durable state", () => {
       lookupDone.resolve();
       await Promise.allSettled(hooks);
       await engine.close();
+    }
+  });
+
+  it("charges no time for the Cursor session lock to the daemon's event read", async () => {
+    const cwd = await temporaryDirectory({ started: false });
+    startTestRepository(cwd);
+    vi.stubEnv("RERAIL_ENGINE_SOCKET", undefined);
+    const daemon = await startNativeTestDaemon(cwd);
+    const log = vi.spyOn(process.stderr, "write");
+    const contended = Promise.withResolvers<void>();
+    lockContended.path = join(cwd, "cursor-locks", `${createHash("sha256").update("s").digest("hex")}.lock`);
+    lockContended.onContended = contended.resolve;
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
+    try {
+      const { hook } = await withSessionLock(cwd, "cursor", "s", async () => {
+        const hook = runCursorHook({ workspace_roots: [cwd], conversation_id: "s", hook_event_name: "sessionStart" }, { storageRoot: cwd });
+        await Promise.race([contended.promise, hook.then(() => { throw new Error("Cursor skipped the lock"); })]);
+        vi.advanceTimersByTime(29_000);
+        return { hook };
+      });
+      const output = await hook;
+      const rules = await presentedSessionNoteRules({ host: "cursor", sessionId: "s", cwd });
+      expect(output).toEqual({ additional_context: sessionStartNote(new URL(daemon.url).origin, "cursor", "s", rules) });
+      expect(log.mock.calls.filter(([line]) => String(line).startsWith("rerail: hook event "))).toEqual([]);
+    } finally {
+      lockContended.path = lockContended.onContended = undefined;
+      vi.useRealTimers();
+      log.mockRestore();
+      vi.unstubAllEnvs();
+      await closeNativeTestDaemons();
     }
   });
 
