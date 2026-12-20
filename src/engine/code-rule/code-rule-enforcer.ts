@@ -7,7 +7,7 @@ import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { setImmediate as yieldToHost, setTimeout as pause } from "node:timers/promises";
 import { editViolations, type ReportBase } from "./edit-findings/generated-lines.js";
 import { deliverSteer, steerDropped, steerSourceOf, type SteerTarget } from "./edit-findings/steer-publication.js";
-import { OwedEdits, type Gathered } from "../rr/rr-edit-runs.js";
+import { type Gathered, type KeptBase, measuredBase, OwedEdits } from "../rr/rr-edit-runs.js";
 import { CheckoutRerailRuns, type StreamedAuditResults } from "../rr/rr-checkout-runs.js";
 import { z } from "zod";
 import {
@@ -805,9 +805,10 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * Per source, in ai-output scope, the preimage of its oldest edit whose generated lines may not have reached the agent:
    * an edit a later one superseded or left unreported (`published: false`), or one whose findings were published as a
    * steer that a later revision may have dropped before delivery (`published: true`, confirmed by the runtime's
-   * `undelivered`). The source's next edit reports what it generated since then (`#reportBase`).
+   * `undelivered`). The source's next edit reports what it generated since then (`#reportBase`). Each keeps the text
+   * that edit left (`written`), which tells whether another program changed the file before the next edit.
    */
-  readonly #unreported = new Map<string, { base: ReportBase; published: boolean; revision?: number; after?: ReportBase }>();
+  readonly #unreported = new Map<string, { base: ReportBase; written: string | undefined; published: boolean; revision?: number; after?: KeptBase }>();
   /**
    * Applied sources whose repackaged findings were left unpublished (by a superseded manifest edit or a tie's
    * adoption): carried across workspace replacements so replaying them with the new facts on disk never hides them
@@ -1245,8 +1246,10 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     previous.auditId ??= this.#startAudit(previous.scope, previous.mode, previous.revision, [path], null, undefined, undefined, previous.attributed);
     this.#finishEdit(path, previous, { kind: "superseded" });
     try {
-      if (previous.scope === "ai-output")
-        this.#unreported.set(path, { base: this.#reportBase(path, await this.#preimageOf(previous)), published: false });
+      if (previous.scope === "ai-output") {
+        const preimage = await this.#preimageOf(previous);
+        this.#unreported.set(path, { base: this.#reportBase(path, preimage), written: preimage.generatedText, published: false });
+      }
     } finally {
       this.#release(previous);
     }
@@ -1263,7 +1266,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       ...(edit.previousText === undefined ? {} : { previousText: edit.previousText }),
       ...(edit.previousReadError === undefined ? {} : { previousReadError: edit.previousReadError }),
     };
-    this.#unreported.set(edit.path, { base, published: true, revision });
+    this.#unreported.set(edit.path, { base, written: edit.generatedText, published: true, revision });
   }
 
   /** Keeps a tie's change of a file for the pump to put into the workspace (`#applyAdoptions`); a later one replaces it. */
@@ -1805,11 +1808,11 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     // reached the agent, the first failed edit after it is still owed, even across a newer write.
     const prior = this.#unreported.get(path);
     if (prior !== undefined) {
-      if (prior.published && stored.edit !== undefined) prior.after ??= stored.edit;
+      if (prior.published && stored.edit !== undefined) prior.after ??= { base: stored.edit, written: stored.edit.generatedText };
       return prior.base;
     }
     // A spool owns its preimage until the pump loads it again.
-    if (stored.edit !== undefined) this.#unreported.set(path, { base: edit, published: false });
+    if (stored.edit !== undefined) this.#unreported.set(path, { base: edit, written: edit.generatedText, published: false });
     return edit;
   }
 
@@ -1962,7 +1965,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     const kind = this.#isSuperseded(path, stored) ? "overtaken" : "checked";
     this.#finishEdit(path, stored, { kind, status: result.status, violations: [...own, ...[...reported.values()].flat()], failures });
     if (kind === "overtaken") {
-      if (stored.scope === "ai-output") this.#unreported.set(path, { base, published: false });
+      if (stored.scope === "ai-output") this.#unreported.set(path, { base, written: edit.generatedText, published: false });
       this.#markRepackaged(repackaged);
       return;
     }
@@ -2027,7 +2030,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       return;
     }
     const { scope, mode, revision } = stored;
-    if (scope === "ai-output") this.#unreported.set(path, { base, published: true, revision });
+    if (scope === "ai-output") this.#unreported.set(path, { base, written: edit.generatedText, published: true, revision });
     if (mode !== "steer" || this.#steerDelivery.sourceRevision === undefined) return;
     const file = this.#owed.note({ edit, base, revision, scope, mode });
     this.#owed.sent([file], new Map([[path, "queued"]]), async ([dropped]) => {
@@ -2170,13 +2173,16 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * Where the edit of `path` measures what it generated: from the preimage of the source's oldest edit whose lines may
    * not have reached the agent (`#unreported`), else from its own preimage. A published edit counts only when the
    * runtime says a newer revision dropped its steer before delivery. An earlier edit whose own preimage was unknown
-   * carries that forward, so the edit reports its whole file (`#selectViolations`) as the earlier one would have.
+   * carries that forward, so the edit reports its whole file (`#selectViolations`) as the earlier one would have. Where
+   * the edit's own preimage shows another program changed the file since the earlier edit, that preimage is moved onto
+   * the text that program left (`measuredBase`), so the edit reports none of that program's lines.
    */
   #reportBase(path: string, edit: ReportBase): ReportBase {
     const outstanding = this.#unreported.get(path);
     const dropped = this.#steerDropped(path, outstanding?.revision);
     if (outstanding === undefined) return edit;
-    return !outstanding.published || dropped ? outstanding.base : outstanding.after ?? edit;
+    if (!outstanding.published || dropped) return measuredBase(outstanding, edit);
+    return outstanding.after === undefined ? edit : measuredBase(outstanding.after, edit);
   }
   /** Whether the runtime dropped this auditor's steer of `path`, at or after `revision` where it can say, before delivery. */
   #steerDropped(path: string, revision: number | undefined): boolean {
@@ -2187,7 +2193,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   }
 
   /** A superseded edit's preimage; one that cannot be read back is unknown, so it reports its whole file. */
-  async #preimageOf(stored: StoredEdit): Promise<ReportBase> {
+  async #preimageOf(stored: StoredEdit): Promise<ReportBase & Pick<CodeRuleEdit, "generatedText">> {
     try {
       return await this.#load(stored);
     } catch (error) {
@@ -3037,7 +3043,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   #markUnreported(path: string, revision: number): void {
     const entry = this.#unreported.get(path);
     if (entry !== undefined && entry.published && entry.revision === revision) {
-      this.#unreported.set(path, { base: entry.base, published: false });
+      this.#unreported.set(path, { base: entry.base, written: entry.written, published: false });
     }
   }
 

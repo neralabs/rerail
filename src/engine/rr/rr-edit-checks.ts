@@ -90,11 +90,6 @@ function stoppedForBudget(outcome: RrStopped): boolean {
   return (outcome.status === "unrun" && outcome.overBudget) || (outcome.status === "killed" && outcome.reason !== "aborted");
 }
 
-/** Whether `edit` changed or deleted its file, rather than recording a text the file already held. */
-function changesFile(edit: CodeRuleEdit): boolean {
-  return edit.deleted === true || edit.generatedText !== edit.previousText;
-}
-
 export class RerailEditChecks {
   readonly #host: RerailEditChecksHost;
   /** Per owner, the files' newest revisions and unreported preimages: a repository edit never supersedes a session check. */
@@ -125,16 +120,15 @@ export class RerailEditChecks {
    * steer, if any, delivered. Files whose text on disk is not their edit's go to the runs after edits at once. A
    * change no session made (`owner` `repository`) is recorded as the repository's and steers no one, and only the
    * session's own files go to the runs after edits, as they run only for a session. Such a change never supersedes a
-   * session check; where it changed or deleted a file, the session's unreported preimages of that file are projected
-   * onto the text it left (`OwedEdits.projectPreimages`), so a later session check reports the session's lines that
-   * survive there and none of the other writer's, and a session check of the file waiting to run again still runs.
+   * session check, and a session check of the file waiting to run again still runs. The session's next write of the
+   * file measures its lines from the text that change left (`OwedEdits.note`), so it reports the session's lines that
+   * survive there and none of the other writer's.
    */
   async check(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner = "session"): Promise<void> {
     if (this.#closed) return;
     this.#recordUnread(edits.filter(edit => edit.readError !== undefined), { revision, scope, mode }, owner);
     const files = edits.filter(edit => edit.readError === undefined)
       .map(edit => this.#owed[owner].note({ edit, base: edit, revision, scope, mode }, owner));
-    if (owner !== "session") this.#owed.session.projectPreimages(files.filter(file => changesFile(file.edit)));
     const written = files.filter(file => asWritten(this.#host.workspaceRoot, file));
     this.#handOver(files.filter(file => !written.includes(file)), owner);
     if (written.length > 0) await this.#runWritten(written, owner);

@@ -692,17 +692,19 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     await settled(() => expect(fake.steers[1]?.metadata).toMatchObject({ revision: 2, scope: ["a.py"], generatedEdit: lines }));
   });
 
-  // The session writes `assert y` on line 1, which steers; another program appends `assert ext` on line 2. The
+  // The session writes `assert y` on line 1, which steers; another program appends `assert ext` on line 2, which
+  // reaches the checks as a change of their own or only as the file's new revision, as another agent's write does. The
   // session's steer was not sent, or the runtime dropped it as that change moved the file on. Each run finds both lines.
   const writeAgain = (fake: ReturnType<typeof checks>) => {
     onDisk("a.py", "x = 1\nassert y\nassert ext\ny = 2\n");
     void fake.check(3, written("a.py", "x = 1\nassert y\nassert ext\ny = 2\n", "x = 1\nassert y\nassert ext\n"));
   };
   it.each([
-    { steer: "dropped", recovery: "writes the file again", next: writeAgain, steered: [[1], [1]] },
-    { steer: "dropped", recovery: "ends its turn", next: (fake: ReturnType<typeof checks>) => fake.edits.turnEnded(), steered: [[1], [1]] },
-    { steer: "not sent", recovery: "writes the file again", next: writeAgain, steered: [[1]] },
-  ])("steers the session's surviving line and none of another program's when the session $recovery after its steer was $steer", async ({ steer, next, steered }) => {
+    { steer: "dropped", told: "a change", recovery: "writes the file again", next: writeAgain, steered: [[1], [1]] },
+    { steer: "dropped", told: "a change", recovery: "ends its turn", next: (fake: ReturnType<typeof checks>) => fake.edits.turnEnded(), steered: [[1], [1]] },
+    { steer: "not sent", told: "a change", recovery: "writes the file again", next: writeAgain, steered: [[1]] },
+    { steer: "dropped", told: "a new revision", recovery: "writes the file again", next: writeAgain, steered: [[1], [1]] },
+  ])("steers the session's surviving line and none of another program's, told as $told, when the session $recovery after its steer was $steer", async ({ steer, told, next, steered }) => {
     const fake = checks([rule("assert")], "ai-output");
     await warmed(fake);
     onDisk("a.py", "x = 1\nassert y\n");
@@ -712,15 +714,18 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     fake.runs[1]!(completed([finding("assert", "a.py", 1, 6, 14)]));
     await first;
     onDisk("a.py", "x = 1\nassert y\nassert ext\n");
-    const repository = fake.edits.check([written("a.py", "x = 1\nassert y\nassert ext\n", "x = 1\nassert y\n")], 2, "ai-output", "log", "repository");
     const found = completed([finding("assert", "a.py", 1, 6, 14), finding("assert", "a.py", 2, 15, 25)]);
-    await settled(() => expect(fake.runs).toHaveLength(3));
-    fake.runs[2]!(found);
-    await repository;
+    if (told === "a change") {
+      const repository = fake.edits.check([written("a.py", "x = 1\nassert y\nassert ext\n", "x = 1\nassert y\n")], 2, "ai-output", "log", "repository");
+      await settled(() => expect(fake.runs).toHaveLength(3));
+      fake.runs[2]!(found);
+      await repository;
+    }
     if (steer === "dropped") fake.drops.drop(fake.steers[0]!.metadata);
+    const ran = fake.runs.length;
     next(fake);
-    await settled(() => expect(fake.runs).toHaveLength(4));
-    fake.runs[3]!(found);
+    await settled(() => expect(fake.runs).toHaveLength(ran + 1));
+    fake.runs[ran]!(found);
     const lines = () => fake.steers.map(sent => sent.metadata?.generatedEdit?.violations.map(violation => violation.span?.startLine));
     await settled(() => expect(lines()).toEqual(steered));
   });

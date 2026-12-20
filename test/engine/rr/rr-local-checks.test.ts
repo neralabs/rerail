@@ -267,17 +267,23 @@ describe("RerailLocalChecks", () => {
     expect(results.map(result => result.violations?.length)).toEqual([1, 1]);
   });
 
-  // The session writes `assert x`; another program puts `assert e` above it. The session's next write is checked by a
-  // run that finds each assert line: only the session's `assert x`, now line 1, is its own.
-  it.each(["dropped after the other program's save", "not sent"])("reports only the session's line at its next write of a file another program wrote an assert into, its steer %s", async steer => {
+  // The session writes `assert x`; another program puts `assert e` above it, which reaches the checks as a change of
+  // their own or only as the file's new revision, as another agent's write does. The session's next write is checked
+  // by a run that finds each assert line: only the session's `assert x`, now line 1, is its own.
+  it.each([
+    { steer: "dropped", told: "a change" },
+    { steer: "not sent", told: "a change" },
+    { steer: "dropped", told: "a new revision" },
+  ])("reports only the session's line at its next write of a file another program wrote an assert into, told as $told, its steer $steer", async ({ steer, told }) => {
     const { worker, checks, edit, busy, release, results, steers, drops, delivery } = busyChecks();
     release();
     await busy;
     if (steer === "not sent") vi.spyOn(delivery, "requestSteer").mockRejectedValueOnce(new Error("send failed"));
     await checks.check([edit("a.py")], 1, "ai-output", "steer");
     const text = "assert e\nassert x\n";
-    await checks.check([edit("a.py", "assert x\n", text)], 2, "ai-output", "log", "repository");
-    if (steer !== "not sent") drops.drop(steers[0]);
+    const other = edit("a.py", "assert x\n", text);
+    if (told === "a change") await checks.check([other], 2, "ai-output", "log", "repository");
+    if (steer === "dropped") drops.drop(steers[0]);
     const next = `${text}y = 2\n`;
     vi.spyOn(worker, "run").mockResolvedValueOnce(assertLines("a.py", next));
     await checks.check([edit("a.py", text, next)], 3, "ai-output", "steer");

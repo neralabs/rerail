@@ -201,21 +201,32 @@ function withoutSession(base: string | undefined, written: string, disk: string)
 
 /**
  * The kept preimage `base`, measured to the text `written` the session's newest write of the file left, once another
- * program's `change` is on disk: the text that change left less the session's lines (`withoutSession`), so a check
- * measured from it reports those lines as the session's and none that program added. A deleted file leaves none. Where
- * the session's lines are unknown (no text written, or a preimage that could not be read), the text the change left.
+ * program left `left` in the file: that text less the session's lines (`withoutSession`), so a check measured from it
+ * reports those lines as the session's and none that program added. A deleted file (`left` undefined) leaves none.
+ * Where the session's lines are unknown (no text written, or a preimage that could not be read), the text left.
  */
-function projectedBase(base: ReportBase, written: string | undefined, change: CodeRuleEdit): ReportBase {
-  if (isPerRule(base)) return base.rebased(each => projectedBase(each, written, change));
-  const left = change.generatedText;
-  if (change.deleted === true || left === undefined) return {};
+function projectedBase(base: ReportBase, written: string | undefined, left: string | undefined): ReportBase {
+  if (isPerRule(base)) return base.rebased(each => projectedBase(each, written, left));
+  if (left === undefined) return {};
   if (written === undefined || base.previousReadError !== undefined) return { previousText: left };
   return { previousText: withoutSession(base.previousText, written, left) };
 }
 
-/** `report` once another program's `change` of its file is on disk (`projectedBase`): measured to the text it left. */
-function projected(report: OwedReport, change: CodeRuleEdit): OwedReport {
-  return { ...report, base: projectedBase(report.base, report.written, change), written: change.generatedText };
+/** A preimage kept for a file's next write, and the text the session's last write of the file left. */
+export interface KeptBase {
+  readonly base: ReportBase;
+  readonly written: string | undefined;
+}
+
+/**
+ * What a session write whose preimage is `edit` measures its lines from, where `kept` holds lines an earlier write left
+ * unreported: `kept.base`, unless another program changed the file since that write, which the preimage tells whichever
+ * way the session heard of the change, or if it heard of none; then `kept.base` projected onto the text that program
+ * left (`projectedBase`). A preimage that could not be read tells nothing, so `kept.base` stays.
+ */
+export function measuredBase(kept: KeptBase, edit: ReportBase): ReportBase {
+  if (edit.previousReadError !== undefined || edit.previousText === kept.written) return kept.base;
+  return projectedBase(kept.base, kept.written, edit.previousText);
 }
 
 type Retry = (files: Gathered[]) => Promise<void>;
@@ -429,6 +440,14 @@ interface OwedReport {
   elsewhere?: KeptElsewhere;
 }
 
+/** A file's last steer handed to the runtime: the file as checked, the base of the lines it reported, what checks it again. */
+interface SentSteer {
+  readonly file: Gathered;
+  readonly report: OwedReport;
+  readonly run: Retry;
+  readonly discarded: boolean;
+}
+
 interface CheckoutReport {
   readonly steering: Gathered[];
   readonly violations: CodeRuleViolation[];
@@ -449,7 +468,7 @@ export class OwedEdits {
    * checks it again, until a write of the file or an event finds whether the runtime dropped or discarded it (`note`,
    * `#recoverDropped`).
    */
-  readonly #sent = new Map<string, { file: Gathered; report: OwedReport; run: Retry; discarded: boolean }>();
+  readonly #sent = new Map<string, SentSteer>();
   readonly #root: string;
   readonly #dropped: (path: string, revision: number) => number | undefined;
   readonly #allowDiskProjection: boolean;
@@ -503,6 +522,11 @@ export class OwedEdits {
     }
   }
 
+  /**
+   * A write of `file` takes the file over. A session's write measures its lines from the oldest preimage whose lines no
+   * steer brought the agent (`measuredBase`): the file's unreported one, else that of its last steer where the runtime
+   * dropped or discarded it, else its own.
+   */
   note(file: Gathered, owner: AuditOwner = "session"): Gathered {
     const path = file.edit.path;
     this.#latest.set(path, file.revision);
@@ -510,11 +534,16 @@ export class OwedEdits {
     if (owner !== "session") return file;
     const sent = this.#sent.get(path);
     this.#sent.delete(path);
-    const report = this.#bases.get(path)
-      ?? (sent !== undefined && (sent.discarded || this.#dropped(path, sent.file.revision) !== undefined) ? sent.report : { base: file.base, written: undefined });
+    const kept = this.#bases.get(path) ?? (sent !== undefined && this.#undelivered(path, sent) ? sent.report : undefined);
+    const report: OwedReport = kept === undefined ? { base: file.base, written: undefined } : { ...kept, base: measuredBase(kept, file.edit) };
     report.written = file.edit.generatedText;
     this.#bases.set(path, report);
     return { ...file, base: report.base };
+  }
+
+  /** Whether the runtime dropped or discarded `sent` before it reached the agent. */
+  #undelivered(path: string, sent: SentSteer): boolean {
+    return sent.discarded || this.#dropped(path, sent.file.revision) !== undefined;
   }
 
   /**
@@ -614,22 +643,6 @@ export class OwedEdits {
     for (const file of files) {
       this.#bases.delete(file.edit.path);
       this.#pending.delete(file.edit.path);
-    }
-  }
-
-  /**
-   * Another program changed `files` (each file that program's edit): each file's kept preimage, and that of its last
-   * steer, which the runtime may still drop, are projected onto the text that program left (`projectedBase`), so a
-   * later check of the file reports the session's lines there and none that program added. A check of the file waiting
-   * to run again still runs, and its steer is recorded against that text, so a drop of it is checked again.
-   */
-  projectPreimages(files: readonly Gathered[]): void {
-    for (const file of files) {
-      const path = file.edit.path;
-      const owed = this.#bases.get(path);
-      if (owed !== undefined) this.#bases.set(path, projected(owed, file.edit));
-      const sent = this.#sent.get(path);
-      if (sent !== undefined) this.#sent.set(path, { ...sent, report: projected(sent.report, file.edit) });
     }
   }
 

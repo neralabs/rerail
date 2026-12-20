@@ -95,6 +95,35 @@ it.each([
   }
 });
 
+// The agent writes `x = NEEDLE` below `a = 1`; another session puts `e = NEEDLE` above both before that steer reaches the
+// agent, and only the file's new revision reaches this session, which drops the steer. The agent's next write reports
+// its own line, now line 2, and not the other session's.
+it("reports only the agent's lines at its next write after another session's change dropped its steer", async () => {
+  const root = await realpath(await temporaryDirectory());
+  const drops = droppedSteers();
+  const queued: SteerMetadata[] = [];
+  const enforcer = new NativeCodeRuleEnforcer(needleCatalog(), {
+    workspaceRoot: root, scope: "ai-output", mode: "steer",
+    steerDelivery: { ...drops, requestSteer: async (_session, _delivery, _content, metadata) => { queued.push(metadata!); } },
+  });
+  const write = async (revision: number, previousText: string, generatedText: string) => {
+    await writeFile(join(root, "a.py"), generatedText);
+    await enforcer.auditGeneratedEdits("other-writer", { revision, checkpoints: ["edit"], edits: [{ path: "a.py", language: "python", previousText, generatedText }] });
+    await enforcer.settleGeneratedEdits();
+  };
+  try {
+    await enforcer.openWorkspace("other-writer");
+    await write(1, "a = 1\n", "a = 1\nx = NEEDLE\n");
+    const other = "e = NEEDLE\na = 1\nx = NEEDLE\n";
+    await writeFile(join(root, "a.py"), other);
+    drops.drop(queued[0], 2);
+    await write(3, other, `${other}y = 2\n`);
+    expect(queued.map(steer => [steer.revision, steer.generatedEdit?.violations.map(violation => violation.span?.startLine)])).toEqual([[1, [1]], [3, [2]]]);
+  } finally {
+    await enforcer.close();
+  }
+});
+
 /**
  * A hook host's second edit of a file reaches Rerail before the first edit's steer reaches the agent: the first edit's
  * evaluation is still queued when the second arrives (superseded), or its steer is queued when the second edit's

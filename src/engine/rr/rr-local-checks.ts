@@ -231,9 +231,9 @@ export class RerailLocalChecks {
    * Checks `edits` (each taken by some file-local rule) via `inputFiles` on the fast-lane pool; resolves once the
    * check is recorded and any steer is delivered. Session edits whose disk text differs (`!asWritten`) keep their
    * oldest preimage in `OwedEdits` and stay deferred for retry on `turnEnded()` or the session's next write. A
-   * repository edit never supersedes a session check. Where it changed or deleted a file, that preimage, and that of
-   * the session's last steer of the file, are projected onto the text it left: the session's lines it still holds, and
-   * a formatter's rewrite of them, still report, and no line the other program added does.
+   * repository edit never supersedes a session check. Where another program changed a file, however the session heard
+   * of it, the session's next write of the file measures its lines from the text that program left (`OwedEdits.note`):
+   * the session's lines it still holds, and a formatter's rewrite of them, still report, and no line it added does.
    */
   async check(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner = "session"): Promise<void> {
     await this.#schedule(edits, revision, scope, mode, owner, undefined).all;
@@ -293,7 +293,6 @@ export class RerailLocalChecks {
   }
 
   #prepare(files: Gathered[], owner: AuditOwner, programs: Program[]): Gathered[][] {
-    if (owner !== "session") this.#rebaseSession(files);
     const moved = files.map(file => this.#move(file, owner, programs));
     const onDisk = files.map(file => asWritten(this.#host.workspaceRoot, file));
     return programs.map(program => {
@@ -302,17 +301,6 @@ export class RerailLocalChecks {
       if (owner === "session") program.owed.deferUnwritten(noted.filter((_, i) => !onDisk[i]), ready => this.#runWritten(ready, program));
       return written;
     });
-  }
-
-  /**
-   * Another program changed or deleted `files`: in each session program, the file's kept preimage and that of its last
-   * steer are projected onto the text that program left (`OwedEdits.projectPreimages`), so a later check of the file
-   * reports the session's lines there, a formatter's rewrite of them included, and none that program added.
-   */
-  #rebaseSession(files: readonly Gathered[]): void {
-    const changed = files.filter(file => file.edit.deleted === true || file.edit.generatedText !== file.edit.previousText);
-    if (changed.length === 0) return;
-    for (const program of this.#programs.values()) if (program.owner === "session") program.owed.projectPreimages(changed);
   }
 
   #split(files: Gathered[], owner: AuditOwner, matched: readonly MatchedLocalShard[], waitMs?: number): SplitLocalCheck {
