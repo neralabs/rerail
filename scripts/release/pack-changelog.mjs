@@ -108,12 +108,25 @@ export function packRuleNotes(changes) {
 const ruleOf = (entry) => /^- `([^`]+)`/u.exec(entry)?.[1] ?? null;
 
 /**
+ * The rule a written entry explains in place of its generated entry, keyed by type, or null: a Removed entry opening
+ * with the rule (`` - `rule-id`: why it left. ``), or a Changed one opening with the rule's new start, in the form
+ * packRuleNotes writes (`` - `rule-id` now starts off, so … ``). A Changed entry about something else keeps the
+ * generated one, so the notes still say how the rule now starts.
+ */
+function explains({ type, entry }) {
+  const rule = ruleOf(entry);
+  if (rule === null) return null;
+  if (type === "Removed") return `Removed ${rule}`;
+  return type === "Changed" && entry.startsWith(`- ${code(rule)} now starts `) ? `Changed ${rule}` : null;
+}
+
+/**
  * The entries of a released section: `generated` (packRuleNotes), then `written` (the changesets'), less each generated
- * Removed entry whose rule a written one opens with, since that one also says why the rule left.
+ * entry a written one explains (explains), since that one also says why the rule left or starts differently.
  */
 function mergedEntries(generated, written) {
-  const explained = new Set(written.filter(({ type }) => type === "Removed").map(({ entry }) => ruleOf(entry)));
-  return [...generated.filter(({ type, entry }) => type !== "Removed" || !explained.has(ruleOf(entry))), ...written];
+  const explained = new Set(written.map(explains).filter((key) => key !== null));
+  return [...generated.filter(({ type, entry }) => !explained.has(`${type} ${ruleOf(entry)}`)), ...written];
 }
 
 /** What every pack's CHANGELOG.md says of itself, as core's does: the format, and where it differs from Keep a Changelog. */
