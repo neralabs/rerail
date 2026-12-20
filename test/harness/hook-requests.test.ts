@@ -1,0 +1,68 @@
+import { PassThrough, Readable } from "node:stream";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { runRerailEventStream } from "../../src/harness/event-stream.js";
+import { runClaudeHook } from "../../src/hosts/claude/index.js";
+import { runCodexHook } from "../../src/hosts/codex/index.js";
+import { runCursorHook } from "../../src/hosts/cursor/index.js";
+import { RERAIL_EVENT_PROTOCOL_PREFACE } from "../../src/runtime/index.js";
+import { temporaryDirectories } from "../support/hook-events.js";
+import { closeNativeTestDaemons, daemonRequests, eventRequests, startNativeTestDaemon } from "../support/native-daemon.js";
+import { startTestRepository } from "../support/started-repository.js";
+
+// An installed event stream sends its frames to the daemon. A development checkout runs them in process.
+vi.mock("../../src/engine/native/rerail-build.js", async importOriginal => ({
+  ...await importOriginal<Record<string, unknown>>(),
+  isMainRerailBuild: () => true,
+}));
+
+const temporaryDirectory = temporaryDirectories("rerail-requests-");
+let cwd: string;
+
+beforeEach(async () => {
+  cwd = await temporaryDirectory({ started: false });
+  startTestRepository(cwd);
+  vi.stubEnv("RERAIL_ENGINE_SOCKET", undefined);
+  await startNativeTestDaemon(cwd);
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  await closeNativeTestDaemons();
+});
+
+it.each([
+  { host: "Codex", run: async () => {
+    const session = { session_id: "s", cwd };
+    await runCodexHook({ ...session, hook_event_name: "SessionStart", source: "startup" });
+    await runCodexHook({ ...session, hook_event_name: "UserPromptSubmit", turn_id: "t", prompt: "hi" });
+  } },
+  { host: "Cursor", run: async () => {
+    const session = { conversation_id: "s", workspace_roots: [cwd] };
+    await runCursorHook({ ...session, hook_event_name: "sessionStart" });
+    await runCursorHook({ ...session, hook_event_name: "beforeSubmitPrompt", prompt: "hi" });
+  } },
+  { host: "event stream", run: async () => {
+    const session = { sessionId: "s", host: "claude-code", cwd };
+    const input = Readable.from([
+      `${RERAIL_EVENT_PROTOCOL_PREFACE}\n`,
+      `${JSON.stringify({ event: { kind: "session-start", eventId: "start", session } })}\n`,
+      `${JSON.stringify({ event: { kind: "user-prompt", eventId: "prompt", sessionId: "s", text: "hi" } })}\n`,
+    ]);
+    const output = new PassThrough();
+    await runRerailEventStream({ workspaceRoot: cwd, input, output });
+    expect(String(output.read())).toBe('{"eventId":"start","deliveries":[]}\n{"eventId":"prompt","deliveries":[]}\n');
+  } },
+])("$host sends the start and prompt without separate reads", async ({ run }) => {
+  expect((await daemonRequests(run)).requests).toEqual([...eventRequests, ...eventRequests]);
+});
+
+it("answers hooks without an agent id without reporting a disconnected hook", async () => {
+  const log = vi.spyOn(process.stderr, "write");
+  for (const hook_event_name of ["SubagentStart", "SubagentStop"]) {
+    expect(await runClaudeHook({ cwd, session_id: "s", hook_event_name })).toEqual({});
+  }
+  // Drain both connections before looking at the daemon's log.
+  await closeNativeTestDaemons();
+  expect(log.mock.calls.filter(([line]) => String(line).startsWith("rerail: hook event "))).toEqual([]);
+});

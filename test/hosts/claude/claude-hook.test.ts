@@ -1,10 +1,9 @@
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { createServer as createHttpServer, IncomingMessage, type Server } from "node:http";
+import { createServer as createHttpServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -25,7 +24,7 @@ import { removeFolder } from "../../support/platform/remove-folder.js";
 import { startChurn } from "../../support/processes/churn.js";
 import { denyAccess, restoreAccess } from "../../support/platform/deny-access.js";
 import { editSteer, steeredRules } from "../../support/steers.js";
-import { closeNativeTestDaemons, startNativeTestDaemon } from "../../support/native-daemon.js";
+import { closeNativeTestDaemons, daemonRequests, eventRequests, startNativeTestDaemon } from "../../support/native-daemon.js";
 import { testEngineEndpoint } from "../../support/platform/engine-endpoint.js";
 
 /**
@@ -510,27 +509,17 @@ describe("Claude Code hook with a running daemon", () => {
     startTestRepository(root);
     vi.stubEnv("RERAIL_ENGINE_SOCKET", undefined);
     await startNativeTestDaemon(root);
-    // Count both listeners: the event travels over the engine socket, the reads over the dashboard port.
-    const requests: string[] = [];
-    const count = (message: unknown): void => {
-      const request: unknown = typeof message === "object" && message !== null ? Reflect.get(message, "request") : undefined;
-      if (request instanceof IncomingMessage) requests.push(`${request.method} ${request.url?.split("?")[0]}`);
-    };
     const options = daemonHookOptions(root, { keepDatabase: false });
     const session = { session_id: "noted-session", cwd: root };
-    subscribe("http.server.request.start", count);
-    let start;
-    try {
-      start = await runClaudeHook({ ...session, hook_event_name: "SessionStart", source: "startup" }, options);
+    const { requests, result: start } = await daemonRequests(async () => {
+      const output = await runClaudeHook({ ...session, hook_event_name: "SessionStart", source: "startup" }, options);
       await runClaudeHook({ ...session, hook_event_name: "UserPromptSubmit", prompt_id: "p1", prompt: "hi" }, options);
-    } finally {
-      unsubscribe("http.server.request.start", count);
-    }
+      return output;
+    });
     // The same note the daemon's HTTP API gives, read here after the hook.
     const note = sessionStartNote(await dashboardOrigin(root), "claude-code", "noted-session", await presentedSessionNoteRules({ host: "claude-code", sessionId: "noted-session", cwd: root }));
     expect(start).toEqual({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: note } });
-    const event = process.platform === "win32" ? ["POST /proof", "POST /events"] : ["POST /events"];
-    expect(requests).toEqual([...event, ...event]);
+    expect(requests).toEqual([...eventRequests, ...eventRequests]);
 
     stopTestRepository(root);
     expect(await runClaudeHook({ session_id: "stopped", cwd: root, hook_event_name: "SessionStart", source: "startup" }, options)).toEqual({});

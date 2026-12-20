@@ -1,8 +1,28 @@
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { mkdir } from "node:fs/promises";
+import { IncomingMessage } from "node:http";
 import { join } from "node:path";
 import { RerailDaemon } from "../../src/daemon/index.js";
 import { defaultRerailDatabasePath, defaultRerailHome } from "../../src/engine/index.js";
 import { holdHomeAsDaemon } from "./processes/home-lock.js";
+
+/** Count both listeners in this process: events on the engine socket and reads on the dashboard port. */
+export async function daemonRequests<T>(run: () => Promise<T>) {
+  const requests: string[] = [];
+  const count = (message: unknown): void => {
+    if (typeof message !== "object" || message === null || !("request" in message)) return;
+    const { request } = message;
+    if (request instanceof IncomingMessage) requests.push(`${request.method} ${request.url?.split("?")[0]}`);
+  };
+  subscribe("http.server.request.start", count);
+  try {
+    return { result: await run(), requests };
+  } finally {
+    unsubscribe("http.server.request.start", count);
+  }
+}
+
+export const eventRequests = process.platform === "win32" ? ["POST /proof", "POST /events"] : ["POST /events"];
 
 const daemons: RerailDaemon[] = [];
 const homeReleases: Array<() => void> = [];
