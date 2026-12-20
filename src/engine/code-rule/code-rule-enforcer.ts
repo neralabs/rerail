@@ -5,7 +5,7 @@ import { lstat, mkdtemp, opendir, readFile, realpath, rm, writeFile } from "node
 import { tmpdir } from "node:os";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { setImmediate as yieldToHost, setTimeout as pause } from "node:timers/promises";
-import { editViolations, type ReportBase } from "./edit-findings/generated-lines.js";
+import { editViolations, hasSurvivingGeneratedLines, type ReportBase } from "./edit-findings/generated-lines.js";
 import { deliverSteer, steerDropped, steerSourceOf, type SteerTarget } from "./edit-findings/steer-publication.js";
 import { type Gathered, type KeptBase, measuredBase, OwedEdits } from "../rr/rr-edit-runs.js";
 import { CheckoutRerailRuns, type StreamedAuditResults } from "../rr/rr-checkout-runs.js";
@@ -223,6 +223,8 @@ type EditEnd =
 type StoredEdit = {
   edit?: CodeRuleEdit;
   spool?: string;
+  /** A retry checks the current text but reports only unchanged lines of this earlier write. */
+  projected?: Pick<Gathered, "edit" | "base">;
   /** The edit's language, kept beside a spooled edit so its facts can be compared without reading it back. */
   language: CodeRuleSourceLanguage;
   bytes: number;
@@ -1180,18 +1182,28 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * opens there is nothing to replace: opening prepares from the catalog as it is then.
    */
   refreshCodeRules(): void {
-    if (this.#closing || this.#sessionId === undefined) return;
+    if (this.#readRules()) this.#retryOwed();
+  }
+
+  #readRules(): boolean {
+    if (this.#closing || this.#sessionId === undefined) return false;
     try {
       this.#catalog.refresh();
       this.#reportQuarantined();
       this.#rerail?.rulesChanged();
       this.#replaceWhenChanged();
+      return true;
+    } catch (error) {
+      this.#readFailures.set("catalog", failure("catalog", "adapter-error", errorMessage(error), undefined, "evaluate"));
+      return false;
+    }
+  }
+
+  #retryOwed(): void {
+    try {
       this.#owed.turnEnded();
     } catch (error) {
-      this.#readFailures.set(
-        "catalog",
-        failure("catalog", "adapter-error", errorMessage(error), undefined, "evaluate"),
-      );
+      this.#readFailures.set("catalog", failure("catalog", "adapter-error", errorMessage(error), undefined, "evaluate"));
     }
   }
 
@@ -1213,7 +1225,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     const attributed = batch.attributed ?? {};
     const owner = rerailOwner(attributed, sessionId);
     const mode = batch.mode ?? this.#mode;
-    this.#enterRevision(sessionId, batch, owner === "session" && mode !== "log");
+    const retry = this.#enterRevision(sessionId, batch, owner === "session" && mode !== "log");
     const own = batch.edits.filter(edit => this.#ownsEdit(edit.path));
     if (owner !== undefined) this.#checkRerail(own, batch.revision, mode, owner);
     if (this.#scope === "repository") return this.#auditRepositoryEdits(batch, mode, attributed);
@@ -1223,6 +1235,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       await this.#queueGeneratedEdit(edit, batch.revision, scope, mode, attributed);
     }
     this.#schedule();
+    if (retry) this.#retryOwed();
     return this.#response(batch.revision);
   }
 
@@ -1261,7 +1274,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     try {
       if (keepsReportBase(previous)) {
         const { base, written } = await this.#preimageOf(previous);
-        this.#unreported.set(path, { base: this.#reportBase(path, base), written, published: false });
+        this.#unreported.set(path, { base: previous.projected?.base ?? this.#reportBase(path, base), written, published: false });
       }
     } finally {
       this.#release(previous);
@@ -1331,14 +1344,24 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * that the write's check then supersedes. Neither a log audit nor a file the write could not read can steer, so the
    * reading still checks a dropped warning for that file.
    */
-  #enterRevision(sessionId: string, { revision, edits }: Pick<CodeRuleEditBatch, "revision" | "edits">, written = false): void {
+  #enterRevision(sessionId: string, { revision, edits }: Pick<CodeRuleEditBatch, "revision" | "edits">, written?: boolean): boolean {
     if (this.#sessionId !== sessionId || this.#closing) throw new Error("Executable policy enforcer session mismatch");
     if (revision <= this.#revision) throw new Error("Executable policy revisions must increase");
     this.#revision = revision;
-    // A new write or a tie owns its file before the event can release an older attempt.
-    for (const edit of edits) this.#owed.supersede(edit.path);
-    if (written) this.#rerail?.writing(edits.filter(edit => edit.readError === undefined).map(edit => edit.path));
+    this.#takeWrites(edits, written);
+    // The native queue holds one edit per path. Queue the incoming batch before releasing a retry of its file.
+    if (written !== undefined && this.#scope !== "repository") return this.#readRules();
     this.refreshCodeRules();
+    return false;
+  }
+
+  #takeWrites(edits: readonly CodeRuleEdit[], written: boolean | undefined): void {
+    // A tie (no written argument) already has a steering check in another session.
+    for (const edit of edits) {
+      const owns = written === undefined || (written && edit.readError === undefined);
+      this.#owed.supersede(edit.path, owns ? undefined : "log");
+    }
+    if (written) this.#rerail?.writing(edits.filter(edit => edit.readError === undefined).map(edit => edit.path));
   }
 
   /** Whether an edit of `path` is this checkout's to check: inside it, and not a file Git ignores while the lane follows `.gitignore`. */
@@ -1842,7 +1865,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       this.#release(stored);
       return;
     }
-    this.#owed.supersede(path);
+    this.#owed.supersede(path, stored.mode);
     this.#versions.set(path, revision);
     stored.revision = revision;
     stored.auditId = undefined;
@@ -1980,21 +2003,26 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   ): Promise<void> {
     const failures = result.failures.map((item) => ({ ...item, stage: "evaluate" as const }));
     const reported = this.#reportedAgain(stored, repackaged, result);
-    const base = keepsReportBase(stored) ? this.#reportBase(path, edit) : edit;
-    const own = editViolations(stored.scope, edit, result.violations, base);
+    const { edit: written, base } = this.#reportingEdit(stored, edit);
+    const own = editViolations(stored.scope, written, result.violations, base, edit.generatedText);
     const kind = this.#isSuperseded(path, stored) ? "overtaken" : "checked";
     this.#finishEdit(path, stored, { kind, status: result.status, violations: [...own, ...[...reported.values()].flat()], failures });
     if (kind === "overtaken") {
-      if (keepsReportBase(stored)) this.#unreported.set(path, { base, written: edit.generatedText, published: false });
+      if (keepsReportBase(stored)) this.#unreported.set(path, { base, written: written.generatedText, published: false });
       this.#markRepackaged(repackaged);
       return;
     }
     this.#unreportedRepackaged.delete(path);
     for (const source of repackaged) this.#recordRepackaged(source, stored, reported.get(source.path));
-    this.#recordPublished(path, stored, edit, own, base);
+    this.#recordPublished(path, stored, written, own, base);
     this.#evaluation = result;
     this.#storeReadyViolations(path, stored, edit, own, reported);
     await this.#steerAgainThenPublish(stored, reported);
+  }
+
+  #reportingEdit(stored: StoredEdit, edit: CodeRuleEdit): Pick<Gathered, "edit" | "base"> {
+    if (stored.projected) return stored.projected;
+    return { edit, base: keepsReportBase(stored) ? this.#reportBase(edit.path, edit) : edit };
   }
 
   /**
@@ -2005,7 +2033,8 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   #reportedAgain(stored: StoredEdit, repackaged: readonly CodeRuleEdit[], result: Evaluation): Map<string, CodeRuleViolation[]> {
     const reported = new Map<string, CodeRuleViolation[]>();
     for (const source of repackaged) {
-      const findings = editViolations(stored.scope, source, result.violations);
+      const { edit, base } = this.#applied.get(source.path)?.projected ?? { edit: source, base: source };
+      const findings = editViolations(stored.scope, edit, result.violations, base, source.generatedText);
       if (
         stored.scope === "touched-files" ||
         JSON.stringify(findings) !== JSON.stringify(this.#sourceFindings.get(source.path)?.violations ?? [])
@@ -2035,13 +2064,14 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     this.#unreportedRepackaged.delete(path);
     const applied = this.#applied.get(path);
     if (findings === undefined || !applied || (this.#versions.get(path) ?? 0) > report.revision) return;
-    this.#owed.supersede(path);
+    this.#owed.supersede(path, report.mode);
     this.#versions.set(path, report.revision);
     applied.revision = report.revision;
     applied.scope = report.scope;
     applied.mode = report.mode;
     applied.attributed = report.attributed;
-    this.#recordPublished(path, applied, source, findings, source);
+    const { edit, base } = applied.projected ?? { edit: source, base: source };
+    this.#recordPublished(path, applied, edit, findings, base);
   }
 
   #recordPublished(path: string, stored: StoredEdit, edit: CodeRuleEdit, own: readonly CodeRuleViolation[], base: ReportBase): void {
@@ -2053,30 +2083,37 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     }
     if (scope === "ai-output") this.#unreported.set(path, { base, written: edit.generatedText, published: true, revision });
     if (this.#steerDelivery.sourceRevision === undefined) return;
-    const file = this.#owed.note({ edit, base, revision, scope, mode });
+    const file = this.#owed.note({ edit, base, revision, scope, mode, projectOnRead: true });
+    const { attributed } = stored;
     this.#owed.sent([file], new Map([[path, "queued"]]), async ([dropped]) => {
-      if (scope === "touched-files") {
-        this.#trackAudit(this.#retryCurrentFile(dropped!, stored), true);
-        return;
-      }
-      // Only the session's own text can establish which lines it generated.
-      stored.references++;
-      this.#retryEdit(dropped!, stored);
+      this.#trackAudit(this.#retryCurrentFile(dropped!, attributed), true);
     });
   }
 
-  /** Another writer advanced the revision without sending this evaluator an edit. Keep the applied copy intact
-   * until the new one is checked. #retryEdit discards the read if a newer edit arrived in the meantime. */
-  async #retryCurrentFile(file: Gathered, previous: StoredEdit): Promise<void> {
+  /** A log batch at this revision must finish its own audit before the retry takes its queue slot and publishes. */
+  async #retryCurrentFile(file: Gathered, attributed: AuditAttributed): Promise<void> {
     const { path, language } = file.edit;
-    const { revision, scope, mode, attributed } = previous;
+    if (this.#versions.get(path) === file.revision) await this.#pump;
     const edit = await this.#currentEdit(path, language);
-    if (this.#closing || this.#versions.get(path) !== revision) return;
+    const revision = this.#versions.get(path);
+    if (revision === undefined || revision > file.revision || !this.#owed.current([file]).length) return;
+    await this.#retryFromDisk(file, edit, revision, attributed);
+  }
+
+  async #retryFromDisk(file: Gathered, edit: CodeRuleEdit, revision: number, attributed: AuditAttributed): Promise<void> {
+    const { scope, mode } = file;
+    const { path, generatedText } = edit;
+    const retry = async ([due]: Gathered[]) => this.#trackAudit(this.#retryCurrentFile(due!, attributed), true);
+    if (scope === "ai-output" && (generatedText === undefined || !hasSurvivingGeneratedLines(scope, file.edit, file.base, generatedText))) {
+      this.#owed.deferUnwritten([file], retry);
+      return;
+    }
     try {
-      this.#retryEdit(file, await this.#store(edit, revision, scope, mode, attributed));
+      const stored = await this.#store(edit, revision, scope, mode, attributed);
+      if (scope === "ai-output") stored.projected = { edit: file.edit, base: file.base };
+      this.#retryEdit(file, stored);
     } catch (error) {
-      // Retry the read, not the stale applied copy. A newer write or close removes this obligation.
-      this.#owed.deferUnwritten([file], async ([due]) => this.#trackAudit(this.#retryCurrentFile(due!, previous), true));
+      this.#owed.deferUnwritten([file], retry);
       this.#recordImmediate(scope, mode, file.revision, [path], [failure("spool", "adapter-error", errorMessage(error), path, "persistence")], attributed);
     }
   }
@@ -2215,6 +2252,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
 
   /** A superseded edit's preimage; one that cannot be read back is unknown, so it reports its whole file. */
   async #preimageOf(stored: StoredEdit): Promise<KeptBase> {
+    if (stored.projected) return { base: stored.projected.base, written: stored.projected.edit.generatedText };
     try {
       const edit = await this.#load(stored);
       return { base: edit, written: edit.generatedText };

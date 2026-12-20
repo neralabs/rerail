@@ -977,8 +977,8 @@ one and each worktree) share.
   Rerail retries each edit separately. A second timeout stops only the edit that timed out alone. If rules change
   during a check, the new rules check the latest edit, including sources whose package facts the edit changed.
   If another writer's change makes a warning stale before or after it enters the queue, `touched-files` checks
-  the current file on disk. In `ai-output`, file-local retries report only the agent's lines that survive on disk.
-  Other checks wait for the agent's text or its next write.
+  the current file on disk. In `ai-output`, the next reading of the rules or the end of the turn checks the
+  agent's surviving lines on disk. A log audit reports the other writer's change separately.
   If a `.rerail` rule file changed since Rerail read it, the check waits for the next reading. It then runs the
   current rules. A rule edited by hand under `created-rules/` may still need a daemon restart. The check reports
   lines written since the oldest unreported edit, once the file on disk holds them. At turn end, the wait for checks

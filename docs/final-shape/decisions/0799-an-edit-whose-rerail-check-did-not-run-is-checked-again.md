@@ -62,8 +62,8 @@ With eight agent sessions editing at once on an 8-core machine, seeded findings 
    (another writer's change took the file to a newer revision), the next event, which reads the checkout's rules, or the
    turn's end checks the file again from that base at the file's revision now (`sourceRevision`), so its lines steer
    without a write that may never come. Native `touched-files` checks read the file on disk, not the session's
-   old text at the new revision. In `ai-output`, file-local retries match the session's surviving lines against
-   the disk text and leave the other writer's lines out. Other checks wait for the session's text or its next write.
+   old text at the new revision. In `ai-output`, native and `.rerail` checks match the session's surviving lines
+   against the disk text. A log audit records the other writer's lines separately. It cannot take the warning.
    A multi-file steer keeps the unaffected files' findings. Send each file's own findings at its revision, even
    after a retry. A steer discarded on arrival keeps its base just like a queued steer dropped later. A delivery
    error leaves the file pending until turn end.

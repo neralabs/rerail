@@ -76,6 +76,8 @@ export interface Gathered {
   readonly mode: AuditMode;
   /** Disk snapshot verified during a retry after another writer modified the file while leaving some generated lines intact. */
   readonly diskText?: string;
+  /** The native retry opens the file itself and projects onto the same bounded read it checks. */
+  readonly projectOnRead?: boolean;
   /** A file-local retry keeps its own turn even when projected onto newer disk text. */
   alone?: boolean;
 }
@@ -695,7 +697,7 @@ export class OwedEdits {
   missed(files: readonly Gathered[], reason: "waited" | "failed" | "split", run: Retry): Promise<void> | undefined {
     const ready: Gathered[] = [];
     for (const file of this.current(files)) {
-      const candidate = this.#retryFile(file, reason);
+      const candidate = file.projectOnRead ? file : this.#retryFile(file, reason);
       if (candidate === undefined) {
         this.#pending.set(fileKey(file), { ...this.#pending.get(fileKey(file)), file, run, rulesRead: undefined });
       } else {

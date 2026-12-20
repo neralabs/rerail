@@ -98,11 +98,11 @@ it.each([
 // A second writer inserts `e = NEEDLE` above the agent's lines. The first reading of the rules after the drop
 // owes the agent its surviving line, even when the reading comes from a log audit rather than the next write.
 it.each([
-  { next: "only the revision moved", revision: 2, line: 2 },
-  { next: "a log audit followed its dropped steer", revision: 2, line: 2 },
-  { next: "the agent wrote again before the next reading", revision: 3, line: 2 },
-  { next: "its next write failed its check", revision: 3, line: 3 },
-] as const)("reports only the agent's lines after another writer's change when $next", async ({ next, revision, line }) => {
+  { next: "only the revision moved", revision: 2, line: 2, log: [] },
+  { next: "a log audit followed its dropped steer", revision: 2, line: 2, log: [0] },
+  { next: "the drop followed a log audit", revision: 3, line: 2, log: [0] },
+  { next: "its next write failed its check", revision: 3, line: 3, log: [] },
+] as const)("reports only the agent's lines after another writer's change when $next", async ({ next, revision, line, log }) => {
   const root = await realpath(await temporaryDirectory());
   const drops = droppedSteers();
   const queued: SteerMetadata[] = [];
@@ -131,17 +131,18 @@ it.each([
       vi.spyOn(loadNativeBinding().CodeRuleDslWorkspace.prototype, "tryApply").mockImplementationOnce(() => { throw new Error("evaluation failed"); });
       await write(2, text, text + "y = NEEDLE\n");
       text += "y = NEEDLE\n";
-    } else drops.drop(queued[0], 2);
-    const other = `e = NEEDLE\n${text}`;
-    if (next === "a log audit followed its dropped steer") await write(2, text, other, "log");
-    else {
-      await writeFile(join(root, "a.py"), other);
-      if (next === "only the revision moved") enforcer.refreshCodeRules();
-      else await write(3, other, `${other}z = 3\n`);
     }
+    const other = `e = NEEDLE\n${text}`;
+    if (next === "the drop followed a log audit") await write(2, text, other, "log");
+    if (next !== "its next write failed its check") drops.drop(queued[0], 2);
+    if (next === "only the revision moved") {
+      await writeFile(join(root, "a.py"), other);
+      enforcer.refreshCodeRules();
+    } else if (next === "a log audit followed its dropped steer") await write(2, text, other, "log");
+    else await write(3, other, `${other}z = 3\n`);
     await enforcer.settleGeneratedEdits();
     expect(queued.map(steer => [steer.revision, steer.generatedEdit?.violations.map(violation => violation.span?.startLine)])).toEqual([[1, [1]], [revision, [line]]]);
-    if (next === "a log audit followed its dropped steer") expect(logged).toEqual([0]);
+    expect(logged).toEqual(log);
   } finally {
     vi.restoreAllMocks();
     await enforcer.close();
