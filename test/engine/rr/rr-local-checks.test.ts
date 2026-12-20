@@ -40,15 +40,15 @@ function makeRule(dir: string, id: string, include: string[], language: string):
   };
 }
 
-/** A completed run of `no-assert` over `text` at `path` that finds each line starting with `assert`. */
-function assertLines(path: string, text: string): RrRunOutcome {
+/** A completed run of each of `policies` over `text` at `path` that finds each line starting with `assert`. */
+function assertLines(path: string, text: string, policies = ["no-assert"]): RrRunOutcome {
   let startByte = 0;
   const findings = text.split(/(?<=\n)/u).flatMap((line, startLine) => {
     const at = startByte;
     startByte += Buffer.byteLength(line);
     if (!line.startsWith("assert")) return [];
     const span = { startByte: at, endByte: at + line.trimEnd().length, startLine, startColumn: 0, endLine: startLine, endColumn: line.trimEnd().length };
-    return [{ policy: "no-assert", clause: "Assert", code: "assert", message: "avoid assert", path, line: startLine + 1, span, tag: null, parameters: {}, fix: null }];
+    return policies.map(policy => ({ policy, clause: "Assert", code: "assert", message: "avoid assert", path, line: startLine + 1, span, tag: null, parameters: {}, fix: null }));
   });
   return { status: "completed", files: 1, wallMs: 1, peakRssBytes: 1024, failures: [], findings };
 }
@@ -178,9 +178,13 @@ describe("RerailLocalChecks", () => {
     return { checks, edit, busy: checks.warm(), release: held.resolve, failWarm: held.reject, results, steers, runs, pool, start, worker, drops, rules, catalog, delivery };
   }
 
-  it("reports only the undelivered rule when two shards merge before the next edit", async () => {
+  // Rule 48's steer of the session's `assert x` fails. Once the catalog puts both rules in one program, its check of the
+  // session's next write reports that line for rule 48 alone. The runtime drops that steer and another program puts
+  // `assert e` above the line: at the session's next write, a run that finds each assert line reports the session's
+  // `assert x`, now line 1, for rule 48 alone, since each rule's kept text is moved onto the text that program left.
+  it("reports only the undelivered rule when two shards merge before the next edit, and after another program's change", async () => {
     const ids = Array.from({ length: 49 }, (_, i) => `rule-${String(i).padStart(2, "0")}`);
-    const { checks, edit, busy, release, delivery, steers, rules, catalog } = busyChecks(ids);
+    const { worker, checks, edit, busy, release, delivery, steers, rules, catalog, drops, results } = busyChecks(ids);
     release();
     await busy;
     vi.spyOn(delivery, "requestSteer").mockRejectedValueOnce(new Error("delivery failed"));
@@ -193,6 +197,14 @@ describe("RerailLocalChecks", () => {
     await checks.check([edit("a.py", "assert x\n", "assert x\ny = 1\n")], 2, "ai-output", "steer");
     await checks.turnEnded();
     expect(steers.slice(1).map(s => s?.ruleIds)).toEqual([["rule-48"]]);
+
+    const text = "assert e\nassert x\ny = 1\n";
+    await checks.check([edit("a.py", "assert x\ny = 1\n", text)], 3, "ai-output", "log", "repository");
+    drops.drop(steers[1]);
+    const next = `${text}z = 2\n`;
+    vi.spyOn(worker, "run").mockResolvedValueOnce(assertLines("a.py", next, ["rule-00", "rule-48"]));
+    await checks.check([edit("a.py", text, next)], 4, "ai-output", "steer");
+    expect(results.at(-1)!.violations?.map(violation => [violation.ruleId, violation.span?.startLine])).toEqual([["rule-48", 1]]);
   });
 
   it("steers an edit that outwaited the worker, before later work and without another write to that file", async () => {
