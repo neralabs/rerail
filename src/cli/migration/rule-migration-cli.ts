@@ -30,6 +30,7 @@ import { quarantinedLibraryRules, readLibraryRow, storedLibraryRows } from "../.
 import { stderrRowLog } from "../../engine/catalog/rule-quarantine.js";
 import { WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleCatalog } from "../../engine/catalog/worktree-pack.js";
 import { compareDeterministicStrings } from "../../engine/stable-json.js";
+import { commandUsage, hasHelpFlag } from "../usage/usage.js";
 import {
   defaultRerailDatabasePath,
   openRerailDatabase,
@@ -87,13 +88,21 @@ function formatCheckoutMeta(checkout: MigrationCheckout): string {
   const parts: string[] = [];
   if (checkout.main) parts.push("main checkout");
   if (checkout.branch !== null) parts.push(`branch ${checkout.branch}`);
-  if (checkout.inProgressGitOp !== null) parts.push(`${checkout.inProgressGitOp} in progress`);
-  if (checkout.dirty) parts.push("uncommitted changes");
+  parts.push(...checkoutWarnings(checkout));
   return parts.length === 0 ? "checkout" : parts.join(", ");
 }
 
+function checkoutWarnings({ inProgressGitOp, dirty }: MigrationCheckout): string[] {
+  const warnings: string[] = [];
+  if (inProgressGitOp === undefined) warnings.push("Git operation unknown");
+  else if (inProgressGitOp !== null) warnings.push(`${inProgressGitOp} in progress`);
+  if (dirty === undefined) warnings.push("Git status unknown");
+  else if (dirty) warnings.push("uncommitted changes");
+  return warnings;
+}
+
 function isRecommendedCheckoutSafe(checkout: MigrationCheckout | undefined): checkout is MigrationCheckout {
-  return checkout !== undefined && !checkout.dirty && checkout.inProgressGitOp === null;
+  return checkout !== undefined && checkout.dirty === false && checkout.inProgressGitOp === null;
 }
 
 function formatPathArg(path: string): string {
@@ -626,6 +635,12 @@ export async function runRuleMigrationCommand(
   io?: RuleMigrationIo,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<number> {
+  if (hasHelpFlag(args)) {
+    const text = commandUsage("rules", "move");
+    if (io !== undefined) io.say(text);
+    else process.stdout.write(`${text}\n`);
+    return 0;
+  }
   const parsed = parseMoveArguments(args, usage);
   const session = agentSession(env);
   if (parsed.removeLocal && session !== undefined) {

@@ -17,6 +17,7 @@ import { arch, homedir, hostname, platform, release, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { and, asc, count, desc, eq, inArray, sql } from "drizzle-orm";
 import { parseArguments } from "../daemon/daemon.js";
+import { hasHelpFlag, writeCommandUsage } from "./usage/usage.js";
 import { SqliteAuditReader } from "../engine/audit/audit-store.js";
 import type { AuditAttribution, AuditRecord, LogReason } from "../engine/audit/audit.js";
 import { repositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
@@ -28,7 +29,7 @@ import {
   repositoryHistoryIds,
   type RepositoryListing,
 } from "../engine/catalog/repository-registry.js";
-import { activeCoreVersion, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
+import { managedCoreVersion, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { listRepositoryRules } from "../engine/catalog/rule-configuration.js";
 import {
   contentStoreOverride,
@@ -833,7 +834,7 @@ export async function collectSupportBundle(input: CollectInput): Promise<Collect
   const build = attempt("install", () => installBuild(packageRoot, home), undefined);
   const rerail: SupportBundle["rerail"] = {
     version: packageVersion,
-    activeVersion: attempt("active version", () => activeCoreVersion(home), null),
+    activeVersion: attempt("active version", () => managedCoreVersion(home), null),
     managedInstall: build?.kind === "main",
     installedPacks: [...(catalog?.packs.values() ?? [])].map(pack => ({ id: pack.id, version: pack.version })),
     skippedPacks: (catalog?.skipped ?? []).map(pack => ({ package: pack.packageName, version: pack.version, reason: pack.reason })),
@@ -986,6 +987,7 @@ export interface SupportBundleCommandIo {
 /** `rerail support-bundle [--session <id>] [--repo <dir>] [--output <file>] [--json]`. */
 export async function runSupportBundleCommand(args: readonly string[], usage: () => string, io: SupportBundleCommandIo): Promise<number> {
   const stdout = io.stdout ?? process.stdout;
+  if (hasHelpFlag(args)) return writeCommandUsage("support-bundle", undefined, stdout);
   const { flags, options } = parseArguments(
     args,
     { flags: ["--json"], options: ["--repo", "--session", "--output"] },

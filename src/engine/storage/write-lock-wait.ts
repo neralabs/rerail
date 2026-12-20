@@ -94,14 +94,42 @@ export function busyPauseMs(tries: number): number {
 }
 
 /** When SQLite's busy handler makes try `tries` (0, the first, at once), in ms from the first: the pauses before it summed. */
-export function busyTryAtMs(tries: number): number {
+function busyTryAtMs(tries: number): number {
   if (tries >= BUSY_PAUSES_MS.length) return BUSY_PAUSES_SUM_MS + (tries - BUSY_PAUSES_MS.length) * LAST_BUSY_PAUSE_MS;
   return BUSY_PAUSES_MS.slice(0, tries).reduce((sum, pause) => sum + pause, 0);
 }
 
 /** Now, in ms, on a clock every thread of the process reads alike: `performance.now()` counts from each thread's start. */
-export function epochNow(): number {
+function epochNow(): number {
   return performance.timeOrigin + performance.now();
+}
+
+/**
+ * When a wait's tries come (`write-lock-wait-worker.ts`): SQLite's busy handler's times counted from `from`, when the
+ * caller met the lock (`WriteLockWaitData.since`) or the log last changed. `clock` reads now, `epochNow` by default.
+ */
+export class BusyTryTimes {
+  #from: number;
+  #tries = 0;
+  readonly #clock: () => number;
+
+  constructor(from: number, clock: () => number = epochNow) {
+    this.#from = from;
+    this.#clock = clock;
+  }
+
+  /** The log changed: the handler's times start again from now, the try at once being the change itself. */
+  restart(): void {
+    this.#from = this.#clock();
+    this.#tries = 0;
+  }
+
+  /** Ms until the first try due after now: a thread late for some (its start, a busy machine) skips them. */
+  untilNext(): number {
+    const now = this.#clock();
+    while (this.#from + busyTryAtMs(this.#tries) <= now) this.#tries += 1;
+    return this.#from + busyTryAtMs(this.#tries) - now;
+  }
 }
 
 /**

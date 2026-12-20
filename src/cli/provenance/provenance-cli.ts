@@ -1,6 +1,7 @@
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { daemonEndpoint, findRunningDaemon, olderDaemonMessage, type DaemonEndpoint } from "../../runtime/daemon-control.js";
+import { hasHelpFlag, isHelpAction, writeCommandUsage } from "../usage/usage.js";
 
 const REQUEST_TIMEOUT_MS = 10_000;
 
@@ -87,7 +88,9 @@ export async function runProvenanceCommand(args: readonly string[], options: Pro
   const env = options.env ?? process.env;
   const stdout = options.stdout ?? process.stdout;
   const [verb, ...rest] = args;
+  if (isHelpAction(verb)) return writeCommandUsage("provenance", undefined, stdout);
   if (verb === "claim") {
+    if (hasHelpFlag(rest)) return writeCommandUsage("provenance", "claim", stdout);
     const parsed = parse(rest, new Set(["--session", "--agent", "--until"]));
     if (parsed.positionals.length === 0) throw new Error(USAGE);
     const until = parsed.values.get("--until");
@@ -105,6 +108,7 @@ export async function runProvenanceCommand(args: readonly string[], options: Pro
     return 0;
   }
   if (verb === "dispatch") {
+    if (hasHelpFlag(rest)) return writeCommandUsage("provenance", "dispatch", stdout);
     const parsed = parse(rest, new Set(["--session", "--by", "--by-agent"]));
     const sessionId = parsed.values.get("--session")?.trim();
     if (!sessionId || parsed.positionals.length > 0) throw new Error(USAGE);

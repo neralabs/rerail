@@ -25,7 +25,7 @@ import { INSTALLED_PACKS_DIR, installedPacksPrefix, loadRuleCatalog, packsWithRu
 import { PACK_COMPILE_CHECKS_FILE } from "../engine/catalog/pack-compile-checks.js";
 import { RR_CHILDREN_FOLDER } from "../engine/rr/rr-child-process.js";
 import { BUDGET_STOPS_FILE } from "../engine/rr/rr-over-budget.js";
-import { MACHINE_ID_FILE, REMOTE_CONFIG_FILE, REMOTE_OUTBOX_FILE, REMOTE_TOKENS_FOLDER, STATUS_LINES_FOLDER } from "../engine/storage/rerail-home.js";
+import { CONFIG_INSTALLS_DIR, MACHINE_ID_FILE, REMOTE_CONFIG_FILE, REMOTE_OUTBOX_FILE, REMOTE_TOKENS_FOLDER, STATUS_LINES_FOLDER } from "../engine/storage/rerail-home.js";
 import { MAIN_INSTANCE_HOLDER_FILE } from "../engine/native/main-instance.js";
 import { INSTALLED_KERNELS_DIR, installedKernelsPrefix, KERNELS_ASIDE_DIR, KERNELS_STAGING_DIR } from "../engine/native/gpu-kernels.js";
 import { LOCKS_DIR } from "../engine/native/file-lock.js";
@@ -89,6 +89,7 @@ import { setupPreflight, wslNote } from "../setup/preflight.js";
 import { addLauncherToPath, describeLauncherPath, LAUNCHER_PATH_FILE, launcherPathMarker, recordLauncherPath, removeLauncherFromPath, type LauncherPathChange } from "../setup/shell-path.js";
 import { TerminalInput } from "./setup-menu.js";
 import { terminalUninstallQuestion, type UninstallData, type UninstallQuestion } from "./uninstall-question.js";
+import { commandUsage, hasHelpFlag, writeCommandUsage } from "./usage/usage.js";
 import { KEEP_DATA, REMOVE_EVERYTHING, UNINSTALL_ANSWERS } from "../harness/rerail-commands.js";
 import { checkSetupAnswer, parseCodingAgents, runSetup, runSetupStep, setupAgents, setupPacks, startRerailStep, type DashboardDaemon, type DashboardPage, type SetupEnvironment, type SetupRequest } from "./repository-setup.js";
 import { npmPackStore, packsLeftOutByCore, type PackStore, type PackVersion } from "../setup/rule-pack-store.js";
@@ -548,6 +549,7 @@ const RERAIL_HOME_ENTRIES: readonly string[] = [
   UPDATE_CHECK_FILE,
   UPDATE_LOCK_DIR,
   VERSIONS_DIR,
+  CONFIG_INSTALLS_DIR,
   CURRENT_LINK,
   LAUNCHER_DIR,
   SCRUB_HINT_FILE,
@@ -1143,6 +1145,7 @@ async function runRefreshAlone(flags: ReadonlySet<string>, options: ReadonlyMap<
 }
 
 export async function runInstallCommand(args: readonly string[], context: SetupContext): Promise<number> {
+  if (hasHelpFlag(args)) return writeCommandUsage("install");
   const { flags, options } = parseArguments(
     args,
     { flags: ["--dry-run", "--remove", "--refresh", ...UNINSTALL_ANSWERS.map(answer => answer.flag)], options: ["--root", "--agents"] },
@@ -1601,18 +1604,29 @@ export function machinePlace(context: SetupContext, cwd: string = process.cwd())
 export async function runSetupCommand(
   args: readonly string[],
   context: SetupContext,
-  io: SetupIo = setupIo(args),
+  io?: SetupIo,
   nodeVersion: string = process.versions.node,
 ): Promise<number> {
+  if (hasHelpFlag(args)) {
+    try {
+      const text = commandUsage("setup");
+      if (io !== undefined) io.say(text);
+      else process.stdout.write(`${text}\n`);
+      return 0;
+    } finally {
+      io?.close();
+    }
+  }
+  const activeIo = io ?? setupIo(args);
   try {
     if (args.includes(JSON_FLAG)) {
       const step = await setupStep(args, context, machinePlace(context), nodeVersion);
-      io.say(JSON.stringify(step));
+      activeIo.say(JSON.stringify(step));
       return step.step === "error" || (step.question !== null && args.includes(SETUP_FLAGS.allowSessions)) ? 1 : 0;
     }
-    return await setupText(args, context, io, nodeVersion);
+    return await setupText(args, context, activeIo, nodeVersion);
   } finally {
-    io.close();
+    activeIo.close();
   }
 }
 

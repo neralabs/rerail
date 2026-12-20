@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("../../../../src/engine/catalog/rule-catalog.js", { spy: true });
 import { listedPackCatalog, sessionRuleCatalog } from "../../../../src/engine/catalog/packs-file/checkout-packs.js";
-import { activeCoreVersion, loadRuleCatalog } from "../../../../src/engine/catalog/rule-catalog.js";
+import { runningCoreVersion, loadRuleCatalog } from "../../../../src/engine/catalog/rule-catalog.js";
 import { loadCheckoutRuleSet } from "../../../../src/engine/catalog/rule-configuration.js";
 import { CheckoutCatalogs } from "../../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { installPackDirectory } from "../../../support/installed-packs.js";
@@ -316,30 +316,30 @@ describe("the packs a checkout's .rerail/packs.json keeps in the repository, in 
     });
   });
 
-  it("skips activeCoreVersion() on cache hits when no .rerail/rerail.json exists, and re-checks when a manifest appears or changes", () => {
+  it("skips runningCoreVersion() on cache hits when no .rerail/rerail.json exists, and re-checks when a manifest appears or changes", () => {
     const installed = loadRuleCatalog();
     const publishedOnly = folder();
     execFileSync("git", ["init", "--quiet"], { cwd: publishedOnly });
     writePacksFile(publishedOnly, [{ id: "typescript", version: "0.2.0" }]);
-    vi.mocked(activeCoreVersion).mockClear();
+    vi.mocked(runningCoreVersion).mockClear();
     expect(listedPackCatalog(installed, publishedOnly)).toBe(installed);
-    expect(vi.mocked(activeCoreVersion)).not.toHaveBeenCalled();
+    expect(vi.mocked(runningCoreVersion)).not.toHaveBeenCalled();
 
     const root = checkout();
     const first = listedPackCatalog(installed, root);
     expect(first.packs.has("design-rerail")).toBe(true);
 
-    // Repeated calls without .rerail/rerail.json hit the cache without reading activeCoreVersion().
-    vi.mocked(activeCoreVersion).mockClear();
+    // Repeated calls without .rerail/rerail.json hit the cache without reading runningCoreVersion().
+    vi.mocked(runningCoreVersion).mockClear();
     expect(listedPackCatalog(installed, root)).toBe(first);
     expect(listedPackCatalog(installed, root)).toBe(first);
-    expect(vi.mocked(activeCoreVersion)).not.toHaveBeenCalled();
+    expect(vi.mocked(runningCoreVersion)).not.toHaveBeenCalled();
 
-    // Adding an unsatisfied manifest invalidates the cache, resolves activeCoreVersion(), and gates the checkout.
+    // Adding an unsatisfied manifest invalidates the cache, resolves runningCoreVersion(), and gates the checkout.
     const manifestPath = join(root, ".rerail", "rerail.json");
     writeFileSync(manifestPath, JSON.stringify({ core: ">=99.0.0" }));
     const gated = listedPackCatalog(installed, root);
-    expect(vi.mocked(activeCoreVersion)).toHaveBeenCalled();
+    expect(vi.mocked(runningCoreVersion)).toHaveBeenCalled();
     expect(gated.packs.has("design-rerail")).toBe(false);
     expect(gated.skipped.slice(installed.skipped.length)).toEqual([
       expect.objectContaining({ path: manifestPath }),

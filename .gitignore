@@ -15,7 +15,6 @@ __pycache__/
 # Rerail's local files (content store, pack data, runtimes); the repository's own Rerail configuration (the core range
 # it needs and the packs it runs on itself) is tracked.
 **/.rerail/*
-!/.rerail/packs.json
 !/.rerail/rerail.json
 /tmp/
 

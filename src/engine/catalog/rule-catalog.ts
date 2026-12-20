@@ -207,41 +207,45 @@ function manifestStamp(path: string): string {
   }
 }
 
-const OWN_MANIFEST = join(PACKAGE_ROOT, "package.json");
+let runningVersion: string | undefined;
 
 /**
- * The active core version as last read: the path of `current`'s manifest and its stamp, this package's manifest's
- * stamp when the version came from it, and the version.
+ * The version of the core that is running: this package's own `package.json`, however it was launched (npx, a
+ * `rerail config install` prefix, the managed install, an in-tree build). A repository's `core` range, and the packs a
+ * checkout or a scan declares, are checked against it by default (`rerail config check` and `migrate`, the channel
+ * floor, a scan's packs), not against the managed install, which may be another version (decision 0807). What shows
+ * the managed daemon's sessions (`rerail packs`, set-up) passes `managedCoreVersion(home)` itself.
  */
+export function runningCoreVersion(): string {
+  if (runningVersion !== undefined) return runningVersion;
+  const version = coreVersionAt(PACKAGE_ROOT);
+  if (version === undefined) throw new Error(`${PACKAGE_ROOT}/package.json is not ${RERAIL_PACKAGE_NAME}'s`);
+  runningVersion = version;
+  return version;
+}
+
+/** The managed core version as last read: the path of `current`'s manifest, its stamp, and the version. */
 interface CoreReading {
   readonly current: string;
   readonly stamp: string;
-  readonly own: string | undefined;
   readonly version: string;
 }
 
 let coreReading: CoreReading | undefined;
 
-/** Whether `kept` was read from the manifests as they are now: `current`'s, with `stamp`, and this package's when it was read. */
-function coreReadingHolds(kept: CoreReading | undefined, current: string, stamp: string): kept is CoreReading {
-  return kept?.current === current && kept.stamp === stamp && (kept.own === undefined || kept.own === manifestStamp(OWN_MANIFEST));
-}
-
 /**
- * The core version installed packs must fit: the active install's (`$RERAIL_HOME/current`), which the daemon runs,
- * else this package's. A coding agent's extension may run an older package than the active one after an update. Each
- * call stamps the manifest it was read from (one `stat`, two when `current` gives none) and reads it again only when
- * the stamp moved, so a hook that asks at each check reads no file while no core is made active.
+ * The managed install's core version (`$RERAIL_HOME/current`), which the daemon runs and the home's installed packs
+ * must fit; the running core's (`runningCoreVersion`) for a home with no managed install. A coding agent's extension
+ * may run an older package than the managed one after an update. Each call stamps `current`'s manifest (one `stat`)
+ * and reads it again only when the stamp moved, so a hook that asks at each check reads no file while no core is made
+ * active.
  */
-export function activeCoreVersion(home: string = defaultRerailHome()): string {
+export function managedCoreVersion(home: string = defaultRerailHome()): string {
   const current = join(home, CURRENT_LINK, "package.json");
   const stamp = manifestStamp(current);
-  if (coreReadingHolds(coreReading, current, stamp)) return coreReading.version;
-  const fromCurrent = coreVersionAt(join(home, CURRENT_LINK));
-  const own = fromCurrent === undefined ? manifestStamp(OWN_MANIFEST) : undefined;
-  const version = fromCurrent ?? coreVersionAt(PACKAGE_ROOT);
-  if (version === undefined) throw new Error(`${PACKAGE_ROOT}/package.json is not ${RERAIL_PACKAGE_NAME}'s`);
-  coreReading = { current, stamp, own, version };
+  if (coreReading?.current === current && coreReading.stamp === stamp) return coreReading.version;
+  const version = coreVersionAt(join(home, CURRENT_LINK)) ?? runningCoreVersion();
+  coreReading = { current, stamp, version };
   return version;
 }
 
@@ -709,13 +713,13 @@ function readInstalled(home: string, stamp: string, coreVersion: string, reads: 
  * (`unrecordedPacks`), after those the catalog read. The engine's verdict on each pack is kept in the home
  * (`packCompileChecks`), so only a pack it has not seen under this engine is compiled. The stamps are taken through
  * the rule file reads (`ruleFileReads`): in the daemon, while its watch reports no change to anything they read and the
- * active core version is the same (`activeCoreVersion`, which stamps the core's manifest from the disk at each call:
+ * managed core version is the same (`managedCoreVersion`, which stamps the core's manifest from the disk at each call:
  * the home's top folder, where `current` is, is never watched), the last load's catalog is returned without stamping
  * a file.
  */
 export function loadRuleCatalog(home: string = defaultRerailHome()): RuleCatalog {
   const reads = ruleFileReads();
-  const coreVersion = activeCoreVersion(home);
+  const coreVersion = managedCoreVersion(home);
   if (installed !== undefined && installedHolds(installed, home, coreVersion, reads)) return installed.catalog;
   const stamp = installedStamp(home, packDirectoriesOnDisk(home, reads), coreVersion, reads);
   // A reading the daemon took off its thread landed since (`ruleFilesGeneration`): a rule left out as being read loads

@@ -1,6 +1,9 @@
 // Types for candidate-set.mjs, which is plain JavaScript so release workflows run it without tsx.
 export const CORE_PACKAGE: "@neralabs/rerail";
 
+/** Exact published metadata from the public registry, including canary build provenance. */
+export function readPublishedManifest(name: string, version: string): Promise<unknown>;
+
 /** What `npm view <name>` gives, narrowed to what a candidate set reads. */
 export interface Packument {
   "dist-tags": Record<string, string>;
@@ -31,7 +34,10 @@ export const npmView: NpmView;
 /** As `createNpmView`, with every stable version npm has of the package and no dist-tags. */
 export function createNpmVersionsView(exec: (file: string, args: string[], options: object) => Promise<{ stdout: string }>): NpmView;
 export const npmVersionsView: NpmView;
-export function resolveCandidateSet(input: { core: string }, view?: NpmView, packNames?: PackNames): Promise<CandidateSet>;
+/** The channels a candidate set takes its packs from. */
+export const CANDIDATE_CHANNELS: readonly ["next", "canary"];
+/** Core at `input.core` and each pack at its version on `input.channel` (`next` when not given). */
+export function resolveCandidateSet(input: { core: string; channel?: string }, view?: NpmView, packNames?: PackNames): Promise<CandidateSet>;
 export function resolveLatestSet(view?: NpmView, packNames?: PackNames): Promise<CandidateSet>;
 /** The set an older core runs: each pack at its newest stable version whose peer range admits `core`. */
 export function resolveSetFittingCore(core: string, view?: NpmView, packNames?: PackNames): Promise<CandidateSet>;

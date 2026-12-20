@@ -4,6 +4,34 @@ Every notable change to Rerail's core package, `@neralabs/rerail`, latest first.
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. A release is a patch unless it names a later version, and a patch can change or remove what you use, so read the notes before you update.
 
+## Unreleased
+
+0.3.4 makes rules easier to find and Rerail much faster. The dashboard groups rule packs by language, shows the risks each guards against before you add it, and Search rules finds any rule in the repository by word, risk, state or topic tag, which every pack rule now carries. Checks use this machine's GPU where Rerail ships kernels for it and reread only what changed, so hooks and pull request scans answer sooner. It comes with a breaking update to `.rerail`, the language rules are written in. Before you update: run `rerail packs update` right after, and port your own `.rerail` rules with docs/writing-rules.md.
+
+## 0.3.3 (2026-12-18)
+
+0.3.3 makes rules easier to find and Rerail much faster. The dashboard groups rule packs by language, shows the risks each guards against before you add it, and Search rules finds any rule in the repository by word, risk, state or topic tag, which every pack rule now carries. Checks use this machine's GPU where Rerail ships kernels for it and reread only what changed, so hooks and pull request scans answer sooner. It comes with a breaking update to `.rerail`, the language rules are written in. Before you update: run `rerail packs update` right after, and port your own `.rerail` rules with docs/writing-rules.md.
+
+### Added
+
+- `.rerail/rerail.json` can name a release channel (`latest`, `next` or `canary`) and list packs without a version, which then follow that channel. `rerail config resolve` prints the exact core and pack versions the file resolves to, and `rerail config install --prefix <dir>` installs them, so every machine that scans the repository runs the same Rerail.
+
+### Changed
+
+- Rerail now waits up to 5 minutes, not 60 seconds, for its first read of a rule pack's `.rerail` rules, so a large pack such as Python's is not left out, or refused by `rerail packs add`, on a small or busy machine. `RERAIL_RR_DESCRIBE_DEADLINE_MS` still sets the limit.
+- With many rule packs installed, hooks wait less: the daemon reads an installed rule file, pack or include again only when the system's file watch reports a change to it. Where the watch cannot follow a file (a network drive, for one), the daemon reads it at each hook as before.
+
+### Fixed
+
+- After an interrupted write, Rerail starts the next event, watermark or hook failure on its own line and keeps entries `rerail scrub` moved before the retry. Rerail also separates its Claude Code export from the previous hook's line and waits for disk before replacing held steers and other nonempty session records.
+- In a Linux container with a fractional CPU limit, Rerail now counts the limit rounded up (1.5 CPUs as 2) for the threads its `.rerail` engine uses by default. Reading a rule pack's rules no longer leaves the part of a CPU left over idle, and runs and file-local checks gain at larger limits. `RERAIL_RR_THREADS` still sets the threads.
+- Rerail starts watching the session folder during its initial walk, so the first shell command's result can check the changed paths without listing the whole folder again. Stop now asks Rerail to read every file again unless a whole read is still preparing to scan the folder.
+- A Rerail run with npx, from a `rerail config install` folder or from a build checks a repository's `core` range against its own version, not the version of Rerail installed on the computer, so `rerail config check`, `rerail config migrate` and `rerail scan` no longer refuse a repository the running Rerail reads.
+- `rerail status`, affected session starts, `rerail session`, `rerail scrub` and the final rewrite in `rerail reset` explain how to preserve a damaged database. Restarting the daemon clears the warning when SQLite's quick check passes. `rerail status` and the support bundle now name a request or audit an upgrade skipped. `rerail reset` clears the notices for deleted history.
+- When you remove a linked worktree, Rerail stops watching it for sessions that worked there from another checkout. Checks in other folders keep running. If you add the worktree back at the same path, Rerail checks new edits there again.
+- `rerail scrub` cleans damaged ledger lines, old hook failures and copies of ledgers, watermarks and held steers anywhere under `.rerail/sessions/`, and Rerail redacts new failures on write. Scrub continues past failed rows and replaces unreadable binary event copies from cleaned JSON when possible, but removing the only copy loses that payload.
+- On Windows, Rerail's background upkeep, such as building search indexes and compacting its store, now waits for an idle machine, as on macOS and Linux. Before, it never saw Windows as idle: it ran only once overdue, even in the middle of a scan, and work meant only for an idle machine never ran.
+
 ## 0.3.2 (2026-12-17)
 
 0.3.2 is a breaking update to `.rerail`, the language Rerail's rules are written in, and gives a repository one configuration file, `.rerail/rerail.json`, listing its rule packs and the Rerail version it needs. `rerail config check` says whether the file and the repository's own rule files are valid without a scan. `.rerail/packs.json` keeps working, and `rerail config migrate` moves it into the new file. Scans of a diff or of given paths now run each pack's single-file rules over those files alone, so pull request reviews finish sooner. Before you update: run `rerail packs update` right after, and port your own `.rerail` rules with docs/writing-rules.md.
@@ -54,7 +82,7 @@ Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - On a computer whose GPU Rerail has compiled kernels for, set-up and `rerail update` now install that GPU's kernels package into `~/.rerail/kernels`, or say why they could not and go on. `RERAIL_GPU_KERNELS_PACKAGE=0` turns the step off.
-- Repositories can declare a required Rerail core semver range in an optional `.rerail/rerail.json` file (`{ "core": ">=0.4.0" }`). When the installed Rerail falls outside that range (or the manifest is invalid), sessions skip `.rerail/`, `rerail scan` fails, and `rerail packs list` and the dashboard report why (including `rerail update` when older), across linked worktrees too.
+- Repositories can declare a required Rerail core semver range in an optional `.rerail/rerail.json` file (`{ "core": ">=0.4.0" }`). When the running Rerail falls outside that range (or the manifest is invalid), sessions skip `.rerail/`, `rerail scan` fails, and `rerail packs list` and the dashboard report why (including `rerail update` when older), across linked worktrees too.
 - `rerail start --agents none` and `rerail setup --agents none` set a repository up and start it without connecting any coding agent, leaving each agent's config as it is, for scripts and throwaway Rerail homes. The summary says how to connect one later.
 
 ### Changed

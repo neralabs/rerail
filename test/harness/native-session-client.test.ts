@@ -20,7 +20,7 @@ import { z } from "zod";
 import type { AdapterDelivery } from "../../src/engine/index.js";
 import { AutostartOffError, type DaemonLaunchOptions, SESSION_LAUNCH_VARIABLE } from "../../src/runtime/index.js";
 import { createNativeSession, NativeSessionClient } from "../../src/harness/native-session-client.js";
-import { CodeRuleBridge, codeRuleSchema, defaultRerailDatabasePath } from "../../src/engine/index.js";
+import { CodeRuleBridge, codeRuleSchema, defaultRerailDatabasePath, describeDeadlineMs } from "../../src/engine/index.js";
 import { EVENTS_DROPPED_ENTRY_TYPE, MUTATION_ENTRY_TYPE, SqliteSessionReader } from "../../src/runtime/index.js";
 import { closeNativeTestDaemons, startNativeTestDaemon } from "../support/native-daemon.js";
 import { startTestRepository } from "../support/started-repository.js";
@@ -399,7 +399,8 @@ describe("daemon native client polling resilience", () => {
     await client.close();
   });
 
-  it("gives up on an operation the daemon is still working on after two minutes, as an outage that drops what queued behind it", async () => {
+  it("gives up on an operation the daemon is still working on past a cold rule read and two minutes, as an outage that drops what queued behind it", async () => {
+    const budget = describeDeadlineMs() + 120_000;
     vi.useFakeTimers();
     const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     const operations: string[] = [];
@@ -429,12 +430,12 @@ describe("daemon native client polling resilience", () => {
 
     const stuck = client.ingest(prompt("stuck"));
     const behind = client.ingest(prompt("behind"));
-    await vi.advanceTimersByTimeAsync(119_000);
+    await vi.advanceTimersByTimeAsync(budget - 1_000);
     expect(stderr).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1_000);
     await expect(Promise.all([stuck, behind])).resolves.toEqual([false, false]);
-    expect(operations.filter(operation => operation === "await-reply")).toHaveLength(12);
-    expect(stderr).toHaveBeenCalledWith(expect.stringContaining("Rerail daemon was still working on ingest after 120s"));
+    expect(operations.filter(operation => operation === "await-reply")).toHaveLength(budget / 10_000);
+    expect(stderr).toHaveBeenCalledWith(expect.stringContaining(`Rerail daemon was still working on ingest after ${budget / 1000}s`));
     await client.close();
   });
 

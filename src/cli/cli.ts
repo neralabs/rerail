@@ -91,7 +91,7 @@ import { runRuleDraftCommand } from "./rule-draft.js";
 import { runRuleEvidenceCommand } from "./rule-evidence.js";
 import { libraryRuleMigrationStatusLines, runRuleMigrationCommand } from "./migration/rule-migration-cli.js";
 import { runEngineCommand } from "./engine-cli.js";
-import { packageManifest, type PackageManifest, usage, usageLines } from "./usage/usage.js";
+import { hasHelpFlag, isHelpAction, packageManifest, type PackageManifest, usage, writeCommandUsage } from "./usage/usage.js";
 import { runShowMeCommand } from "./show-me.js";
 import { endOnceWritten, runMergeAssistCommand } from "./merge-assist-cli.js";
 import { runSupportBundleCommand } from "./support-bundle.js";
@@ -117,6 +117,8 @@ import {
   type UpdateStatus,
 } from "../setup/updater.js";
 import { packsLeftOutByCore } from "../setup/rule-pack-store.js";
+import { CHANNEL_VARIABLE, checkoutChannel, updateChannelSlot } from "../setup/configuration-resolution.js";
+import { isRerailChannel } from "../engine/catalog/repository-rules/repository-manifest.js";
 import { formatDuration, streamProgress } from "../runtime/progress.js";
 
 const MANAGED_CHILD_ARGUMENT = "--rerail-managed-child";
@@ -189,14 +191,32 @@ function leftOutPackLines(coreVersion: string, leftOut: readonly string[]): stri
  * moves each installed rule pack to the newest version it loads (`rerail packs update`), as its own CLI, so a pack made
  * for that core is checked by that core's engine. Nothing to do with no pack installed.
  */
-async function updatePacksWithActiveVersion(home: string, updater: ManagedUpdater): Promise<number> {
+async function updatePacksWithActiveVersion(home: string, updater: ManagedUpdater, channel: string | undefined, profile: string | undefined): Promise<number> {
   if (installedPackDirectories(home).length === 0) return 0;
-  return await runChild(process.execPath, [join(updater.currentLink, ENTRY_POINTS.cli), MANAGED_CHILD_ARGUMENT, "packs", "update"]);
+  // The packs follow the channel core was updated on: as the caller's channel (`RERAIL_CHANNEL`), which the checkout's
+  // file outranks as it did for core, and a signed profile's recorded channel too. A dist-tag that is no channel is the
+  // recorded one already.
+  const environment = Object.fromEntries(Object.entries(process.env).filter(([name]) => name !== CHANNEL_VARIABLE));
+  const env = channel !== undefined && isRerailChannel(channel) ? { ...environment, [CHANNEL_VARIABLE]: channel } : environment;
+  // A profile `--profile` named for the update holds the packs too: the child reads it as this run did (a selected
+  // profile it reads on its own).
+  const held = profile === undefined ? [] : ["--profile", profile];
+  return await runChild(process.execPath, [join(updater.currentLink, ENTRY_POINTS.cli), MANAGED_CHILD_ARGUMENT, ...held, "packs", "update"], env);
 }
 
-/** `rerail update --help`: the `rerail update` lines of `rerail help`, so the two cannot drift apart. */
-function updateUsage(): string {
-  return ["Usage:", ...usageLines().filter(line => line.startsWith("rerail update")).map(line => `  ${line}`)].join("\n");
+/**
+ * Whether a signed profile restricts the update channel, so `packs update` keeps the recorded one. A profile `--profile`
+ * names that cannot be loaded fails the command, as it does `rerail update`. A selected one that cannot be loaded
+ * (expired, not yet valid) counts as a restriction: the recorded channel is kept, as before Decision 0807, rather than
+ * leave the packs without an update.
+ */
+async function restrictsChannel(context: CommandContext): Promise<boolean> {
+  try {
+    return await signedUpdatePolicy(context.activation, context.profileStore, context.profile) !== undefined;
+  } catch (error) {
+    if (context.profile !== undefined) throw error;
+    return true;
+  }
 }
 
 function selectedChannel(args: readonly string[]): string | undefined {
@@ -587,6 +607,7 @@ function daemonWithoutHealthLine(lookup: Exclude<DaemonLookup, { status: "absent
  * rule on) and set it up; then a session and work links for it.
  */
 function runSeedCommand(args: readonly string[]): number {
+  if (hasHelpFlag(args)) return writeCommandUsage("seed");
   parseArguments(args, { flags: [], options: [] }, argument => `Unknown seed option: ${argument}\n\n${usage()}`);
   const databasePath = defaultRerailDatabasePath();
   const database = openRerailDatabase(databasePath);
@@ -627,6 +648,7 @@ function reportOpening(opening: CommandOpening, page: string): void {
  * opens the page, so the code never reaches the agent's output.
  */
 async function runManageCommand(args: readonly string[]): Promise<number> {
+  if (hasHelpFlag(args)) return writeCommandUsage("manage");
   const { flags } = parseArguments(args, { flags: ["--print"], options: [] }, argument => `Unknown manage option: ${argument}\n\n${usage()}`);
   const page = await readRulesDashboard({ cwd: claudeWorkspace(process.cwd()) });
   if (page.url === null) {
@@ -664,23 +686,32 @@ function printUpdateCheck(result: UpdateCheck): void {
   process.stdout.write(`Update available: ${result.updateAvailable ? "yes" : "no"}\n`);
 }
 
+/** Whether `args` for `rerail update` asks for help, and which subcommand (`check` or `status`) if any. */
+function updateHelpTarget(args: readonly string[]): { subcommand?: string } | undefined {
+  const action = args[0];
+  if (isHelpAction(action)) return {};
+  if ((action === "status" || action === "check") && hasHelpFlag(args.slice(1))) return { subcommand: action };
+  if ((action === undefined || action === "--channel") && hasHelpFlag(args)) return {};
+  return undefined;
+}
+
 async function runUpdateCommand(
   args: readonly string[],
   updater: ManagedUpdater,
   home: string,
   policy?: SignedUpdatePolicy,
+  profile?: string,
 ): Promise<number> {
   const action = args[0];
-  if (action === "--help" || action === "-h" || action === "help") {
-    process.stdout.write(`${updateUsage()}\n`);
-    return 0;
-  }
   if (action === "status") {
     printStatus(await updater.status());
     return 0;
   }
-  const requestedChannel = selectedChannel(args);
-  const channel = authorizedUpdateChannel(policy, requestedChannel);
+  // The channel slot (Decision 0807): the one this checkout's `.rerail/rerail.json` names, else `--channel` or
+  // `RERAIL_CHANNEL`, else `latest` (the updater's own default); under a signed profile, its channel.
+  const slot = updateChannelSlot(checkoutChannel(process.cwd()), selectedChannel(args), process.env, policy?.channel);
+  if (slot.note !== undefined) process.stderr.write(`${slot.note}\n`);
+  const channel = authorizedUpdateChannel(policy, slot.channel);
   if (action === "check") {
     printUpdateCheck(await updater.check(channel));
     return 0;
@@ -704,7 +735,7 @@ async function runUpdateCommand(
   ]);
   // The refresh's failure stays the last thing said, and the packs wait for a refresh that worked.
   if (refreshed !== 0) return refreshed;
-  return await updatePacksWithActiveVersion(home, updater);
+  return await updatePacksWithActiveVersion(home, updater, channel, profile);
 }
 
 /**
@@ -766,6 +797,7 @@ async function openSessionPage({ presentation, rulesUrl }: RerailSummaryRead, cw
  * `--open` also opens the session page (or the dashboard, without a session).
  */
 async function runSessionCommand(rawArgs: readonly string[]): Promise<number> {
+  if (hasHelpFlag(rawArgs)) return writeCommandUsage("session");
   const open = rawArgs.includes("--open");
   const { host, sessionId } = sessionTarget(rawArgs.filter(argument => argument !== "--open"));
   const cwd = claudeWorkspace(process.cwd());
@@ -795,7 +827,9 @@ async function summaryDamage(): Promise<Pick<RerailSummaryInput, "damagedFile" |
 /** `rerail daemon start [options]` or `rerail daemon stop`, in `home`. */
 async function runDaemonVerb(args: readonly string[], home: string): Promise<number> {
   const [verb, ...rest] = args;
-  if (verb === "start") return await runDaemonStartCommand(rest, home);
+  if (isHelpAction(verb)) return writeCommandUsage("daemon");
+  if (verb === "start") return hasHelpFlag(rest) ? writeCommandUsage("daemon", "start") : await runDaemonStartCommand(rest, home);
+  if (verb === "stop" && hasHelpFlag(rest)) return writeCommandUsage("daemon", "stop");
   if (verb === "stop" && rest.length === 0) {
     await recordPersonPathAtStop(home);
     process.stdout.write(STOP_ANSWERS[await stopDaemon(home)]);
@@ -807,7 +841,7 @@ async function runDaemonVerb(args: readonly string[], home: string): Promise<num
 /** The daemon commands need only the launcher home; they never load an activation policy. */
 async function runDaemonCommand(command: string, args: readonly string[], home: string): Promise<number | undefined> {
   if (command === "daemon") return await runDaemonVerb(args, home);
-  if (command === "status") return await runStatusCommand(home);
+  if (command === "status") return hasHelpFlag(args) ? writeCommandUsage("status") : await runStatusCommand(home);
   if (command === "manage") return await runManageCommand(args);
   return undefined;
 }
@@ -838,6 +872,7 @@ function stopSession(positionals: readonly string[]): RepositoryStopOptions["ses
  * `--database` names the database an extension was configured with, as `rerail state` takes it.
  */
 async function runRepositoryCommand(command: "start" | "stop", rawArgs: readonly string[], context: SetupContext): Promise<number> {
+  if (hasHelpFlag(rawArgs)) return writeCommandUsage(command);
   const firstOption = rawArgs.findIndex(argument => argument.startsWith("--"));
   const positionals = command === "stop" ? rawArgs.slice(0, firstOption === -1 ? rawArgs.length : firstOption) : [];
   const args = rawArgs.slice(positionals.length);
@@ -943,6 +978,7 @@ function startOptions(
  * caller configured one other than the home's default. It reads only, and starts nothing.
  */
 function runStateCommand(args: readonly string[]): number {
+  if (hasHelpFlag(args)) return writeCommandUsage("state");
   const { flags, options } = parseArguments(args, { flags: ["--set-up", "--never-started"], options: ["--repo", "--database"] }, argument => `Unknown state option: ${argument}\n\n${usage()}`);
   if (flags.has("--set-up") && flags.has("--never-started")) throw new Error(`rerail state takes --set-up or --never-started, not both\n\n${usage()}`);
   const databasePath = options.get("--database");
@@ -1043,6 +1079,7 @@ async function runBeforeDispatch(args: readonly string[], manifest: PackageManif
   // `--profile` (internal testing) changes nothing about it.
   const versionArgs = takeOption(args, "--profile").args;
   if (isVersionRequest(versionArgs[0])) {
+    if (hasHelpFlag(versionArgs.slice(1))) return writeCommandUsage("version");
     if (versionArgs.length !== 1) throw new Error(`${versionArgs[0]} takes no arguments`);
     process.stdout.write(`${manifest.name.split("/").pop()} ${manifest.version}\n`);
     return 0;
@@ -1058,7 +1095,7 @@ async function runBeforeDispatch(args: readonly string[], manifest: PackageManif
  */
 function keepClaimOfLauncher(rawArgs: readonly string[], home: string): void {
   const commandArgs = takeOption(rawArgs, "--profile").args;
-  if (commandArgs[0] === "daemon" && commandArgs[1] === "start") keepAutostartClaim(home);
+  if (commandArgs[0] === "daemon" && commandArgs[1] === "start" && !hasHelpFlag(commandArgs.slice(2))) keepAutostartClaim(home);
 }
 
 /**
@@ -1094,11 +1131,19 @@ interface CommandContext {
 /**
  * Internal testing: whether `command` needs activation profiles on. While they are off, `activate`, `activation`,
  * `profile select` and `--profile` refuse, but `profile status` and `profile remove` work: a profile stored earlier
- * still restricts `rerail update` and `rerail events`, so it can always be seen and taken away.
+ * still restricts `rerail update`, the channel of `rerail packs update` and `rerail events`, so it can always be seen
+ * and taken away.
  */
 function needsActivationProfiles(command: string, args: readonly string[], profile: string | undefined): boolean {
-  if (command === "profile") return !["status", "remove"].includes(args[0] ?? "status");
-  return command === "activate" || command === "activation" || profile !== undefined;
+  if (command === "profile") {
+    const [action = "status", ...rest] = args;
+    if (isHelpAction(action) || (["status", "select", "remove"].includes(action) && hasHelpFlag(rest))) return false;
+    return !["status", "remove"].includes(action);
+  }
+  if (profile !== undefined) return true;
+  if (command === "activate") return !hasHelpFlag(args);
+  if (command === "activation") return !(isHelpAction(args[0]) || (args[0] === "request" && hasHelpFlag(args.slice(1))));
+  return false;
 }
 
 /** Internal testing: activation profiles (`activate`, `activation request`, `profile`, `--profile`). */
@@ -1119,8 +1164,12 @@ async function runRulesFamilyCommand(args: readonly string[]): Promise<number> {
   return runRulesCommand(args, usage);
 }
 
-/** Every command that runs without the signed update policy; undefined for a word that is none of them. */
-async function runProjectCommand(command: string, args: readonly string[], { home, updater, packageVersion }: CommandContext): Promise<number | undefined> {
+/**
+ * Every command that runs without the signed update policy, but for `packs update`, which reads only whether one
+ * restricts the channel; undefined for a word that is none of them.
+ */
+async function runProjectCommand(command: string, args: readonly string[], context: CommandContext): Promise<number | undefined> {
+  const { home, updater, packageVersion } = context;
   switch (command) {
     case "setup": return await runSetupCommand(args, { home, packageRoot, updater });
     case "install": return await runInstallCommand(args, { home, packageRoot, updater });
@@ -1129,7 +1178,8 @@ async function runProjectCommand(command: string, args: readonly string[], { hom
     case "rules": return await runRulesFamilyCommand(args);
     case "show-me": return runShowMeCommand(args, usage);
     case "support-bundle": return await runSupportBundleCommand(args, usage, { packageVersion });
-    case "packs": return await runPacksCommand(args, usage);
+    // A signed profile keeps `packs update` on the channel it recorded, whatever a checkout's file names.
+    case "packs": return await runPacksCommand(args, usage, undefined, args[0] === "update" && !hasHelpFlag(args.slice(1)) && await restrictsChannel(context));
     // Reads the repository's `.rerail` files alone: no database, no daemon, no Rerail set up here.
     case "config": return await runConfigCommand(args, usage);
     case "reset": return runResetCommand(args, usage);
@@ -1143,6 +1193,10 @@ async function runProjectCommand(command: string, args: readonly string[], { hom
     // Internal testing: a headless scan's analysis scopes.
     case "scope": {
       const [action, name, flag, path] = args;
+      if (isHelpAction(action)) return writeCommandUsage("scope");
+      if ((action === "stores" || action === "retire-store" || action === "delete") && hasHelpFlag(args.slice(1))) {
+        return writeCommandUsage("scope", action);
+      }
       if (action === "stores" && args.length === 1) {
         for (const route of listAnalysisStores(defaultRerailDatabasePath())) process.stdout.write(`${route.identity}\t${JSON.stringify(route.path)}\n`);
         return 0;
@@ -1175,17 +1229,22 @@ async function runProjectCommand(command: string, args: readonly string[], { hom
 
 /** Commands gated by the signed update policy, plus help; anything else is unknown. */
 async function runReleaseCommand(command: string, args: readonly string[], context: CommandContext): Promise<number> {
+  if (command === "help" || command === "--help" || command === "-h") {
+    process.stdout.write(`${usage()}\n`);
+    return 0;
+  }
+  if (command === "events" && hasHelpFlag(args)) return writeCommandUsage("events");
+  if (command === "update") {
+    const help = updateHelpTarget(args);
+    if (help !== undefined) return writeCommandUsage("update", help.subcommand);
+  }
   // A profile stored earlier restricts these whether or not activation profiles are on.
   const policy = await signedUpdatePolicy(context.activation, context.profileStore, context.profile);
   if (command === "events") {
     requireExperiment("EVENT_STREAM");
     return await runEvents(policy);
   }
-  if (command === "update") return await runUpdateCommand(args, context.updater, context.home, policy);
-  if (command === "help" || command === "--help" || command === "-h") {
-    process.stdout.write(`${usage()}\n`);
-    return 0;
-  }
+  if (command === "update") return await runUpdateCommand(args, context.updater, context.home, policy, context.profile);
   throw new Error(`Unknown command: ${command}\n\n${usage()}`);
 }
 

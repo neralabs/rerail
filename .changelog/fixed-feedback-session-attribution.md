@@ -1,0 +1,1 @@
+`rerail feedback` now records a declined steer against the session that ran it (from `RERAIL_SESSION_ID` or `CODEX_THREAD_ID`, or the session last steered for the rule in the current checkout), instead of the session steered last anywhere in the repository.

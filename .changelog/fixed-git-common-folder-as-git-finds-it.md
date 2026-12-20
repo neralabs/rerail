@@ -1,0 +1,1 @@
+Rerail follows links in Git paths as Git does: walks skip nested worktrees of the same repository, removed worktrees disappear, stashes match the right entry and walks stop ignoring files Git tracks. A rule set over its budget now stops in a checkout whose `.git` links to its Git folder or whose `commondir` changed.
