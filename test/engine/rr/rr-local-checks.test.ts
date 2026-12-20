@@ -6,7 +6,7 @@ import type { AuditRecorder, AuditResult } from "../../../src/engine/audit/audit
 import type { CodeRuleEdit, RuleSteerDelivery, SteerMetadata } from "../../../src/engine/code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import type { ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
-import { RerailLocalChecks } from "../../../src/engine/rr/rr-local-checks.js";
+import { QUICK_MARGIN_MS, RerailLocalChecks } from "../../../src/engine/rr/rr-local-checks.js";
 import * as programs from "../../../src/engine/rr/programs/rr-pack-program.js";
 import { RrLocalPool, type RrLocalOutcome, type RrLocalRequest } from "../../../src/engine/rr/rr-local-pool.js";
 import { PoolMemory } from "../../../src/engine/rr/rr-run-slots.js";
@@ -36,7 +36,7 @@ function makeRule(dir: string, id: string, include: string[], language: string):
     files: [{ path: policyPath, sha256: ruleFileSha256(policyPath)! }],
     config: null,
     placement: [{ folder: "", mode: "steer" }],
-    provenance: { ruleId: id, revision: 1, payloadHash: "h", source: { kind: "pack", id: "sample", packId: "sample" }, repositoryKey: "repo", checkoutPath: dir, placement: [] },
+    provenance: { ruleId: id, revision: 1, payloadHash: "h", source: { kind: "pack", id: "worktree", packId: "worktree" }, repositoryKey: "repo", checkoutPath: dir, placement: [] },
   };
 }
 
@@ -237,8 +237,8 @@ describe("RerailLocalChecks", () => {
     const root = tempDir("rr-local-groups-");
     const ruleDir = tempDir("rr-local-groups-rules-");
     writeFileSync(join(root, "a.ts"), "const x = 1;\n");
-    // A pack of 128 rules is a group of its own; a smaller pack's rule runs in another.
-    const pack = Array.from({ length: 128 }, (_, index) => makeRule(ruleDir, `pack-${index}`, ["**/*.ts"], "typescript"));
+    // The two worktree rules run together, separately from the installed pack.
+    const pack = Array.from({ length: 2 }, (_, index) => makeRule(ruleDir, `own-${index}`, ["**/*.ts"], "typescript"));
     const own = makeRule(ruleDir, "small-ts", ["**/*.ts"], "typescript");
     const small: RerailRuleEntry = { ...own, provenance: { ...own.provenance, source: { kind: "pack", id: "small", packId: "small" } } };
     const worker: ResidentRrSession = {
@@ -265,8 +265,8 @@ describe("RerailLocalChecks", () => {
       });
       const edit: CodeRuleEdit = { path: "a.ts", language: "typescript", generatedText: "const x = 1;\n", previousText: "" };
       await checks.check([edit], 1, "ai-output", "steer", "session");
-      // 3 and 4 s: their sum and a margin under 1 s fit in 8 s, and no margin fits it in 6 s, where either one alone would.
-      expect([checks.quickWithin(8_000, [edit]), checks.quickWithin(6_000, [edit])]).toEqual([true, false]);
+      const required = 7_000 + QUICK_MARGIN_MS;
+      expect([checks.quickWithin(required, [edit]), checks.quickWithin(required - 1, [edit])]).toEqual([true, false]);
     } finally {
       await pool.release();
     }
@@ -276,8 +276,8 @@ describe("RerailLocalChecks", () => {
     const root = tempDir("rr-local-closed-");
     const ruleDir = tempDir("rr-local-closed-rules-");
     writeFileSync(join(root, "a.ts"), "const x = 1;\n");
-    // A pack of 128 rules is a group of its own, whose program an opening may still be preparing.
-    const pack = Array.from({ length: 128 }, (_, index) => makeRule(ruleDir, `pack-${index}`, ["**/*.ts"], "typescript"));
+    const own = makeRule(ruleDir, "pending", ["**/*.ts"], "typescript");
+    const pack: RerailRuleEntry[] = [{ ...own, provenance: { ...own.provenance, source: { kind: "pack", id: "sample", packId: "sample" } } }];
     const build = Promise.withResolvers<boolean>();
     vi.spyOn(programs, "pendingPreparation").mockReturnValueOnce(build.promise);
     const results: AuditResult[] = [];

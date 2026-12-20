@@ -11,8 +11,7 @@
  */
 import { localWorkerBudgets, localWorkerCount } from "./rr-budgets.js";
 import type { ResidentRrSession, StartResidentSession } from "./rr-checkout-session.js";
-import { defaultRerailHome } from "../storage/rerail-home.js";
-import { type LocalProgram, publishedKey } from "./programs/rr-pack-program.js";
+import type { LocalProgram } from "./programs/rr-pack-program.js";
 import { mib, told } from "./rr-repository-session.js";
 import type { RrRunOutcome } from "./rr-runner.js";
 import { LEFT_RUN, type LeftRunEnd, type PoolMember, type PoolMemory, type PoolPressure, PROCESS_SLOTS, type RrWaited } from "./rr-run-slots.js";
@@ -21,6 +20,8 @@ import { RrSession } from "./rr-session.js";
 /** One file-local check request: the checkout root, the file-local policies taking `inputFiles`, and their options. */
 export interface RrLocalRequest extends LocalProgram {
   readonly root: string;
+  /** A key asks for a private copy, null asks for private preparation without a shared image. */
+  readonly programKey?: string | null | undefined;
   readonly inputFiles: readonly string[];
   readonly signal?: AbortSignal | undefined;
 }
@@ -72,7 +73,7 @@ class LocalWorker implements PoolMember {
 
   /** Only a worker opening its store can start from a prepared program. */
   run(request: RrLocalRequest, policyKey: string, deadlineMs: number): Promise<RrRunOutcome> {
-    const key = this.lastPolicies === "" ? this.storeKey : undefined;
+    const key = request.programKey === null ? null : this.lastPolicies === "" ? this.storeKey : undefined;
     this.busy = true;
     this.lastPolicies = policyKey;
     this.#memory.used(this);
@@ -282,7 +283,7 @@ export class RrLocalPool {
   }
 
   #forEdit(request: RrLocalRequest, policyKey: string): { worker: LocalWorker | undefined } | { failed: string } {
-    return this.#acquireWorker(policyKey, publishedKey(defaultRerailHome(), request));
+    return this.#acquireWorker(policyKey, request.programKey ?? undefined);
   }
 
   /** An idle worker can take a different image only by reopening its store in a fresh child. */

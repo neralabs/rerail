@@ -68,7 +68,7 @@ function editQueue(root: string): RrRunQueue {
  * hook host's tool call that needs the rules waits up to 20 s for them to open, inside the hook's 30 s
  * (`RULES_OPEN_WAIT_MS`), so the first edit of a session is checked once this wait has ended.
  */
-const OPEN_WAIT_MS = 5_000;
+import { OPEN_WAIT_MS } from "./rr-budgets.js";
 
 export class CheckoutRerailRuns {
   readonly #host: CheckoutRerailHost;

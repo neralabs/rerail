@@ -127,7 +127,7 @@ function messageOf(error: unknown): string {
 }
 
 /** The child creates the folder it writes to. Only the parent knows which other folders are free to remove. */
-async function sessionAnswer(session: NativeRrSession, request: RrSessionRequest): Promise<RrSessionAnswer> {
+async function sessionAnswer(session: NativeRrSession, request: Exclude<RrSessionRequest, { openProgram: string }>): Promise<RrSessionAnswer> {
   try {
     if ("retireOutput" in request) {
       await session.retireOutput(request.retireOutput);
@@ -151,11 +151,13 @@ async function serveSession(directory: string | undefined): Promise<never> {
   // The first request identifies the program. Later requests use the resident session, never the published store.
   let session: NativeRrSession | undefined;
   process.on("message", async (request: RrSessionRequest) => {
-    if (session === undefined) {
-      const key = request.programKey;
-      const copy = key === undefined ? undefined : await restoreImage(defaultRerailHome(), key, directory);
+    if ("openProgram" in request) {
+      const copy = await restoreImage(defaultRerailHome(), request.openProgram, directory);
       session = openSession(copy ?? directory);
+      process.send?.({ id: request.id, ok: true, value: copy !== undefined });
+      return;
     }
+    session ??= openSession(directory);
     process.send?.(await sessionAnswer(session, request));
   });
   return await new Promise<never>(() => {});

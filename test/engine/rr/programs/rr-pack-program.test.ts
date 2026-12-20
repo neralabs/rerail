@@ -9,7 +9,7 @@ import * as fileLock from "../../../../src/engine/native/file-lock.js";
 import * as childProcess from "../../../../src/engine/rr/rr-child-process.js";
 import { READING_IN_BACKGROUND } from "../../../../src/engine/rr/rr-rule-reads.js";
 import { localGroups, localProgram, prepareInstalledPacks, prepareLocalProgram, programKey, usedPrograms, useProgram } from "../../../../src/engine/rr/programs/rr-pack-program.js";
-import { publishImage, restoreImage, type ImageOwner } from "../../../../src/engine/rr/programs/rr-program-image.js";
+import { publishImage, restoreImage, sealImage, type ImageOwner } from "../../../../src/engine/rr/programs/rr-program-image.js";
 import { RerailLocalChecks, type RerailLocalChecksHost } from "../../../../src/engine/rr/rr-local-checks.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
 
@@ -40,6 +40,7 @@ async function publish(home: string, key: string, owner: ImageOwner): Promise<vo
   const stage = mkdtempSync(join(home, "empty-"));
   mkdirSync(join(stage, "store"));
   writeFileSync(join(stage, "store", store), key);
+  await sealImage(stage);
   await publishImage(home, key, stage, owner);
 }
 
@@ -124,27 +125,24 @@ it("keeps an installed pack's program while the daemon still reads that pack's r
 });
 
 const rules = (packId: string | null, count: number) =>
-  Array.from({ length: count }, (_, index) => ({ id: `${packId}-${index}`, provenance: { source: { packId } } }));
+  Array.from({ length: count }, (_, index) => ({ id: `${packId}-${index}`, provenance: { source: { kind: "pack", packId } } }));
 
-it.each([
-  { second: "react", together: true },
-  { second: "worktree", together: false },
-])("runs smaller packs as one program when their rules together reach a large pack's: $second", ({ second, together }) => {
-  const [javascript, other, own] = [rules("javascript", 100), rules(second, 28), rules(null, 1)];
-  const edited = [other[0]!, own[0]!];
-  expect(localGroups([...javascript, ...other, ...own], edited)).toEqual(together ? [[...javascript, ...other], own] : [edited]);
+it("runs the matching installed pack whole and only the matching worktree and individual rules", () => {
+  const [javascript, react, own, individual] = [rules("javascript", 2), rules("react", 2), rules("worktree", 2), rules(null, 2)];
+  const edited = [react[0]!, own[0]!, individual[0]!];
+  expect(localGroups([...javascript, ...react, ...own, ...individual], edited)).toEqual([react, edited.slice(1)]);
 });
 
 const large = { policies: Array.from({ length: 128 }, (_, index) => `${index}.rerail`), options: {}, files: [] };
 const preparedElsewhere = (request: fileLock.LockRequest) => request.busy(undefined);
 const failed = (home: string) => `rerail: .rerail: could not store the prepared program of 128 pack rules in ${join(home, "rr-programs")}: `
-  + "no space left on device. Until the rules change or Rerail restarts, each check of them prepares it in its own worker.\n";
+  + "no space left on device. A worker without a stored program prepares it before timing the file check.\n";
 const unprepared = (home: string) => `rerail: the python pack's rules are not prepared: another Rerail process was preparing rules in ${
   join(home, "rr-programs")} for all of 10 minutes. The next session that opens prepares them.\n`;
 
 it.each([
-  { lock: "fails", command: undefined, error: () => new Error("no space left on device"), waits: [0], said: [failed] },
-  { lock: "is held by another process", command: undefined, error: preparedElsewhere, waits: [0, 0], said: [] },
+  { lock: "fails", command: undefined, error: () => new Error("no space left on device"), waits: [5_000], said: [failed] },
+  { lock: "is held by another process", command: undefined, error: preparedElsewhere, waits: [5_000, 5_000], said: [] },
   { lock: "is held past installation's wait", command: { pack: "python" }, error: preparedElsewhere, waits: [600_000, 600_000], said: [unprepared, unprepared] },
 ])("prepares a program again at the next call only when its lock $lock or its rules change", async ({ command, error, waits, said }) => {
   const home = mkdtempSync(join(tmpdir(), "rr-unprepared-"));
@@ -161,6 +159,9 @@ it.each([
     const tries = waits.length;
     await prepareLocalProgram(home, { ...large, files: [{ path: "0.rerail", sha256: "changed" }] });
     expect(lock).toHaveBeenCalledTimes(tries + 1);
+    // Reverting the rule must not revive a refusal from before the change.
+    await prepareLocalProgram(home, large);
+    expect(lock).toHaveBeenCalledTimes(tries + 2);
   } finally {
     vi.restoreAllMocks();
     await removeFolder(home);
@@ -202,8 +203,9 @@ it("holds the program of the rules on in some folder that a session's warm-up as
   const local = new RerailLocalChecks(host as unknown as RerailLocalChecksHost);
   try {
     await local.warm();
-    expect(lock).toHaveBeenCalledTimes(1);
-    expect(usedPrograms(home)).toEqual(new Set([programKey(localProgram(entries))]));
+    const packs = Object.keys(counts).filter(id => id !== "worktree").map(id => rest.filter(rule => rule.provenance.source.packId === id));
+    expect(lock).toHaveBeenCalledTimes(5);
+    expect(usedPrograms(home)).toEqual(new Set([entries, ...packs].map(group => programKey(localProgram(group)))));
     local.close();
     expect(usedPrograms(home)).toEqual(new Set());
   } finally {

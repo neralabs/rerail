@@ -1,6 +1,8 @@
 /** Prepare a pack's combined file-local program without opening a checkout or running an edit. */
 import { createHash } from "node:crypto";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
+import { removeScratch } from "../../file-replace.js";
 import { engineBuild } from "../../catalog/pack-compile-checks.js";
 import type { RuleCatalog } from "../../catalog/repository-model.js";
 import { rerailRuleDocuments, rerailRuleFiles, type RerailRuleFile } from "../../catalog/rerail-rules/rerail-rule.js";
@@ -9,22 +11,22 @@ import type { RerailRuleEntry } from "../../code-rule/code-rule-dsl-catalog.js";
 import { withHomeLock, type LockRequest } from "../../native/file-lock.js";
 import { compareDeterministicStrings } from "../../stable-json.js";
 import { formatDuration } from "../../storage/duration.js";
-import { preparationBudgets } from "../rr-budgets.js";
+import { OPEN_WAIT_MS, preparationBudgets } from "../rr-budgets.js";
 import { runChild, type RrChildOutcome } from "../rr-child-process.js";
-import { endInstalledImages, hasImage, publishImage, usedImage } from "./rr-program-image.js";
+import { endInstalledImages, hasImage, ImageTooLarge, publishImage, sealImage, splitImage, stageHalf, usedImage } from "./rr-program-image.js";
 import { unchangedRules } from "../rr-rule-files.js";
 import { rrRunOptions, rrRunPolicies } from "../rr-runner.js";
 
-// Reserve disk and a preparer for large groups, counted in rules on. A smaller group compiles in its worker sooner than
-// a stored program serves it: the javascript, typescript, react and node packs at their defaults, 102 rules on, gave a
-// first .ts check of 7.4 s compiled in the worker and of 10.2 s or more read from a stored program of all four.
-const LARGE_GROUP = 128;
+import { pinImage } from "./rr-program-pins.js";
+
 type LocalRule = Pick<RerailRuleEntry, "documents" | "config" | "files">;
 
 export interface LocalProgram {
   readonly policies: readonly string[];
   readonly options: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   readonly files?: readonly RerailRuleFile[] | undefined;
+  /** Keep rule boundaries: a rule's documents, options and library inputs must stay together when split. */
+  readonly rules?: readonly LocalRule[];
 }
 
 /** Order matters to batching. The files include transitive library reads and the directives selecting each grammar. */
@@ -32,64 +34,92 @@ export function programKey(program: LocalProgram, engine = program.files && engi
   if (engine === undefined || program.files === undefined) return undefined;
   const { RERAIL_BATCH_PACK, RERAIL_RR_LIB, RERAIL_DEVICE } = process.env;
   const files = program.files.map(({ path, sha256 }) => [path, sha256]);
-  const inputs = [engine, program.policies, files, program.options, RERAIL_BATCH_PACK, RERAIL_RR_LIB, RERAIL_DEVICE];
+  const boundaries = program.rules?.map(rule => rule.documents.length);
+  const inputs = [engine, program.policies, files, program.options, RERAIL_BATCH_PACK, RERAIL_RR_LIB, RERAIL_DEVICE, boundaries];
   return createHash("sha256").update(JSON.stringify(inputs)).digest("hex");
 }
 
-/** Only a published image calls for a worker with a different store. */
-export function publishedKey(home: string, program: LocalProgram): string | undefined {
-  if (program.policies.length < LARGE_GROUP) return undefined;
-  const key = programKey(program);
-  return key !== undefined && hasImage(home, key) ? key : undefined;
-}
-
 export function localProgram(rules: readonly LocalRule[]): LocalProgram {
-  return { policies: rrRunPolicies(rules), options: rrRunOptions(rules), files: rules.flatMap(rule => rule.files) };
+  return { rules, policies: rrRunPolicies(rules), options: rrRunOptions(rules), files: rules.flatMap(rule => rule.files) };
 }
 
-type Grouped = { readonly provenance: { readonly source: { readonly packId: string | null } } };
+type Grouped = { readonly provenance: { readonly source: { readonly kind: string; readonly packId: string | null } } };
 
 function installedPack(rule: Grouped): boolean {
-  const { packId } = rule.provenance.source;
-  return packId !== null && packId !== WORKTREE_PACK_ID;
+  const { kind, packId } = rule.provenance.source;
+  return kind === "pack" && packId !== null && packId !== WORKTREE_PACK_ID;
 }
 
-/** Only groups an edit runs whole merit a stored program. The rest can reach 128 documents but run just their matches. */
-export function wholePackGroup(group: readonly Pick<RerailRuleEntry, "provenance">[]): boolean {
-  return group.length >= LARGE_GROUP && group.every(rule => rule.provenance.source.kind === "pack" && installedPack(rule));
+export function wholePackGroup(group: readonly Grouped[]): boolean {
+  return group.length > 0 && group.every(installedPack);
 }
 
-/**
- * Keep the native batch stable across file scopes: each large pack is one group, which installation prepares, and the
- * smaller packs together are one more once their rules on reach the same count, which `prepareCheckoutPrograms`
- * prepares where a command or the dashboard changes a repository's rules, and a session's opening otherwise. Packs
- * under it, the checkout's own rules and individual rules still run only their matches.
- */
+/** Keep each installed pack's batch stable across file scopes. Other rules run only their matches. */
 export function localGroups<Rule extends Grouped>(active: readonly Rule[], matching: readonly Rule[] = active): Rule[][] {
-  const packed = active.filter(installedPack);
-  const packs = [...Map.groupBy(packed, rule => rule.provenance.source.packId).values()];
-  const small = packs.filter(rules => rules.length < LARGE_GROUP).flat();
-  const whole = [...packs.filter(rules => rules.length >= LARGE_GROUP), ...(small.length >= LARGE_GROUP ? [small] : [])];
+  const packs = Map.groupBy(active.filter(installedPack), rule => rule.provenance.source.packId);
   const chosen = new Set(matching);
-  const groups = whole.filter(group => group.some(rule => chosen.has(rule)));
-  const grouped = new Set(whole.flat());
-  const rest = matching.filter(rule => !grouped.has(rule));
+  const groups = [...packs.values()].filter(group => group.some(rule => chosen.has(rule)));
+  const rest = matching.filter(rule => !installedPack(rule));
   if (rest.length > 0) groups.push(rest);
   return groups;
 }
 
-/** Recheck the inputs after the child exits. A pack update may have run while the program was being built. */
+function halves<T>(rules: readonly T[]): T[][] {
+  const middle = Math.floor(rules.length / 2);
+  return [rules.slice(0, middle), rules.slice(middle)];
+}
+
+/** The directory tree records the cuts. Reconstruct each half from trusted rules, never policy paths on disk. */
+function parts<T>(home: string, key: string, rules: T[]): { rules: T[]; key: string }[] {
+  if (rules.length < 2 || !splitImage(home, key)) return [{ rules, key }];
+  return halves(rules).flatMap((half, side) => parts(home, `${key}/${side}`, half));
+}
+
+function stored(home: string, key: string, program: LocalProgram): boolean {
+  if (hasImage(home, key)) return true;
+  return parts(home, key, [...program.rules ?? []]).every(part => hasImage(home, part.key));
+}
+
+export function checkGroups(home: string, rules: RerailRuleEntry[]): { rules: RerailRuleEntry[]; key?: string | null }[] {
+  if (!wholePackGroup(rules)) return [{ rules }];
+  const key = programKey(localProgram(rules));
+  return key === undefined ? [{ rules, key: null }] : parts(home, key, rules);
+}
+
+/** Recheck all inputs after the last child exits. An update may have changed either half during the build. */
 async function build(home: string, key: string, program: LocalProgram, pack: string | undefined): Promise<void> {
-  if (hasImage(home, key)) return;
+  if (stored(home, key, program)) return;
+  await stageProgram(home, program, async stage => {
+    if (unchangedRules([{ id: key, files: program.files! }]).failures.length !== 0) return;
+    await publishImage(home, key, stage, { pack, used: usedPrograms(home) });
+  });
+}
+
+/** Consume the closed store before the child's scratch directory goes away. */
+async function stageProgram(home: string, program: LocalProgram, consume: (stage: string) => Promise<void>): Promise<void> {
   const policies = [...program.policies];
-  // The preparer writes only its private image, even when checkout runs keep their store.
   const outcome = await runChild(out => ({ kind: "prepare", policies, options: program.options, out }),
     { cwd: home, budgets: preparationBudgets() }, async (directory, ended) => {
       if (!prepared(ended)) return;
-      if (unchangedRules([{ id: key, files: program.files! }]).failures.length !== 0) return;
-      await publishImage(home, key, join(directory, "image"), { pack, used: usedPrograms(home) });
+      const stage = join(directory, "image");
+      await sealOrSplit(home, stage, program.rules ?? []);
+      await consume(stage);
     });
   if (!prepared(outcome)) throw new Error(notPrepared(outcome));
+}
+
+async function sealOrSplit(home: string, stage: string, rules: readonly LocalRule[]): Promise<void> {
+  try {
+    return await sealImage(stage);
+  } catch (error) {
+    if (!(error instanceof ImageTooLarge) || rules.length < 2) throw error;
+  }
+  // Free the oversized store first. Each half gets the same limits, one child at a time under the same lock.
+  await removeScratch(stage);
+  await mkdir(stage, { mode: 0o700 });
+  for (const [side, half] of halves(rules).entries()) {
+    await stageProgram(home, localProgram(half), part => stageHalf(stage, side, part));
+  }
 }
 
 function prepared(outcome: RrChildOutcome): boolean {
@@ -109,7 +139,7 @@ const preparing = new Map<string, Map<string, Promise<boolean>>>();
 
 export function pendingPreparation(home: string, program: LocalProgram): Promise<boolean> | undefined {
   const builds = preparing.get(home);
-  if (!builds || program.policies.length < LARGE_GROUP) return undefined;
+  if (!builds) return undefined;
   const key = programKey(program);
   return key === undefined ? undefined : builds.get(key);
 }
@@ -124,14 +154,17 @@ export function usedPrograms(home: string): ReadonlySet<string> {
 
 /** Keep `program`'s image while a session uses it: no other session's publish removes it. Returns the release. */
 export function useProgram(home: string, program: LocalProgram): () => void {
-  const key = program.policies.length < LARGE_GROUP ? undefined : programKey(program);
+  const key = programKey(program);
   if (key === undefined) return () => undefined;
+  const release = pinImage(home, key);
   const uses = used.get(home) ?? new Map<string, number>();
   used.set(home, uses.set(key, (uses.get(key) ?? 0) + 1));
   return () => {
+    release();
     const left = uses.get(key)! - 1;
     if (left > 0) uses.set(key, left);
     else uses.delete(key);
+    if (uses.size === 0) used.delete(home);
   };
 }
 
@@ -146,8 +179,7 @@ export interface CommandPreparation {
 
 /**
  * How long a command waits for another process's preparation to let go of the home's lock: that preparation's own
- * deadline (`preparationBudgets`), past which the engine stops it and its holder lets go. A session's opening tries
- * once: its edits never wait on another process, and the next opening tries again.
+ * deadline (`preparationBudgets`). An opening waits only up to its own budget.
  */
 export function preparationWaitMs(): number {
   return preparationBudgets().deadlineMs;
@@ -155,10 +187,10 @@ export function preparationWaitMs(): number {
 
 /** `command`: a command's preparation; a session's opening gives none. */
 export async function prepareLocalProgram(home: string, program: LocalProgram, command?: CommandPreparation): Promise<boolean> {
-  if (program.policies.length < LARGE_GROUP) return false;
+  if (program.policies.length === 0) return false;
   const key = programKey(program);
   if (key === undefined) return false;
-  const known = knownOutcome(home, key);
+  const known = knownOutcome(home, key, program);
   if (known !== undefined) return known;
   const builds = preparing.get(home) ?? new Map<string, Promise<boolean>>();
   const existing = builds.get(key);
@@ -176,32 +208,35 @@ export async function prepareLocalProgram(home: string, program: LocalProgram, c
 /** Another process holds the home's preparation lock: no failure of this program. */
 class PreparingElsewhere extends Error {}
 
-// not checkout-keyed: Rerail homes, then program keys; a key names the engine and every rule file, so a change of either
-// is another key, prepared again, and the old key is not asked for again in this process.
-const failures = new Map<string, Set<string>>();
+// not checkout-keyed: suppress consecutive failures of the same selection per home. A different selection ends it,
+// so reverting a rule change can retry a previously refused program.
+const failures = new Map<string, string>();
 
-/**
- * Stored (and marked used now: `usedImage`), failed in this process, or neither. A failure is not tried again on an
- * opening's or an edit's path.
- */
-function knownOutcome(home: string, key: string): boolean | undefined {
-  if (usedImage(home, key)) return true;
-  return failures.get(home)?.has(key) === true ? false : undefined;
+function knownOutcome(home: string, key: string, program: LocalProgram): boolean | undefined {
+  if (stored(home, key, program)) {
+    failures.delete(home);
+    usedImage(home, key);
+    return true;
+  }
+  if (failures.get(home) === key) return false;
+  failures.delete(home);
+  return undefined;
 }
 
-/** The home's preparation lock: a command waits for it, a session's opening tries it once. */
+/** If another process publishes while we wait, `build` sees the completed program under the same lock. */
 function programsLock(command: CommandPreparation | undefined): LockRequest {
   const busy = (): Error => new PreparingElsewhere("Another pack is being prepared");
-  return { name: "rr-programs", waitMs: command === undefined ? 0 : preparationWaitMs(), busy };
+  return { name: "rr-programs", waitMs: command === undefined ? OPEN_WAIT_MS : preparationWaitMs(), busy };
 }
 
 /** A read-only home, a full disk or a failed preparation cannot invalidate a checked installation. */
 async function publish(home: string, key: string, program: LocalProgram, command: CommandPreparation | undefined): Promise<boolean> {
   try {
     await withHomeLock(home, programsLock(command), () => build(home, key, program, command?.pack));
-    return hasImage(home, key);
+    return stored(home, key, program);
   } catch (error) {
-    // The next opening finds the other process's image, or prepares then.
+    // A busy opening can still use an image published as the wait ends.
+    if (stored(home, key, program)) return true;
     if (!(error instanceof PreparingElsewhere)) failedOnce(home, key, program, error);
     else if (command !== undefined) leftUnprepared(home, command);
     return false;
@@ -232,10 +267,10 @@ async function endRemovedPacks(home: string, catalog: RuleCatalog): Promise<void
 }
 
 function failedOnce(home: string, key: string, program: LocalProgram, error: unknown): void {
-  failures.set(home, (failures.get(home) ?? new Set<string>()).add(key));
+  failures.set(home, key);
   const why = error instanceof Error ? error.message : String(error);
   process.stderr.write(`rerail: .rerail: could not store the prepared program of ${program.policies.length} pack rules in `
-    + `${join(home, "rr-programs")}: ${why}. Until the rules change or Rerail restarts, each check of them prepares it in its own worker.\n`);
+    + `${join(home, "rr-programs")}: ${why}. A worker without a stored program prepares it before timing the file check.\n`);
 }
 
 function installedRule(catalog: RuleCatalog, id: string): LocalRule[] {
@@ -264,18 +299,15 @@ export async function prepareInstalledPacks(home: string, catalog: RuleCatalog, 
   const packs = installed.flatMap(({ id }) => {
     const pack = catalog.packs.get(id);
     if (!pack) return [];
-    // Count rules on at the pack's defaults, as a repository's catalog does, not those it ships off.
     const ids = pack.rules.filter(rule => rule.on && !catalog.notRun.has(rule.id)).map(rule => rule.id);
-    return ids.length < LARGE_GROUP ? [] : [{ id, ids }];
+    const rules = ids.sort(compareDeterministicStrings).flatMap(rule => installedRule(catalog, rule));
+    return rules.length === 0 ? [] : [{ id, rules }];
   });
   if (packs.length === 0) return endRemovedPacks(home, catalog);
   const subject = packs.length === 1 ? `the ${packs[0]!.id} pack's rules` : `rules for packs ${packs.map(pack => pack.id).join(", ")}`;
   await preparingRules(subject, async () => {
     // Even removing obsolete images can wait for the preparation lock.
     await endRemovedPacks(home, catalog);
-    for (const { id, ids } of packs) {
-      const rules = ids.sort(compareDeterministicStrings).flatMap(rule => installedRule(catalog, rule));
-      await prepareLocalProgram(home, localProgram(rules), { pack: id });
-    }
+    for (const { id, rules } of packs) await prepareLocalProgram(home, localProgram(rules), { pack: id });
   });
 }

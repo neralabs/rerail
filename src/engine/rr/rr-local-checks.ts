@@ -16,7 +16,7 @@ import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit
 import { asWritten, reportScope, type Gathered } from "./rr-edit-runs.js";
 import type { RrLocalOutcome, RrLocalPool } from "./rr-local-pool.js";
 import { defaultRerailHome } from "../storage/rerail-home.js";
-import { localGroups, localProgram, pendingPreparation, prepareLocalProgram, useProgram, wholePackGroup } from "./programs/rr-pack-program.js";
+import { checkGroups, localGroups, localProgram, pendingPreparation, prepareLocalProgram, useProgram, wholePackGroup } from "./programs/rr-pack-program.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { insideAny, takes } from "./rr-rule-scope.js";
@@ -50,7 +50,7 @@ interface LocalCheck {
 }
 
 /** How much sooner than a boundary's wait the last check must have ended for the next to be waited for (as `rr-checkout-session.ts`). */
-const QUICK_MARGIN_MS = 150;
+export const QUICK_MARGIN_MS = 150;
 
 /** Whether `rule` is active in at least one folder of the checkout. */
 function isOn(rule: RerailRuleEntry): boolean {
@@ -189,13 +189,13 @@ export class RerailLocalChecks {
 
   async #warmGroup(group: readonly RerailRuleEntry[]): Promise<void> {
     const program = localProgram(group);
-    let prepared = false;
     if (wholePackGroup(group)) {
       const home = defaultRerailHome();
       this.#programs.push(useProgram(home, program));
-      prepared = await prepareLocalProgram(home, program);
+      // On a miss the worker taking the edit prepares its own copy, never a different idle worker.
+      if (!await prepareLocalProgram(home, program)) return;
     }
-    if (!this.#closed) await this.#host.pool.warm({ root: this.#host.workspaceRoot, ...program, prepared });
+    if (!this.#closed) await this.#host.pool.warm({ root: this.#host.workspaceRoot, ...program, prepared: wholePackGroup(group) });
   }
 
   /**
@@ -248,9 +248,10 @@ export class RerailLocalChecks {
       rules: matching.filter(rule => valid.has(rule)), failures: verified.failures.filter(failure => selected.has(failure.ruleId!)),
     });
     if (check.rules.length === 0) return this.#finish(check, { status: "failed", violations: [], failures: check.changed });
-    const ready = groups.map(group => group.filter(rule => valid.has(rule))).filter(group => group.some(rule => selected.has(rule.id)));
-    const outcomes = await Promise.all(ready.map(group => this.#runGroup(check, group)));
-    await this.#settle(check, combined(check, ready, outcomes));
+    const ready = groups.flatMap(group => checkGroups(defaultRerailHome(), group.filter(rule => valid.has(rule))))
+      .filter(({ rules }) => rules.some(rule => selected.has(rule.id)));
+    const outcomes = await Promise.all(ready.map(({ rules, key }) => this.#runGroup(check, rules, key)));
+    await this.#settle(check, combined(check, ready.map(part => part.rules), outcomes));
   }
 
   /** Waits for `builds` with `interrupt` where `close()` finds it; whether the session is still open after. */
@@ -264,9 +265,9 @@ export class RerailLocalChecks {
     return !this.#closed;
   }
 
-  async #runGroup(check: LocalCheck, rules: readonly RerailRuleEntry[]): Promise<RrLocalOutcome> {
+  async #runGroup(check: LocalCheck, rules: readonly RerailRuleEntry[], programKey: string | null | undefined): Promise<RrLocalOutcome> {
     const outcome = await this.#host.pool.run({
-      root: this.#host.workspaceRoot,
+      root: this.#host.workspaceRoot, programKey,
       ...localProgram(rules),
       inputFiles: check.files.map(file => file.edit.path),
       signal: check.controller.signal,
@@ -281,7 +282,9 @@ export class RerailLocalChecks {
    * them did before groups; unknown while a group has none.
    */
   #groupWallMs(active: readonly RerailRuleEntry[], matching: readonly RerailRuleEntry[]): number | undefined {
-    const times = localGroups(active, matching).map(group => this.#host.pool.measuredWallMs?.(rrRunPolicies(group), rrRunOptions(group)));
+    const groups = localGroups(active, matching).flatMap(group => checkGroups(defaultRerailHome(), group));
+    const times = groups.filter(({ rules }) => rules.some(rule => matching.includes(rule)))
+      .map(({ rules }) => this.#host.pool.measuredWallMs?.(rrRunPolicies(rules), rrRunOptions(rules)));
     return times.every((time): time is number => time !== undefined) ? times.reduce((sum, time) => sum + time, 0) : undefined;
   }
 

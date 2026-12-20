@@ -6,9 +6,9 @@ import { localProgram, prepareLocalProgram, preparingRules, wholePackGroup, type
 
 /**
  * The programs the checkout holding `folder` runs, prepared as its sessions' openings would ask for them, in the Rerail
- * home `home` whose database is `databasePath`. A repository whose rule settings move a pack rule off the pack's own
- * (its lint config's, say) runs another program than the one installation stored, and so do its smaller packs together
- * (`localGroups`). Set-up, `rerail packs add`, `rerail packs calibrate`, `rerail rules import`, dashboard writes and
+ * home `home` whose database is `databasePath`. A repository whose settings differ from a pack's defaults runs a
+ * different program from the one installation stored. Set-up, `rerail packs add`, `rerail packs calibrate`,
+ * `rerail rules import`, dashboard writes and
  * copies of By Rerail rules prepare it here rather than on the repository's first edit.
  */
 export async function prepareCheckoutPrograms(

@@ -67,10 +67,10 @@ async function whileAnotherPrepares<T>(work: () => Promise<T>, publish?: () => v
 
 beforeAll(async () => {
   vi.stubEnv("RERAIL_HOME", home);
-  // Keep the test, package and stub scopes distinct, with at least 128 local rules after cross-file rules drop out.
+  // Keep the test, package and stub scopes distinct alongside the configurable and imported rules.
   const python = pythonPackOf(join(home, "python"), [
     ...expected, "bandit-b101-assert-used", "ruff-f822-undefined-export", "ruff-pyi010-non-empty-stub-body", "ruff-c901-complex-structure",
-  ], 160);
+  ]);
   const added = await whileAnotherPrepares(async () => await addPackSpecs([python], linkingPackStore(home, {})));
   expect(added).not.toHaveProperty("problem");
   storedAtInstall = stored();
@@ -234,7 +234,7 @@ it.each(["bad.py", "test_bad.py", "__init__.py", "bad.pyi", "reused.py", "config
       vi.spyOn(childProcess, "runChild").mockImplementation(async (request, options, afterExit) =>
         run(request, options, async (directory, ended) => {
           const input = request("");
-          if (input.kind === "prepare" && input.policies.length > 128) {
+          if (input.kind === "prepare" && input.policies.length > 4) {
             truncateSync(join(directory, "image", "store", "session.sqlite"), 512 * 1024 ** 2 + 1);
           }
           await afterExit?.(directory, ended);

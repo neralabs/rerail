@@ -50,8 +50,7 @@ it("prepares the programs of the repository `rerail packs calibrate` changed, an
 it("prepares an installed pack with no program stored for this engine, as `rerail update` ends, and removes it with the pack", { timeout: PACK_RULE_TIMEOUT }, async () => {
   vi.stubEnv("RERAIL_HOME", home);
   // Linked as `rerail packs add <folder>` leaves it, with nothing prepared: npm has no newer version of it to offer.
-  // At least 128 of the pack's first rules check one file at a time.
-  installPackDirectory(pythonPackOf(join(home, "python"), [], 176), "python", home);
+  installPackDirectory(pythonPackOf(join(home, "python"), ["bandit-b307-eval"]), "python", home);
   const images = join(home, "rr-programs");
   expect(existsSync(images)).toBe(false);
   const store = linkingPackStore(home, {});

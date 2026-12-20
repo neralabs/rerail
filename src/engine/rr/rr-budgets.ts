@@ -58,6 +58,9 @@ const DESCRIBE_DEADLINE_MS = 5 * 60_000;
  */
 const LOCAL_CHECK_DEADLINE_MS = 60_000;
 
+/** Opening and waiting for an installer share the checkout's five-second opening budget. */
+export const OPEN_WAIT_MS = 5_000;
+
 /** The variable that replaces the file-local worker pool size (`localWorkerCount`). */
 export const RR_LOCAL_WORKERS = "RERAIL_RR_LOCAL_WORKERS";
 
