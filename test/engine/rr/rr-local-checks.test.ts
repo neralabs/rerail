@@ -96,7 +96,7 @@ describe("RerailLocalChecks", () => {
     });
 
     const edit: CodeRuleEdit = { path: "a.ts", language: "typescript", generatedText: "const bad = 1;\n", previousText: "" };
-    await checks.check([edit], 1, "ai-output", "steer", "session");
+    await checks.check([edit], 1, "ai-output", "steer");
 
     expect(ranRequests).toHaveLength(1);
     expect(ranRequests[0]!.policies).toEqual([tsRule.documents[0]!.path]);
@@ -171,11 +171,11 @@ describe("RerailLocalChecks", () => {
     });
 
     // Edit 1 is already overwritten on disk by edit 2 -> skipped cleanly without running.
-    await checks.check([{ path: "a.ts", language: "typescript", generatedText: "const v1 = 1;\n", previousText: "" }], 1, "ai-output", "steer", "session");
+    await checks.check([{ path: "a.ts", language: "typescript", generatedText: "const v1 = 1;\n", previousText: "" }], 1, "ai-output", "steer");
     expect(runs).toBe(0);
 
     // Edit 2 matches disk -> runs and reports using edit 1's base.
-    await checks.check([{ path: "a.ts", language: "typescript", generatedText: "const v2 = 2;\n", previousText: "const v1 = 1;\n" }], 2, "ai-output", "steer", "session");
+    await checks.check([{ path: "a.ts", language: "typescript", generatedText: "const v2 = 2;\n", previousText: "const v1 = 1;\n" }], 2, "ai-output", "steer");
     expect(runs).toBe(1);
     expect(results[0]!.violations).toHaveLength(1);
   });
@@ -223,7 +223,7 @@ describe("RerailLocalChecks", () => {
       // TypeScript mixes `**/*.ts` and `**/*.js` under `.language typescript`, so the first `.ts` edit is not waited for
       // until its own smaller combined program has run and been measured.
       expect(checks.quickWithin(1_000, [tsEdit])).toBe(false);
-      await checks.check([tsEdit], 1, "ai-output", "steer", "session");
+      await checks.check([tsEdit], 1, "ai-output", "steer");
       expect(checks.quickWithin(1_000, [tsEdit])).toBe(true);
       expect(checks.quickWithin(150, [tsEdit])).toBe(false);
     } finally {
@@ -231,7 +231,7 @@ describe("RerailLocalChecks", () => {
     }
   });
 
-  it("isolates session preimages from repository edits and retries deferred !asWritten session edits at turn end", async () => {
+  it("keeps a file's oldest preimage while disk differs, and retries deferred !asWritten edits at turn end", async () => {
     const root = tempDir("rr-local-owner-");
     const ruleDir = tempDir("rr-local-owner-rules-");
     const tsRule = makeRule(ruleDir, "no-bad", ["**/*.ts"], "typescript");
@@ -261,11 +261,11 @@ describe("RerailLocalChecks", () => {
       },
     } as unknown as RrLocalPool;
 
-    const started: { owner: string | undefined }[] = [];
+    const started: string[] = [];
     const results: AuditResult[] = [];
     const steers: string[] = [];
     const audits: AuditRecorder = {
-      start: record => { started.push({ owner: record.owner }); return `audit-${started.length}`; },
+      start: record => { started.push(record.paths.join()); return `audit-${started.length}`; },
       finish: (_id, result) => { results.push(result); },
       progress: () => undefined,
       interrupt: () => undefined,
@@ -286,30 +286,25 @@ describe("RerailLocalChecks", () => {
 
     // Session writes a bad line; a formatter rewrites disk before the check reads it.
     writeFileSync(join(root, "a.ts"), "const bad = 1;\n");
-    await checks.check([{ path: "a.ts", language: "typescript", generatedText: "const bad = 1\n", previousText: "" }], 1, "ai-output", "steer", "session");
+    await checks.check([{ path: "a.ts", language: "typescript", generatedText: "const bad = 1\n", previousText: "" }], 1, "ai-output", "steer");
     expect(ran).toHaveLength(0);
-
-    // Formatter's write arrives as owner "repository": it must NOT consume or delete the session's preimage.
-    await checks.check([{ path: "a.ts", language: "typescript", generatedText: "const bad = 1;\n", previousText: "const bad = 1\n" }], 2, "ai-output", "steer", "repository");
-    expect(started).toEqual([{ owner: "repository" }]);
-    expect(steers).toEqual([]);
 
     // Session's next write still uses its original preimage (previousText: "") and steers on the earlier bad line.
     writeFileSync(join(root, "a.ts"), "const bad = 1;\nconst ok = 2;\n");
-    await checks.check([{ path: "a.ts", language: "typescript", generatedText: "const bad = 1;\nconst ok = 2;\n", previousText: "const bad = 1;\n" }], 3, "ai-output", "steer", "session");
-    expect(started).toEqual([{ owner: "repository" }, { owner: "session" }]);
-    expect(results[1]!.violations).toHaveLength(1);
+    await checks.check([{ path: "a.ts", language: "typescript", generatedText: "const bad = 1;\nconst ok = 2;\n", previousText: "const bad = 1;\n" }], 3, "ai-output", "steer");
+    expect(started).toEqual(["a.ts"]);
+    expect(results[0]!.violations).toHaveLength(1);
     expect(steers).toHaveLength(1);
 
     // Transient mismatch that matches disk again by turn end is retried on turnEnded() and steers.
     writeFileSync(join(root, "a.ts"), "const tmp = 0;\n");
-    await checks.check([{ path: "a.ts", language: "typescript", generatedText: "const bad = 2;\n", previousText: "const bad = 1;\nconst ok = 2;\n" }], 4, "ai-output", "steer", "session");
-    expect(ran).toHaveLength(2);
+    await checks.check([{ path: "a.ts", language: "typescript", generatedText: "const bad = 2;\n", previousText: "const bad = 1;\nconst ok = 2;\n" }], 4, "ai-output", "steer");
+    expect(ran).toHaveLength(1);
     writeFileSync(join(root, "a.ts"), "const bad = 2;\n");
     const retried = checks.turnEnded();
     expect(retried).toBeDefined();
     await retried;
-    expect(ran).toHaveLength(3);
+    expect(ran).toHaveLength(2);
     expect(steers).toHaveLength(2);
   });
 });

@@ -39,9 +39,10 @@ import { ENGINE_CHALLENGE_HEADER, ENGINE_PROOF_PATH, engineHoldsCapability, engi
 import { isNamedPipe } from "./daemon/engine-pipe.js";
 import { KeptRuntimes } from "./memory/kept-runtimes.js";
 import { memoryRoom } from "./memory/memory-room.js";
-import { checkoutStatus } from "./repository-start.js";
+import { checkoutStatus, startedCheckoutPath } from "./repository-start.js";
 import { nativeTreeWatch, type TreeWatch } from "../engine/code-rule/tree-watch.js";
 import { RepositoryWorktreeWalks } from "../engine/code-rule/worktree-walks.js";
+import type { SessionEndScans } from "./daemon/session-end-scans.js";
 import { NO_UNTAKEN_EVENTS, untakenEventTaker, type UntakenEventTaker, type UntakenPass } from "../engine/storage/hook-records/untaken-events.js";
 import { GitIgnoreMatchers } from "../engine/native/git-ignore-matchers.js";
 import { askGitWithoutBlocking, gitAsksEnded } from "../engine/native/git-access.js";
@@ -385,6 +386,8 @@ interface EngineRoutingState {
   worktreeWalks: RepositoryWorktreeWalks;
   /** Git's ignore rules of each checkout, one matcher shared by the sessions of every runtime (`GitIgnoreMatchers`). */
   gitIgnoreMatchers: GitIgnoreMatchers;
+  /** The daemon's scans at sessions' ends, which every runtime's sessions ask for; none outside the daemon. */
+  sessionEndScans: SessionEndScans | undefined;
   /**
    * Where every runtime writes its timing lines (`RerailRuntimeOptions.timingLog`), whatever configuration its hook's
    * request carries: the daemon's log; none without one.
@@ -674,6 +677,8 @@ function runtimeFor(
   const runtime = new RerailRuntime({
     ...runtimeOptions, autostart: false, startGate: true, worktreeWalks: state.worktreeWalks, gitIgnoreMatchers: state.gitIgnoreMatchers,
     suspendedSessions: suspendedSessions(state, runtimeKey), ownerLockId: ownerLockFor(state, runtimeOptions.databasePath),
+    // Over the daemon's own database alone, whose history the scans record in.
+    ...(state.sessionEndScans === undefined || (runtimeOptions.databasePath ?? state.databasePath) !== state.databasePath ? {} : { sessionEndScans: state.sessionEndScans }),
     ...(state.timingLog === undefined ? {} : { timingLog: state.timingLog }),
   });
   state.runtimes.set(runtimeKey, runtime);
@@ -965,6 +970,21 @@ function endIfSuspended(state: EngineRoutingState, sessionId: string): void {
   const entry = takeSuspended(state, sessionId);
   if (entry === undefined) return;
   endEntries([entry], Date.now());
+  scanAtEnd(state, entry.suspension);
+}
+
+/**
+ * A suspended session's end asks for its checkout's scan where Rerail runs in it, as an open session's end does
+ * (`RerailRuntime.closeSession`); a failure to read where is reported.
+ */
+function scanAtEnd(state: EngineRoutingState, suspension: SessionSuspension): void {
+  if (state.sessionEndScans === undefined || suspension.databasePath !== state.databasePath) return;
+  try {
+    const checkout = startedCheckoutPath(suspension.descriptor.cwd, suspension.databasePath);
+    if (checkout !== undefined) state.sessionEndScans.request(checkout);
+  } catch (error) {
+    process.stderr.write(`rerail: no scan at the end of quiet session ${suspension.descriptor.sessionId}: ${error instanceof Error ? error.message : String(error)}\n`);
+  }
 }
 
 /**
@@ -1530,6 +1550,7 @@ export async function startEngineService(options: EngineServiceOptions): Promise
     databasePath,
     worktreeWalks: options.worktreeWalks ?? engineWorktreeWalks(),
     gitIgnoreMatchers: new GitIgnoreMatchers(),
+    sessionEndScans: options.sessionEndScans,
     timingLog: options.timingLog,
   };
   // Walks a caller gave are the caller's to close.

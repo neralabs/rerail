@@ -210,7 +210,7 @@ describe("CodeRuleBridge", () => {
       revision: 1,
       checkpoints: ["edit", "function"],
       edits: [{ path: "src/a.py", language: "python", previousText: "before\n", generatedText: "tool edit\n" }],
-      attributed: writtenBy("session-1"),
+      attributed: writtenBy("session-1", "tool-call", "edit-1"),
     }]]);
 
     // A turn checkpoint waits for the walk instead of reporting partial coverage.
@@ -229,18 +229,11 @@ describe("CodeRuleBridge", () => {
         revision: 1,
         checkpoints: ["edit", "function"],
         edits: [{ path: "src/a.py", language: "python", previousText: "before\n", generatedText: "tool edit\n" }],
-        attributed: writtenBy("session-1"),
-      }],
-      // Made while no call of the session ran, the external edit is no agent's: audited once in Log, as unattributed,
-      // from the text the tool edit left.
-      ["session-1", {
-        revision: 2,
-        checkpoints: ["final"],
-        mode: "log",
-        edits: [{ path: "src/a.py", language: "python", previousText: "tool edit\n", generatedText: "external edit\n" }],
-        attributed: { attribution: "unattributed", logReason: "unattributed" },
+        attributed: writtenBy("session-1", "tool-call", "edit-1"),
       }],
     ]);
+    // Made while no call of the session ran, the external edit is no agent's: the walk read it, and no audit checks it.
+    expect(bridge.observedDigest("src/a.py")).toBe(createHash("sha256").update("external edit\n").digest("hex"));
   });
 
   it("reconciles shell writes at a command tool boundary before its result returns", async () => {
@@ -264,7 +257,7 @@ describe("CodeRuleBridge", () => {
         path: "src/a.py", language: "python",
         previousReadError: "Source changed outside a tool with a captured preimage", generatedText: "cursor.execute('SELECT 1')\n",
       }],
-      attributed: writtenBy("session-1"),
+      attributed: writtenBy("session-1", "in-checkout", "shell-1"),
     }]]);
 
     // A read-only command and a read tool find nothing new.
@@ -282,6 +275,52 @@ describe("CodeRuleBridge", () => {
       revision: 2,
       edits: [expect.objectContaining({ path: "src/a.py", generatedText: "cursor.execute('SELECT 2')\n" })],
     }));
+  });
+
+  // An audit records one set of claimants with their evidence: one walk's changes, each claimed by another call of one
+  // session, are audited apart, and changes one call made are audited together.
+  it("audits apart the changes of one walk each call of a session claims, and together those of one call", async () => {
+    const root = await workspace();
+    const [a, b, c] = ["a.py", "b.py", "c.py"].map(name => join(root, "src", name)) as [string, string, string];
+    for (const path of [a, b, c]) await writeFile(path, "one\n");
+    await awaitClockAfter(a, b, c);
+    const auditGeneratedEdits = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch));
+    const bridge = createBridge(root, auditor(auditGeneratedEdits));
+    const shell = (command: string) => [effectOf("shell", { command }), { command }] as const;
+    // The first walk is held until both commands wrote, so it is the one walk that sees both changes.
+    const baseline = holdDiscovery("directories", root);
+    await bridge.openWorkspace("session-1");
+    await baseline.entered;
+    // shell-1 writes a.py alone; shell-2 begins after that and writes b.py while both run. Each change is claimed by the
+    // call that began last before it was written.
+    await bridge.begin("shell-1", ...shell("python3 write_a.py"));
+    await writeFile(a, "two\n");
+    await awaitClockAfter(a);
+    await bridge.begin("shell-2", ...shell("python3 write_b.py"));
+    await writeFile(b, "two\n");
+    await awaitClockAfter(b);
+    const final = bridge.checkpoint("final");
+    passes.push(final.catch(() => undefined));
+    baseline.release();
+    await final;
+    const audited = () => auditGeneratedEdits.mock.calls.map(([, batch]) => ({
+      paths: batch.edits.map(edit => edit.path).sort(), attributed: batch.attributed,
+    }));
+    expect(audited()).toEqual([
+      { paths: ["src/a.py"], attributed: writtenBy("session-1", "in-checkout", "shell-1") },
+      { paths: ["src/b.py"], attributed: writtenBy("session-1", "in-checkout", "shell-2") },
+    ]);
+    await expect(bridge.finish("shell-1")).resolves.toEqual([]);
+    await expect(bridge.finish("shell-2")).resolves.toEqual([]);
+
+    // One call that writes two files: one audit of both.
+    auditGeneratedEdits.mockClear();
+    await bridge.begin("shell-3", ...shell("python3 write_both.py"));
+    await writeFile(a, "three\n");
+    await writeFile(c, "three\n");
+    await awaitClockAfter(a, c);
+    await bridge.finish("shell-3");
+    expect(audited()).toEqual([{ paths: ["src/a.py", "src/c.py"], attributed: writtenBy("session-1", "in-checkout", "shell-3") }]);
   });
 
   it("gives a shell write the preimage the session or Git holds, including its first sight of a file Git does not hold", async () => {
@@ -958,7 +997,7 @@ describe("CodeRuleBridge", () => {
         path: "src/a.py", language: "python",
         previousText: "replacement baseline\n", generatedText: "replacement edit\n",
       }],
-      attributed: writtenBy("replacement-session"),
+      attributed: writtenBy("replacement-session", "tool-call", "replacement-edit"),
     }]]);
     expect(engine.close).toHaveBeenCalledTimes(1);
   });
@@ -994,7 +1033,7 @@ describe("CodeRuleBridge", () => {
           previousReadError: "Source changed during initial discovery without a captured preimage", generatedText: "external creation\n",
         },
       ],
-      attributed: writtenBy("session-1"),
+      attributed: writtenBy("session-1", "in-checkout", "shell-1"),
     }]]);
     await bridge.checkpoint("turn");
     expect(auditGeneratedEdits).toHaveBeenCalledTimes(1);
@@ -1026,7 +1065,7 @@ describe("CodeRuleBridge", () => {
         path: "src/a.py", language: "python",
         previousReadError: "Source changed during initial discovery without a captured preimage", generatedText: "cursor.execute('SELECT 1')\n",
       }],
-      attributed: writtenBy("session-1"),
+      attributed: writtenBy("session-1", "in-checkout", "shell-1"),
     }]]);
   });
 

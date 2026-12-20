@@ -35,7 +35,7 @@ export { SqliteAuditControlStore } from "./audit/audit-control.js";
 export { SqliteAuditReader, SqliteAuditStore } from "./audit/audit-store.js";
 export {
   AUDIT_ATTRIBUTIONS, type AuditAttribution, type AuditFailure, type AuditInput, type AuditRecord, type AuditRecorder, type AuditResult, isCoverageGap, isUnreadFailure,
-  LOG_REASONS, type LogReason, UNREAD_FAILURE_HEAD,
+  CLAIM_BASES, type ClaimBasis, type Claimant, LOG_REASONS, type LogReason, UNREAD_FAILURE_HEAD,
 } from "./audit/audit.js";
 export { loadPackRuleDocuments } from "./catalog/rule-documents.js";
 export { admitsPreBreakingCore, atOrPastBreakingCore, INSTALLED_PACKS_DIR, installedPackDirectories, installedPacksPrefix, isOlderThanCoreRange, loadRuleCatalog, notRunReason, readRuleCatalog, RERAIL_PACK_CORE_FLOOR, runningCoreVersion, satisfiesCoreRange } from "./catalog/rule-catalog.js";
@@ -212,7 +212,7 @@ export { defaultRerailHome, STATUS_LINES_FOLDER } from "./storage/rerail-home.js
 export { launcherRecordedNode } from "./node/launcher-node.js";
 export { pinnedNodePath } from "./node/node-path.js";
 export { RERAIL_BASELINE_SCHEMA_VERSION, addColumn, type Migration } from "./storage/migrations.js";
-export { AUDIT_HISTORY_TRIGGER_STATEMENTS } from "./storage/audit-history.js";
+export { AUDIT_TRIGGER_STATEMENTS, recordAuditFacts, recordFindings } from "./storage/audit-history.js";
 export {
   analysisScopeGeneration,
   analysisScopeReleaseProbes,
@@ -228,7 +228,6 @@ export {
   audits,
   auditClaimants,
   auditViolations,
-  auditViolationsStaging,
   auditSettings,
   checkouts,
   events,
@@ -243,7 +242,6 @@ export {
   checkoutRuleFiles,
   setupReviews,
   ruleAttachments,
-  ruleViolationRollup,
   ruleCatalogIdentities,
   ruleApprovals,
   schemaMigrations,

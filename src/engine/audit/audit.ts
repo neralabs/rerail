@@ -19,17 +19,26 @@ export type AuditScope = (typeof AUDIT_SCOPES)[number];
 export type AuditMode = (typeof AUDIT_MODES)[number];
 export type AuditStatus = (typeof AUDIT_STATUSES)[number];
 /**
- * What started an audit. `ongoing`: the session's own work, an edit or a boundary checked as it happens (in flight).
- * `scan`: someone asked for it (`rerail scan`, the first repository audit), and it finds what the checkout already
- * holds. The dashboard's violations, counts and rule activity come from ongoing audits alone (`audit-history.ts`).
+ * Where the change an audit checked came from (decision 0801). `agent`: an agent's change, attributed to its claimants.
+ * `rerail`: Rerail's rollback of one (`rewind`). `state`: no change, a working-tree scan of what the checkout holds,
+ * attributed to no one. `scan`: no change, a scan someone asked for (`rerail scan`, the first repository audit).
+ * `none`: no change and no scan, a failure of Rerail's own that checked nothing. `ongoing`: an audit recorded before
+ * Rerail kept where its change came from, an agent's or one no agent claimed (its attribution says which).
+ * Which findings count where is the history's to decide (`audit-history.ts`), from these and the findings' own facts.
  */
-export const AUDIT_ORIGINS = ["ongoing", "scan"] as const;
+export const AUDIT_ORIGINS = ["ongoing", "agent", "rerail", "state", "scan", "none"] as const;
 export type AuditOrigin = (typeof AUDIT_ORIGINS)[number];
+/** The origins of an audit of a change: an agent's, Rerail's rollback of one, or one recorded before origins were kept. */
+export const CHANGE_ORIGINS = ["ongoing", "agent", "rerail"] as const satisfies readonly AuditOrigin[];
+/** The origins of a scan of what a checkout holds, whose findings are compared with its merge base. */
+export const SCAN_ORIGINS = ["state", "scan"] as const satisfies readonly AuditOrigin[];
 /**
  * Who an ongoing audit's change is attributed to (docs/attribution-registry.md). `writer`: one agent's change, its
  * claimant. `tie`: two or more agents claimed it; the audit is owned by no session and steers each claimant.
  * `unattributed`: no agent claimed it; the audit is the repository's, steers no one, and stays out of the rule's
- * figures. Audits recorded before attribution have none (null), and count as before.
+ * figures. Only audits recorded before decision 0801 have it: since then a change no agent made gets no audit, and
+ * reaches the history through the working tree's scan. Audits recorded before attribution have none (null), and count
+ * as before.
  */
 export const AUDIT_ATTRIBUTIONS = ["writer", "tie", "unattributed"] as const;
 export type AuditAttribution = (typeof AUDIT_ATTRIBUTIONS)[number];
@@ -39,6 +48,23 @@ export type AuditAttribution = (typeof AUDIT_ATTRIBUTIONS)[number];
  */
 export const LOG_REASONS = ["rule", "approval", "unattributed", "rewind"] as const;
 export type LogReason = (typeof LOG_REASONS)[number];
+/**
+ * Why an agent claims the change an audit checks (docs/attribution-registry.md, "Attribution order"): `tool-call`, the
+ * agent's own tool call captured the change; `edit-tool`, an edit tool's call named the file and its result checked the
+ * write; `command-target`, a command wrote to the file by name; `in-checkout`, a call ran in the checkout the agent
+ * works in; `reached-in`, a call ran in the checkout from another folder; `declared`, a program said the agent wrote the
+ * file (`rerail provenance claim`).
+ */
+export const CLAIM_BASES = ["tool-call", "edit-tool", "command-target", "in-checkout", "reached-in", "declared"] as const;
+export type ClaimBasis = (typeof CLAIM_BASES)[number];
+/**
+ * An agent an audit's change is attributed to, with the evidence it had where Rerail kept it: why it claims the change
+ * (`basis`), and the tool call that did, where one did. Kept so a wrong attribution conflict can be traced (#1617).
+ */
+export interface Claimant extends AgentRef {
+  readonly basis?: ClaimBasis;
+  readonly toolCallId?: string;
+}
 
 /** Audits recorded before repository-owned rules: the rule's project-catalog applicability. */
 export interface LegacyAuditRuleProvenance {
@@ -229,8 +255,8 @@ export interface ClauseCoverage {
 }
 
 /**
- * Who an audit belongs to: the session whose work it checked, or the repository, for a change the walk of its other
- * worktrees found that no session made (`WorktreeWalks`), which is in the repository's history and in no session's.
+ * Who an audit belongs to: the session whose work it checked, or the repository, for a working tree's scan the history
+ * records (`recordScanFindings`), which is in the repository's history and in no session's.
  */
 export type AuditOwner = "session" | "repository";
 
@@ -270,9 +296,10 @@ export interface AuditInput {
   logReason?: LogReason;
   /**
    * The agents the audit steers: the writer for `writer`, which then owns the audit with its session, and each tied
-   * agent for `tie`. Ignored for `unattributed`. A `writer` audit without them claims for `sessionId`'s own agent.
+   * agent for `tie`, each with its evidence. Ignored for `unattributed`. A `writer` audit without them claims for
+   * `sessionId`'s own agent.
    */
-  claimants?: readonly AgentRef[];
+  claimants?: readonly Claimant[];
 }
 
 export interface AuditResult {
@@ -293,8 +320,8 @@ export interface AuditRecord extends Omit<AuditInput, "ruleProvenance" | "origin
   /** Null for an audit recorded before attribution, or one it did not decide. */
   attribution: AuditAttribution | null;
   logReason: LogReason | null;
-  /** The agents the audit steered, in the order recorded; empty for an unattributed or older audit. */
-  claimants: AgentRef[];
+  /** The agents the audit steered, in the order recorded, each with the evidence kept; empty for an unattributed or older audit. */
+  claimants: Claimant[];
   origin: AuditOrigin;
   ruleProvenance: AuditRuleProvenance[];
   auditId: string;

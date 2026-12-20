@@ -25,6 +25,10 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, parse, posix, relative, resolve, sep } from "node:path";
 import { eq } from "drizzle-orm";
 import type { AuditInput, AuditRecorder, AuditResult, AuditRuleProvenance } from "../engine/audit/audit.js";
+import { distinctFingerprints, findingFingerprint } from "../engine/audit/finding-fingerprint.js";
+import type { CodeRuleViolation } from "../engine/code-rule/code-rule.js";
+import { rrFindingId } from "../engine/rr/rr-violations.js";
+import { fileReader, sourceSpanOf, type FindingSources } from "../engine/audit/scan-history.js";
 import { CheckoutOwners } from "../engine/catalog/checkout-owner.js";
 import { textRealPath } from "../engine/catalog/checkout-control.js";
 import {
@@ -38,6 +42,7 @@ import { listGitWorktreeFiles } from "../engine/catalog/rule-pack-matcher.js";
 import { rulePackPackageOf } from "../engine/catalog/rule-packs.js";
 import { resolveRrModes, setRuleSetting, setUpRepository } from "../engine/catalog/rule-configuration.js";
 import { storeLibraryRule, upsertLibraryRule } from "../engine/catalog/rule-library.js";
+import type { RuleMode } from "../engine/catalog/rule-mode.js";
 import type { RuleDocument } from "../engine/catalog/rule-store.js";
 import { isWorktreePack, MAX_RULE_DOCUMENT_BYTES, rrPayloadHash, WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleCatalog, worktreeScanCatalog } from "../engine/catalog/worktree-pack.js";
 import { CheckoutCodeRuleRouter } from "../engine/code-rule/checkout-code-rule-router.js";
@@ -49,6 +54,7 @@ import { acquireDirectoryAnalysisRegistration, acquireNamedAnalysisRun, analysis
 import { assertContentStoreOwner } from "../engine/native/main-instance.js";
 import { SOURCE_LANGUAGES, SOURCE_NAMES } from "../engine/code-rule/code-rule-languages.js";
 import { runGit, runGitBytes, runGitWithoutBlockingBytes } from "../engine/git.js";
+import { mergeBaseOf } from "../engine/audit/merge-base.js";
 import { isUtf8 } from "node:buffer";
 import { parseJsonWithoutDuplicateKeys } from "../engine/json-duplicate-keys.js";
 import { compareDeterministicStrings, ruleDocumentDigest, stableJsonText } from "../engine/stable-json.js";
@@ -111,8 +117,17 @@ export interface ScanViolation {
   /** Exclusive end: the position just past the match. */
   end: ScanPosition | null;
   message: string;
-  /** Stable across scans while the rule, path and matched text are unchanged (see docs/headless-scan.md). */
+  /**
+   * Stable across scans while the rule, path, clause, code and matched text are unchanged (`finding-fingerprint.ts`,
+   * docs/headless-scan.md).
+   */
   fingerprint: string;
+  /**
+   * Whether the merge base (`ScanReport.mergeBase`) lacks this finding, so the checkout's branch or its uncommitted work
+   * introduced it (decision 0801). Absent when nothing was compared: no merge base, a finding with no path or of a
+   * commit, or a comparison that failed.
+   */
+  introduced?: boolean;
 }
 
 export interface ScanFailure {
@@ -165,7 +180,14 @@ export interface ScanReport {
    * the scan.
    */
   skippedFolders: ScanSkippedFolder[];
-  summary: { violations: number; failures: number };
+  /**
+   * What the findings were compared with: the merge base of `HEAD` with the default branch (or `--base`), and whether
+   * its scan completed. Null for a `--revision` scan, or when there is no merge base. Absent from a report of a scan with
+   * comparing turned off.
+   */
+  mergeBase?: { ref: string; commit: string; status: "completed" | "failed" } | null;
+  /** `introduced`: how many violations the merge base lacks, present when the comparison completed. */
+  summary: { violations: number; failures: number; introduced?: number };
 }
 
 export interface ScanNotRun {
@@ -214,7 +236,25 @@ export interface HeadlessScanOptions {
   channel?: RerailChannel;
   /** Where the version of a pack that follows the channel is read; npm (`npmResolutionRegistry`) by default. */
   resolutionRegistry?: ResolutionRegistry;
+  /**
+   * Compare a working-tree scan's findings with the merge base's (`mergeBase`, `introduced`); true by default. A
+   * `--revision` scan never compares.
+   */
+  compare?: boolean;
+  /**
+   * Run the Rerail home's configuration where Rerail is started in the checkout, as the daemon does, and never the packs
+   * the repository declares: the daemon's scan at a session's end, whose findings count with its sessions'.
+   */
+  homeConfiguration?: boolean;
+  /**
+   * Filled with where each finding of a scan of the working tree came from, for its history (`recordScanFindings`); a
+   * scan with none remembers nothing, and the merge base's scan never does.
+   */
+  findingSources?: FindingSources;
 }
+
+/** The analysis scope a merge base's scan reads its Git tree under; it keeps nothing in the content store. */
+const MERGE_BASE_SCOPE = "rerail-merge-base";
 
 const SCAN_GIT_BUFFER = 256 * 1024 * 1024;
 /** Maximum skipped folders printed individually in human-readable `rerail scan` output; `--json` lists all. */
@@ -513,12 +553,6 @@ function repositoryOf(database: RerailDatabase | undefined, root: string): { key
   return { key: checkout.repositoryKey, displayName: row?.displayName ?? checkout.repositoryKey };
 }
 
-/** The matched text is from the evaluated source. A finding without text uses its code. */
-function findingFingerprint(ruleId: string, path: string, code: string, matched?: string): string {
-  const text = matched?.replace(/\s+/gu, " ").trim() ?? `code:${code}`;
-  return createHash("sha256").update(`${ruleId}\0${path}\0${text}`).digest("hex").slice(0, 32);
-}
-
 function ruleOf(provenance: AuditRuleProvenance, refRuleIds: ReadonlySet<string>, rulesRef: RefRuleSource | undefined): ScanRule {
   const placement = "placement" in provenance ? provenance.placement : [];
   const mode = (placement.find(entry => entry.folder === "") ?? placement[0])?.mode ?? "log";
@@ -758,8 +792,17 @@ function scanRules(audits: readonly ScanAudit[], refRuleIds: ReadonlySet<string>
   return rules;
 }
 
-function scanViolations(audits: readonly ScanAudit[], rules: ReadonlyMap<string, ScanRule>): ScanViolation[] {
-  const violations = audits.flatMap(audit => audit.result?.violations ?? []).map((violation): ScanViolation => ({
+function scanViolations(audits: readonly ScanAudit[], rules: ReadonlyMap<string, ScanRule>, sources: FindingSources | undefined): ScanViolation[] {
+  const violations = audits.flatMap(audit => (audit.result?.violations ?? []).map(violation => {
+    const finding = scanViolation(violation, rules);
+    sources?.remember(finding, { audit, violation });
+    return finding;
+  }));
+  return distinctFingerprints(violations);
+}
+
+function scanViolation(violation: CodeRuleViolation, rules: ReadonlyMap<string, ScanRule>): ScanViolation {
+  return {
     ruleId: violation.ruleId,
     payloadHash: rules.get(violation.ruleId)?.payloadHash ?? null,
     mode: "log",
@@ -769,21 +812,12 @@ function scanViolations(audits: readonly ScanAudit[], rules: ReadonlyMap<string,
     start: violation.span === undefined ? null : position(violation.span.startLine, violation.span.startColumn),
     end: violation.span === undefined ? null : position(violation.span.endLine, violation.span.endColumn),
     message: violation.message,
-    fingerprint: violation.fingerprint ?? findingFingerprint(violation.ruleId, violation.path ?? "", violation.code),
-  }));
-  return distinctFingerprints(violations);
-}
-
-function distinctFingerprints(violations: ScanViolation[]): ScanViolation[] {
-  // Identical matches of one rule in one file share a text: the second and later take their ordinal too, in the
-  // engine's report order, so every finding of a scan has its own fingerprint.
-  const seen = new Map<string, number>();
-  for (const violation of violations) {
-    const count = seen.get(violation.fingerprint) ?? 0;
-    seen.set(violation.fingerprint, count + 1);
-    if (count > 0) violation.fingerprint = createHash("sha256").update(`${violation.fingerprint}\0${count}`).digest("hex").slice(0, 32);
-  }
-  return violations;
+    // The engine digests the matched text before it releases the evaluated source.
+    fingerprint: findingFingerprint({
+      ruleId: violation.ruleId, path: violation.path ?? "", clauseId: violation.clauseId, code: violation.code,
+      ...(violation.fingerprint === undefined ? {} : { matched: { digest: violation.fingerprint } }),
+    }),
+  };
 }
 
 interface RrReport {
@@ -825,12 +859,15 @@ async function scanRrRules(
   configured?: { policies: ReadonlyMap<string, RrPolicySource>; mode: ReturnType<typeof resolveRrModes> },
   refPolicy?: RefRules,
   loadedRr?: NativeLoadedRrPolicies,
+  sources?: FindingSources,
 ): Promise<{ rules: ScanRule[]; violations: ScanViolation[]; failures: ScanFailure[] }> {
   const inputs = refPolicy === undefined ? policies.map(path => resolve(path)) : [...policies];
   const reports = JSON.parse(await loadNativeBinding().scanRrPoliciesAsync({ paths: inputs, root, store, output, ...(paths === null ? {} : { sourcePaths: paths }) }, analysisRun, source, refPolicy?.rr?.source, loadedRr)) as (RrReport | { error: string; ruleId: string | null })[];
   const rules: ScanRule[] = [];
   const violations: ScanViolation[] = [];
   const failures: ScanFailure[] = [];
+  // A working tree's findings, as the daemon records them (`scan-history.ts`).
+  const remember = sources === undefined ? undefined : rrFindingSources(root, paths, sources);
   for (const [index, report] of reports.entries()) {
     const policyPath = inputs[index]!;
     if ("error" in report) {
@@ -842,7 +879,7 @@ async function scanRrRules(
       : { ...refPolicy.provenance, id: policyPath, packId: null };
     const hashFor = (id: string): string =>
       (refPolicy?.rr === undefined ? undefined : rerailRefPayloadHash(id, policyPath, report.programInputs, refPolicy.rr.source)) ?? inputsHash;
-    const modeFor = (id: string, path: string): string | null => {
+    const modeFor = (id: string, path: string): RuleMode | null => {
       if (configured === undefined) return "log";
       const policy = configured.policies.get(id);
       if (policy === undefined || policy.payloadHash !== inputsHash) throw new Error(`${policyPath} changed during the scan`);
@@ -864,16 +901,45 @@ async function scanRrRules(
       const start = finding.span?.start ?? (line === null ? null : { line, column: 1 });
       const end = finding.span?.end ?? null;
       const location = finding.location;
-      const fingerprint = location === undefined ? findingFingerprint(finding.policy, path ?? "", finding.code, finding.span?.text)
+      const fingerprint = location === undefined
+        ? findingFingerprint({
+          ruleId: finding.policy, path: path ?? "", clauseId: finding.clause, code: finding.code,
+          ...(finding.span === undefined ? {} : { matched: { text: finding.span.text } }),
+        })
         : createHash("sha256").update(JSON.stringify([location.kind, finding.policy, finding.clause, finding.code,
           location.repository, location.commit, location.field])).digest("hex").slice(0, 32);
-      violations.push({
+      const violation: ScanViolation = {
         ruleId: finding.policy, payloadHash, mode: "log", code: finding.code, clauseId: finding.clause,
         path, start, end, message: finding.message, fingerprint, ...(location && { location }),
-      });
+      };
+      remember?.(violation, finding, mode);
+      violations.push(violation);
     }
   }
   return { rules, violations: distinctFingerprints(violations), failures };
+}
+
+/**
+ * Remembers each `.rerail` finding of a scan of the working tree at `root` as the daemon's run of the policy gives it,
+ * its span's bytes read from the file, for the scan's history: those of one scan as one audit.
+ */
+function rrFindingSources(root: string, paths: readonly string[] | null, sources: FindingSources): (finding: ScanViolation, diagnostic: RrReport["diagnostics"][number], mode: RuleMode) => void {
+  const audit = { workspaceRoot: root, scope: paths === null ? "repository" as const : "touched-files" as const, mode: "log" as const, revision: 0, catalogRevision: null, ruleRevisions: [], paths: [...paths ?? []] };
+  const read = fileReader(root);
+  return (finding, diagnostic, mode) => {
+    const path = diagnostic.path;
+    if (path === null || path === "") return;
+    // A finding of the whole file has no span, as the daemon's has none; one whose place the file no longer holds is left out.
+    const text = diagnostic.span === undefined ? undefined : read(path);
+    const span = text === undefined ? null : sourceSpanOf(text, diagnostic.span!.start, diagnostic.span!.end) ?? undefined;
+    if (span === undefined || (span === null && diagnostic.span !== undefined)) return;
+    const id = rrFindingId({ policy: diagnostic.policy, clause: diagnostic.clause, code: diagnostic.code, path, span });
+    const violation: CodeRuleViolation = {
+      id, ruleId: diagnostic.policy, clauseId: diagnostic.clause, code: diagnostic.code, mode,
+      message: diagnostic.message, path, ...(span === null ? {} : { span }), captures: {}, variables: {},
+    };
+    sources.remember(finding, { audit, violation });
+  };
 }
 
 /** Normalized POSIX directory path (`.` for root, no leading `./` or trailing `/`), or undefined if empty. */
@@ -1011,16 +1077,24 @@ async function withDeclaredPacks<T>(
   }
 }
 
+/** What a scan of a checkout and the scan of its merge base share: the checkout, the packs and rules, the scan's id and start. */
+interface ScanRunContext {
+  readonly root: string;
+  readonly packs: readonly string[];
+  readonly declaredPacks: DeclaredScanPacks | undefined;
+  readonly refTree: RulesRefTree | undefined;
+  readonly scanId: string;
+  readonly startedAt: number;
+}
+
 /**
  * Run with a private in-memory copy of the configuration and the selected content store, on the packs the tree
  * declares (`declaredPacks`) when it lists them, else the installed packs.
  */
 async function scanReport(
   database: RerailDatabase, options: HeadlessScanOptions,
-  { root, home, packs, declaredPacks, refTree, scanId, startedAt, source, analysisStore, analysisRun }: {
-    root: string; home: RerailDatabase | undefined; packs: readonly string[]; declaredPacks: DeclaredScanPacks | undefined;
-    refTree: RulesRefTree | undefined;
-    scanId: string; startedAt: number; source: NativeGitRevisionSource | undefined;
+  { root, home, packs, declaredPacks, refTree, scanId, startedAt, source, analysisStore, analysisRun }: ScanRunContext & {
+    home: RerailDatabase | undefined; source: NativeGitRevisionSource | undefined;
     analysisStore: string;
     analysisRun: NativeAnalysisScopeRun | undefined;
   },
@@ -1066,7 +1140,7 @@ async function scanReport(
   if (rr.length > 0) unaudited = [];
   const audited = unaudited.length === 0;
   const rules = scanRules(audits, refRuleIds, refRules?.provenance);
-  const violations = scanViolations(audits, rules);
+  const violations = scanViolations(audits, rules, options.findingSources);
   const failures = [...pathFailures, ...refRules?.skipped ?? [], ...audits.flatMap(audit => audit.result?.failures ?? []).map((failure): ScanFailure => ({
     code: failure.code,
     message: failure.message,
@@ -1101,7 +1175,7 @@ async function scanReport(
           return false;
         }
       });
-      const evaluated = await scanRrRules(selected, root, analysisStore, "", analysisRun, paths, source, configured, refRules, loadedRr);
+      const evaluated = await scanRrRules(selected, root, analysisStore, "", analysisRun, paths, source, configured, refRules, loadedRr, options.findingSources);
       failures.push(...evaluated.failures);
       if (evaluated.failures.length > 0) completed = false;
       for (const rule of evaluated.rules) {
@@ -1156,6 +1230,70 @@ async function scanReport(
   }
 }
 
+type Findings = Omit<ScanReport, "analysisScope" | "cache">;
+
+/**
+ * Scans the files `paths` at `commit` with the rules and packs the working tree's scan ran, reading the Git tree and
+ * keeping nothing in the content store.
+ */
+async function scanAtMergeBase(
+  options: HeadlessScanOptions,
+  { root, requested, homeDatabase, packs, declaredPacks, refTree, scanId, startedAt }: ScanRunContext & { requested: string; homeDatabase: string },
+  commit: string, paths: string[],
+): Promise<Findings> {
+  const binding = loadNativeBinding();
+  let source: NativeGitRevisionSource | undefined;
+  let database: RerailDatabase | undefined;
+  let home: RerailDatabase | undefined;
+  try {
+    source = new binding.GitRevisionSource(root, commit, MERGE_BASE_SCOPE, requested);
+    database = openRerailDatabase(":memory:");
+    home = openHomeDatabase(homeDatabase);
+    source.setSourceLanguages(JSON.stringify({ suffixes: Object.fromEntries(SOURCE_LANGUAGES), names: Object.fromEntries(SOURCE_NAMES) }));
+    const { base: _base, ruleDocuments: _documents, findingSources: _sources, ...rest } = options;
+    return await scanReport(database, { ...rest, scope: "repository", revision: commit, analysisScope: MERGE_BASE_SCOPE, paths }, {
+      root, home, packs, declaredPacks, refTree, scanId: `${scanId}-merge-base`, startedAt, source, analysisStore: ":memory:", analysisRun: undefined,
+    });
+  } finally {
+    database?.$client.close();
+    if (home?.$client.open) home.$client.close();
+    source?.close?.();
+  }
+}
+
+/**
+ * Marks which of `found`'s violations the merge base of `HEAD` with `base` (the default branch when undefined,
+ * `mergeBaseOf`) lacks. A finding in a file unchanged since the merge base is the merge base's; one in a changed file is
+ * matched by fingerprint against a scan of that file there (`scanBase`), so the files with findings are all it reads.
+ * A rule that reads across files is compared the same way: a finding it gives in an unchanged file counts as the merge
+ * base's, even when a change elsewhere caused it.
+ */
+async function compareWithMergeBase(found: Findings, base: string | undefined, scanBase: (commit: string, paths: string[]) => Promise<Findings>): Promise<Findings> {
+  const root = found.checkout.path;
+  const merge = base === undefined ? mergeBaseOf(root)
+    : found.base === null ? mergeBaseOf(root, base) : { ref: found.base.ref, commit: found.base.mergeBase };
+  if (merge === undefined) return { ...found, mergeBase: null };
+  const compared = found.violations.filter(violation => violation.path !== null && violation.location === undefined);
+  let changed = new Set<string>();
+  let earlier: Set<string> | undefined = new Set();
+  try {
+    changed = new Set((await diffPaths(root, merge.commit)).paths);
+    const read = [...new Set(compared.filter(violation => changed.has(violation.path!)).map(violation => violation.path!))].sort();
+    if (read.length > 0) {
+      const scanned = await scanBase(merge.commit, read);
+      earlier = scanned.status === "completed" ? new Set(scanned.violations.map(violation => violation.fingerprint)) : undefined;
+    }
+  } catch (error) {
+    // The working tree's scan stands: a comparison that could not run is a failed one, as one whose scan failed.
+    process.stderr.write(`rerail: the scan of the merge base with ${merge.ref} failed: ${error instanceof Error ? error.message : String(error)}\n`);
+    earlier = undefined;
+  }
+  if (earlier === undefined) return { ...found, mergeBase: { ...merge, status: "failed" } };
+  for (const violation of compared) violation.introduced = changed.has(violation.path!) && !earlier.has(violation.fingerprint);
+  const introduced = compared.filter(violation => violation.introduced).length;
+  return { ...found, mergeBase: { ...merge, status: "completed" }, summary: { ...found.summary, introduced } };
+}
+
 /** Runs one headless scan. Throws on bad input (not a checkout, unknown ref); an audit that fails is `status: "failed"`. */
 export async function runHeadlessScan(options: HeadlessScanOptions): Promise<ScanReport> {
   if (options.rr?.length && (options.packs.length > 0 || options.rulesRef !== undefined)) {
@@ -1178,7 +1316,7 @@ export async function runHeadlessScan(options: HeadlessScanOptions): Promise<Sca
       if (configuration.problem?.kind === "manifest") throw new RepositoryManifestError(configuration.problem.message);
       channel = channelSlot(configuration.channel, options.channel);
       // `--pack` replaces the declared packs: they are not used, and the scan runs the home's installed version of each.
-      if (options.packs.length === 0) {
+      if (options.packs.length === 0 && options.homeConfiguration !== true) {
         if (configuration.problem !== undefined) throw new PacksFileError(configuration.problem.message);
         declared = configuration.packs;
       }
@@ -1220,8 +1358,14 @@ export async function runHeadlessScan(options: HeadlessScanOptions): Promise<Sca
       configuration = openRerailDatabase(":memory:");
       const database = configuration;
       const following = { channel, registry: options.resolutionRegistry ?? npmResolutionRegistry() };
-      const findings = await withDeclaredPacks(root, declared, options.packStore, following, declaredPacks =>
-        scanReport(database, options, { root, home, packs, declaredPacks, refTree, scanId, startedAt, source, analysisStore, analysisRun }));
+      const findings = await withDeclaredPacks(root, declared, options.packStore, following, async declaredPacks => {
+        const found = await scanReport(database, options, { root, home, packs, declaredPacks, refTree, scanId, startedAt, source, analysisStore, analysisRun });
+        if (!directory || options.compare === false) return found;
+        // The merge base is read with the same rules and packs: only the code differs.
+        const scanBase = (commit: string, paths: string[]): Promise<Omit<ScanReport, "analysisScope" | "cache">> =>
+          scanAtMergeBase(options, { root, requested, homeDatabase, packs, declaredPacks, refTree, scanId, startedAt }, commit, paths);
+        return compareWithMergeBase(found, options.base, scanBase);
+      });
       report = { ...findings, analysisScope, cache };
     } finally {
       configuration?.$client.close();
@@ -1285,7 +1429,7 @@ export function describeScan(report: ScanReport): string {
       return `commit ${commit} in ${repository}${field === null ? "" : ` (${field})`} [${violation.ruleId}] ${violation.message}`;
     }
     const at = violation.path === null ? "" : `${violation.path}${violation.start === null ? "" : `:${violation.start.line}:${violation.start.column}`} `;
-    return `${at}[${violation.ruleId}] ${violation.message}`;
+    return `${at}[${violation.ruleId}] ${violation.message}${violation.introduced === true ? " (introduced)" : ""}`;
   });
   for (const failure of report.failures) lines.push(`failure ${failure.code}${failure.path === null ? "" : ` ${failure.path}`}: ${failure.message}`);
   if (report.cache?.publication === "released") lines.push("The analysis scope was released before publication.");
@@ -1298,6 +1442,9 @@ export function describeScan(report: ScanReport): string {
   if (report.source !== undefined) {
     lines.push(`Source ${report.source.commit === null ? "tree " + report.source.tree : "commit " + report.source.commit}`);
   }
-  lines.push(`Scan ${report.status}: ${report.repository.displayName} (${scope}), ${report.rules.length} rules, ${report.summary.violations} violations, ${report.summary.failures} failures`);
+  if (report.mergeBase?.status === "failed") lines.push(`The scan of the merge base with ${report.mergeBase.ref} failed: no finding is marked introduced.`);
+  const introduced = report.summary.introduced === undefined || report.mergeBase == null ? ""
+    : ` (${report.summary.introduced} introduced since the merge base with ${report.mergeBase.ref.replace(/^refs\/(heads|remotes)\//u, "")})`;
+  lines.push(`Scan ${report.status}: ${report.repository.displayName} (${scope}), ${report.rules.length} rules, ${report.summary.violations} violations${introduced}, ${report.summary.failures} failures`);
   return lines.join("\n");
 }

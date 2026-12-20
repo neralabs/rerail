@@ -1,0 +1,1 @@
+When a coding agent's session ends, Rerail scans what changed in its checkout since the merge base with the default branch and records it in history, so changes no agent made count too: in rule and repository figures, never in a session's. A session that changed nothing costs seconds. `RERAIL_SESSION_END_SCANS=off` turns it off.

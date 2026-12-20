@@ -407,42 +407,23 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     expect(fake.finished).toEqual([{ status: "interrupted" }]);
   });
 
-  it("records a change no session made as the repository's, steers no one, and hands nothing to the runs after edits", async () => {
-    const assert = rule("assert");
-    const fake = checks([assert]);
-    await warmed(fake);
-    onDisk("shell.py", "assert x\n");
-    onDisk("moved.py", "written by someone else\n");
-    const checked = fake.edits.check([written("shell.py", "assert x\n"), written("moved.py", "y = 1\n", "")], 1, "ai-output", "log", "repository");
-    await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
-    fake.runs[1]!(completed([finding("assert", "shell.py", 0, 0, 8)]));
-    await checked;
-    expect(fake.started).toMatchObject([{ owner: "repository", mode: "log", paths: ["shell.py"] }]);
-    expect(fake.finished[0]!.violations?.map(violation => violation.path)).toEqual(["shell.py"]);
-    expect(fake.steers).toEqual([]);
-    expect(fake.handedOver).toEqual([]);
-  });
-
-  it("does not let a repository-owner check supersede an in-flight session check or clear its preimage", async () => {
+  // #1724, ported to decision 0801: another writer's change reaches the checks only as one taken without a check.
+  it("does not let another writer's change taken without a check supersede an in-flight session check", async () => {
     const assert = rule("assert");
     const fake = checks([assert]);
     await warmed(fake);
     onDisk("a.py", "assert x\n");
     const sessionCheck = fake.check(1, written("a.py", "assert x\n", ""));
     await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
-    // An overlapping external/repository check for the same path arrives before the session check settles.
-    const repoCheck = fake.edits.check([written("a.py", "assert x\n", "assert x\n")], 2, "ai-output", "log", "repository");
+    fake.edits.adopt([written("a.py", "assert x\n", "assert x\n")]);
     fake.runs[1]!(completed([finding("assert", "a.py", 0, 0, 8)]));
     await sessionCheck;
-    await vi.waitFor(() => expect(fake.runs).toHaveLength(3));
-    fake.runs[2]!(completed([finding("assert", "a.py", 0, 0, 8)]));
-    await repoCheck;
     expect(fake.finished[0]).toMatchObject({ status: "completed" });
     expect(fake.finished[0]!.violations?.map(violation => violation.path)).toEqual(["a.py"]);
     expect(fake.steers).toHaveLength(1);
   });
 
-  it("drops a waited session preimage when a repository edit changes file content so external lines are not attributed to the session", async () => {
+  it("drops a waited session preimage when another writer changes the file, so its lines are not the session's", async () => {
     const assert = rule("assert");
     const slots = new RrRunSlots();
     const fake = checks([assert], "ai-output", root, slots);
@@ -455,45 +436,69 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
       await fake.check(1, written("a.py", "x = 1\n", ""));
       expect(fake.finished[0]).toMatchObject({ status: "completed", violations: [] });
       endOtherRun();
-      // External write introduces a violating line after the session check ended `waited`.
+      // Another writer adds a violating line after the session's check ended `waited`.
       onDisk("a.py", "x = 1\nassert external\n");
-      const repoCheck = fake.edits.check([written("a.py", "x = 1\nassert external\n", "x = 1\n")], 2, "ai-output", "log", "repository");
-      await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
-      fake.runs[1]!(completed([finding("assert", "a.py", 1, 6, 21)]));
-      await repoCheck;
-      // Next session edit appends a clean line; the external `assert external` line must not be attributed to the session.
+      fake.edits.adopt([written("a.py", "x = 1\nassert external\n", "x = 1\n")]);
+      // The session's next edit appends a clean line: the other writer's line is not reported as the session's.
       onDisk("a.py", "x = 1\nassert external\ny = 2\n");
       const next = fake.check(3, written("a.py", "x = 1\nassert external\ny = 2\n", "x = 1\nassert external\n"));
-      await vi.waitFor(() => expect(fake.runs).toHaveLength(3));
-      fake.runs[2]!(completed([finding("assert", "a.py", 1, 6, 21)]));
+      await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+      fake.runs[1]!(completed([finding("assert", "a.py", 1, 6, 21)]));
       await next;
-      expect(fake.finished[2]).toMatchObject({ status: "completed", violations: [] });
+      expect(fake.finished[1]).toMatchObject({ status: "completed", violations: [] });
       expect(fake.steers).toEqual([]);
     } finally {
       vi.unstubAllEnvs();
     }
   });
 
-  it("drops a session preimage on a changed repository edit even when a later session edit supersedes the first", async () => {
+  it("keeps a waited session preimage when another writer's change leaves the file's text as it was", async () => {
+    const assert = rule("assert");
+    const slots = new RrRunSlots();
+    const fake = checks([assert], "ai-output", root, slots);
+    await warmed(fake);
+    vi.stubEnv("RERAIL_RR_DEADLINE_MS", "50");
+    const { promise: otherRun, resolve: endOtherRun } = Promise.withResolvers<void>();
+    void slots.take(() => otherRun);
+    try {
+      onDisk("a.py", "assert x\n");
+      await fake.check(1, written("a.py", "assert x\n", ""));
+      expect(fake.finished[0]).toMatchObject({ status: "completed", violations: [] });
+      endOtherRun();
+      // A write of the same text, as a formatter that changed nothing makes: the session's line stays unreported.
+      fake.edits.adopt([written("a.py", "assert x\n", "assert x\n")]);
+      onDisk("a.py", "assert x\ny = 2\n");
+      const next = fake.check(2, written("a.py", "assert x\ny = 2\n", "assert x\n"));
+      await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
+      fake.runs[1]!(completed([finding("assert", "a.py", 0, 0, 8)]));
+      await next;
+      expect(fake.finished[1]!.violations?.map(violation => violation.path)).toEqual(["a.py"]);
+      expect(fake.steers).toHaveLength(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("drops a session preimage on another writer's change even when a later session edit supersedes the first", async () => {
     const assert = rule("assert");
     const fake = checks([assert], "ai-output");
     await warmed(fake);
     onDisk("a.py", "assert s1\n");
     const first = fake.check(1, written("a.py", "assert s1\n", ""));
     await vi.waitFor(() => expect(fake.runs).toHaveLength(2));
-    // External write modifies a.py while S1 is still running; its check audits the external state and drops S1's base.
+    // Another writer changes a.py while the first check runs; the change drops that edit's base.
     onDisk("a.py", "assert s1\nassert ext\n");
-    const repo = fake.edits.check([written("a.py", "assert s1\nassert ext\n", "assert s1\n")], 2, "ai-output", "log", "repository");
-    // S3 arrives before S1 settles, superseding S1; S3 starts from its own preimage so neither external nor pre-external lines are attributed to S3.
+    fake.edits.adopt([written("a.py", "assert s1\nassert ext\n", "assert s1\n")]);
+    // A third edit supersedes the first, and starts from its own preimage: no line before it is the session's.
     onDisk("a.py", "assert s1\nassert ext\ny = 2\n");
     const third = fake.check(3, written("a.py", "assert s1\nassert ext\ny = 2\n", "assert s1\nassert ext\n"));
     fake.runs[1]!(completed([finding("assert", "a.py", 0, 0, 9)]));
     await first;
     await vi.waitFor(() => expect(fake.runs).toHaveLength(3));
     fake.runs[2]!(completed([finding("assert", "a.py", 0, 0, 9), finding("assert", "a.py", 1, 10, 20)]));
-    await Promise.all([repo, third]);
+    await third;
     expect(fake.finished[0]).toMatchObject({ status: "superseded", violations: [] });
-    expect(fake.finished[2]).toMatchObject({ status: "completed", violations: [] });
+    expect(fake.finished[1]).toMatchObject({ status: "completed", violations: [] });
     expect(fake.steers).toEqual([]);
   });
 

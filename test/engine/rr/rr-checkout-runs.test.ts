@@ -102,11 +102,11 @@ describe("a session's .rerail runs of one checkout", () => {
     const runs = checkoutRuns();
     const edit = { path: "a.ts", language: "typescript", generatedText: "x" } as const;
     try {
-      void runs.gather([edit], 1, "touched-files", "steer", "session");
+      void runs.gather([edit], 1, "touched-files", "steer");
       expect([checked.mock.calls.length, afterEdits.mock.calls.length]).toEqual([1, 0]);
       // A session lost for another reason (its process ended) hands its edits to the runs after edits.
       takesChecks.mockReturnValue(false);
-      expect(runs.gather([edit], 2, "touched-files", "steer", "session")).toBeUndefined();
+      expect(runs.gather([edit], 2, "touched-files", "steer")).toBeUndefined();
       expect([checked.mock.calls.length, afterEdits.mock.calls.length]).toEqual([1, 1]);
     } finally {
       await runs.close();
@@ -127,19 +127,17 @@ describe("a session's .rerail runs of one checkout", () => {
     const runs = checkoutRuns([], undefined, "/rr-checkout-runs", notes);
     const edit = { path: "a.ts", language: "typescript", generatedText: "x" } as const;
     try {
-      await runs.gather([edit], 1, "touched-files", "steer", "session");
+      await runs.gather([edit], 1, "touched-files", "steer");
       expect(notes).toEqual([]);
       budgetStop.mockReturnValue(stop);
-      await runs.gather([edit], 2, "touched-files", "steer", "session");
-      await runs.gather([edit], 3, "touched-files", "steer", "session");
+      await runs.gather([edit], 2, "touched-files", "steer");
+      await runs.gather([edit], 3, "touched-files", "steer");
       expect(notes).toEqual([
         "Rerail: Rerail turned the .rerail rule cross-ts off in every checkout of this repository at 2026-12-11 12:00 UTC, because a run of it over /rr-checkout-runs passed its deadline of 600000 ms. Your edits are not checked by it. Tell the user, who decides what to do. To run it again, raise RERAIL_RR_DEADLINE_MS (milliseconds) in the Rerail daemon's environment and restart the daemon, or narrow it to fewer folders and choose Try again on the rule in the dashboard. Or turn it off there.",
       ]);
-      // A check of a change no session made tells no agent.
+      // A newer stop is told again.
       budgetStop.mockReturnValue({ ...stop, since: stop.since + 1 });
-      await runs.gather([edit], 4, "touched-files", "steer", "repository");
-      expect(notes).toHaveLength(1);
-      await runs.gather([edit], 5, "touched-files", "steer", "session");
+      await runs.gather([edit], 4, "touched-files", "steer");
       expect(notes).toHaveLength(2);
     } finally {
       await runs.close();
@@ -180,14 +178,14 @@ describe("a session's .rerail runs of one checkout", () => {
       expect(warm).toHaveBeenCalledWith({ policies: ["/rules/cross-ts.rerail"], options: {}, fingerprints: ruleSetFingerprints([crossRule]) });
       expect(runs.takes("a.ts")).toBe(true);
       // File-local check is awaited inside the hook even though PROCESS_SLOTS is held and cross-file is not ready.
-      const waited = runs.gather([edit], 1, "touched-files", "steer", "session");
+      const waited = runs.gather([edit], 1, "touched-files", "steer");
       expect(waited).toBeDefined();
       await waited;
       expect(localChecked).toHaveBeenCalledTimes(1);
       expect(crossChecked).toHaveBeenCalledTimes(1);
       // A file-local check not known to end within the hook's wait goes on unwaited; the turn's end waits for it.
       localQuick.mockReturnValue(false);
-      expect(runs.gather([edit], 2, "touched-files", "steer", "session")).toBeUndefined();
+      expect(runs.gather([edit], 2, "touched-files", "steer")).toBeUndefined();
       expect(localChecked).toHaveBeenCalledTimes(2);
       await runs.settleUnwaited();
     } finally {
@@ -268,7 +266,7 @@ describe("a session's .rerail runs of one checkout", () => {
         await Promise.all(Array.from({ length: limit }, () => pool.run({ root, policies: ["/rules/local-ts.rerail"], options: {}, inputFiles: [] })));
         expect(pool.hasCapacity).toBe(true);
         // Taking the last idle worker must still return a waitable promise because hasCapacity was read before check() started.
-        const waited = runs.gather([{ path: "a.ts", language: "typescript", generatedText: "x\n" }], 1, "touched-files", "steer", "session");
+        const waited = runs.gather([{ path: "a.ts", language: "typescript", generatedText: "x\n" }], 1, "touched-files", "steer");
         expect(waited).toBeDefined();
         await waited;
       } finally {

@@ -1,0 +1,1 @@
+Changes no coding agent made, such as your own edits, a script's or Git's, are no longer audited one by one as Rerail sees them, and no longer show as unattributed findings. The scan when a session ends records them instead, counting only what the default branch lacks. Unattributed findings recorded earlier stay in history.

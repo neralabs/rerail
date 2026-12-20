@@ -34,6 +34,7 @@ import {
 import type { SessionOwner, UnheldSteer } from "../engine/code-rule/attribution/checkout-reader.js";
 import type { IgnoreRulesChange } from "../engine/code-rule/ignore-rule-files.js";
 import { RepositoryWorktreeWalks } from "../engine/code-rule/worktree-walks.js";
+import type { SessionEndScans } from "./daemon/session-end-scans.js";
 import { GitIgnoreMatchers } from "../engine/native/git-ignore-matchers.js";
 import {
   buildSteer, type AuditorCloseOptions, type CodeRuleAuditor, type AuditSettings, type CodeRuleViolation, type RuleSteerDelivery,
@@ -1597,6 +1598,11 @@ export interface RerailRuntimeOptions {
   mergeAssist?: MergeAssistRuntime;
   /** The most an edit's result waits for Merge Assist where a hook command is set; {@link MERGE_ASSIST_WAIT_MS} by default. */
   mergeAssistWaitMs?: number;
+  /**
+   * The daemon's scans of a working tree at a session's end (`session-end-scans.ts`), shared by its runtimes: a session
+   * that ends asks for its checkout's. Without one, no session's end scans anything.
+   */
+  sessionEndScans?: SessionEndScans;
 }
 
 /**
@@ -1695,6 +1701,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   readonly #ingestLanes = new SessionLanes();
   readonly #sourceObservations: SourceObservationCache = new Map();
   readonly #worktreeWalks: RepositoryWorktreeWalks;
+  readonly #sessionEndScans: SessionEndScans | undefined;
   readonly #gitIgnoreMatchers: GitIgnoreMatchers;
   readonly #discoveryWaitMs: number | undefined;
   readonly #timingLog: ((line: string) => void) | undefined;
@@ -1724,6 +1731,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     this.#auditSettings = { ...DEFAULT_AUDIT_SETTINGS, ...options.auditSettings };
     this.#discoveryWaitMs = options.discoveryWaitMs;
     this.#worktreeWalks = options.worktreeWalks ?? new RepositoryWorktreeWalks();
+    this.#sessionEndScans = options.sessionEndScans;
     this.#gitIgnoreMatchers = options.gitIgnoreMatchers ?? new GitIgnoreMatchers();
     this.#timingLog = options.timingLog;
     this.#autostart = options.autostart ?? true;
@@ -3746,6 +3754,8 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     // Read or taken before any await: the cap may evict the closed entry while the close below awaits, which gave the
     // session's row the time its close finished rather than its recorded end, and would end a suspended session's row.
     let endedAt = this.#closedSessions.get(sessionId)?.endedAt;
+    // Read before the close: a session that ends asks for its checkout's working tree to be scanned once it has closed.
+    const scanned = state === undefined ? undefined : this.#scannedAtEnd(state);
     if (state !== undefined) {
       // Taken first: closing empties what the session holds, and the close keeps what it owes before its evaluator goes.
       const owed = this.#owedAtClose(state);
@@ -3778,8 +3788,18 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
         if (this.#sessions.size === 0) this.#owners.forgetFolders();
         // A suspended session's record stays open: its agent may still be at work.
         if (endedAt !== null) this.#sessionStore.closeSession(sessionId, endedAt);
+        if (endedAt !== null && scanned !== undefined) this.#sessionEndScans!.request(scanned);
       }
     }
+  }
+
+  /**
+   * The checkout whose working tree `state`'s session's end scans: its own, where Rerail runs, when the daemon scans at
+   * sessions' ends. None at the daemon's stop, whose sessions did not end, or while the session is being suspended.
+   */
+  #scannedAtEnd(state: RuntimeSessionState): string | undefined {
+    if (this.#sessionEndScans === undefined || this.#disposing || state.suspending || this.#stopped()) return undefined;
+    return this.#catalogs.eligibility(state.checkout.root) === "ok" ? state.checkout.root : undefined;
   }
 
   /**

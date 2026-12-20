@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { chmod, mkdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { join, relative, resolve, sep } from "node:path";
@@ -767,11 +768,11 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     await bridge.settleWorktreeWalk();
     // Its first read is its baseline, as of any worktree new to the session (#534): the failed audit of the removed
     // worktree's change is not made of the new one's file, and a write there after is measured from the new one's text.
-    // The session kept the text its failed audit was to leave as the evaluator's, so the first sight of the new file
-    // tells the evaluator its text in Log, with no lines of its own, as for any file the evaluator holds.
+    // The session kept the text its failed audit was to leave as the evaluator's, so it takes the new file's text at its
+    // first sight, with no audit, as for any file the evaluator holds that no agent changed.
     const prefix = `${repositoryPath(root, worktree)}/`;
     expect(batches.flatMap(batch => batch.edits.filter(edit => edit.path.startsWith(prefix)).map(edit => [edit.previousText, edit.generatedText, batch.mode])))
-      .toEqual([["old\nviolation\n", "old\nviolation\nmine\n", undefined], ["old\nmine\n", "old\nmine\n", "log"]]);
+      .toEqual([["old\nviolation\n", "old\nviolation\nmine\n", undefined]]);
     expect(await writtenThere(bridge, worktree, () => batches)).toEqual([["a.py", "old\nmine\n"]]);
   });
 
@@ -888,7 +889,7 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
   });
 
   // A write no session made there, after the session began, is no agent's change: audited once in Log.
-  it("records as unattributed a write no session made that a walk first reading a folder of a worktree finds there", async () => {
+  it("audits nothing of a write no session made that a walk first reading a folder of a worktree finds there", async () => {
     const root = await twoBranches();
     const { worktree, extra, checkouts } = await withWorktree(root, join(await workspace(), "w"));
     await mkdir(join(worktree, "deep"));
@@ -897,7 +898,8 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     await writeFile(join(worktree, "deep", "new.py"), "violation\n");
     await bridge.checkpoint("turn");
     await bridge.settleWorktreeWalk();
-    expect(auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.mode, batch.attributed?.attribution])).toEqual([["log", "unattributed"]]);
+    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+    expect(bridge.observedDigest(relative(root, join(worktree, "deep", "new.py")).split(sep).join("/"))).toBe(createHash("sha256").update("violation\n").digest("hex"));
   });
 
   it("records a write a walk that first reads a folder of a worktree finds there, its `.git` entry kept", async () => {

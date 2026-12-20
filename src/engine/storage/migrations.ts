@@ -16,6 +16,7 @@ import { sql } from "drizzle-orm";
 import { physicalPath } from "../catalog/checkout-control.js";
 import { filePlacementInputs, fileText, isBareCommonDirectory, worktreeGitFolderGone } from "../catalog/checkouts/git-placement.js";
 import type { RerailDatabase } from "./database.js";
+import { DROPPED_HISTORY_TRIGGERS, STATE_BASED_HISTORY_STEP } from "./audit-history.js";
 import { schemaMigrations } from "./schema.js";
 
 type Say = (message: string, source: { requestId: string } | { auditId: string }) => void;
@@ -482,11 +483,46 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
       addColumn(database, "sessions", "canonical_cwd", "text");
     },
   },
+  {
+    // Decision 0801: steering covers agents' changes, and history is the facts each audit's recorder writes
+    // (`audit-history.ts`). The triggers that derived the history from `audits` are dropped: the recorder writes every
+    // audit's rows in the audit's own transaction. The rollup and the triggers' scratch table go, as do the indexes
+    // only the triggers read; `audit_violations_place` is created again by the DDL right after, holding the facts a
+    // rule's figures test. The findings gain the audit's `origin`, the rule's revision, and a scan's fingerprint and
+    // merge-base fact; the rule set uses the audit's origin and attribution. The rows a file holds are ongoing audits'
+    // (the only kind the triggers derived), which the columns' defaults say, and keep their 0793 identity, with no
+    // fingerprint; a rule set use is a counted ongoing audit's (the triggers wrote none for a scan or an unattributed
+    // change), so its attribution, left null, counts as the audit's did: nothing is backfilled. `audits.origin` admits the new origins, in place (`replaceInDefinition`):
+    // `audits` is not rebuilt (see `audits-repository-owner`). An attribution conflict keeps each claimant's evidence
+    // (`audit_claimants.basis`, `tool_call_id`); a claimant recorded before has none. The floor rises: an older build
+    // writes audits without their rows, and creates the dropped triggers again, which would derive rows beside the
+    // recorder's.
+    id: STATE_BASED_HISTORY_STEP,
+    floor: 4,
+    up(database) {
+      addColumn(database, "audit_claimants", "basis",
+        `text CONSTRAINT "audit_claimants_basis" CHECK("audit_claimants"."basis" IN ('tool-call', 'edit-tool', 'command-target', 'in-checkout', 'reached-in', 'declared'))`);
+      addColumn(database, "audit_claimants", "tool_call_id", "text");
+      for (const trigger of DROPPED_HISTORY_TRIGGERS) database.run(sql.raw(`DROP TRIGGER IF EXISTS \`${trigger}\``));
+      for (const table of ["rule_violation_rollup", "audit_violations_staging"]) database.run(sql.raw(`DROP TABLE IF EXISTS \`${table}\``));
+      for (const index of ["audit_violations_key", "audit_violations_key_logged", "audit_violations_repository_key", "audit_violations_place"])
+        database.run(sql.raw(`DROP INDEX IF EXISTS \`${index}\``));
+      replaceInDefinition(database, "audits", `CHECK("audits"."origin" IN ('ongoing', 'scan'))`,
+        `CHECK("audits"."origin" IN ('ongoing', 'agent', 'rerail', 'state', 'scan', 'none'))`, { required: true });
+      const origin = `text DEFAULT 'ongoing' NOT NULL CONSTRAINT "%_origin" CHECK("%"."origin" IN ('ongoing', 'agent', 'rerail', 'state', 'scan', 'none'))`;
+      addColumn(database, "audit_violations", "origin", origin.replaceAll("%", "audit_violations"));
+      addColumn(database, "audit_violations", "rule_revision", "integer");
+      addColumn(database, "audit_violations", "fingerprint", "text");
+      addColumn(database, "audit_violations", "at_merge_base", "integer");
+      addColumn(database, "audit_rule_set_uses", "origin", origin.replaceAll("%", "audit_rule_set_uses"));
+      addColumn(database, "audit_rule_set_uses", "attribution", "text");
+    },
+  },
 ];
 
 /**
  * `audits-origin`: marks the scans a file recorded before audits had an origin, and removes what was derived from them
- * (`SCAN_HISTORY_REPAIR`). Those are the audits its scan requests name (`audit_ids_json`) and the one each checkout's
+ * (`SCAN_FACTS_REMOVAL`, `SCAN_ROLLUP_REPAIR`). Those are the audits its scan requests name (`audit_ids_json`) and the one each checkout's
  * `repository_audits` row names now. That row keeps one audit id: a scan request finished later, or a retry of an
  * interrupted or failed first repository audit, replaced it, and the first audit it named stays `ongoing`. Nothing
  * else tells such an audit apart: an ongoing audit of the repository scope looks the same.
@@ -496,7 +532,13 @@ function markRecordedScans(database: RerailDatabase, say: Say): void {
   if (!tables.has("audits")) return;
   if (tables.has("audit_requests")) markRequestedScans(database, say);
   if (tables.has("repository_audits")) database.run(sql.raw(MARK_REPOSITORY_AUDIT_SCANS));
-  if (tables.has("audit_violations")) for (const statement of SCAN_HISTORY_REPAIR) database.run(sql.raw(statement));
+  if (!tables.has("audit_violations")) return;
+  // The rollup is gone once `state-based-history` ran (decision 0801): a file that records that step and not this one,
+  // which only a hand edit leaves, has no rollup to repair.
+  const rollup = tables.has("rule_violation_rollup");
+  if (rollup) database.run(sql.raw(SCAN_ROLLUP_KEYS));
+  for (const statement of SCAN_FACTS_REMOVAL) database.run(sql.raw(statement));
+  if (rollup) for (const statement of SCAN_ROLLUP_REPAIR) database.run(sql.raw(statement));
 }
 
 /**
@@ -561,17 +603,20 @@ const MARK_REPOSITORY_AUDIT_SCANS = `UPDATE audits SET origin = 'scan'
     WHERE audit_id IN (SELECT audit_id FROM repository_audits WHERE audit_id IS NOT NULL)`;
 
 /**
- * `audits-origin`'s repair: the derived rows of the audits it marked scans go, and the rollup rows of their violations
- * are recomputed from the sightings left (or dropped). It recomputes them itself: the rollup triggers are missing when
- * this open's `audit-history-derived-tables` filled the tables.
+ * `audits-origin`'s repair: the derived rows of the audits it marked scans go (`SCAN_FACTS_REMOVAL`), and, in a file
+ * that still has the rollup, the rollup rows of their violations are recomputed from the sightings left, or dropped
+ * (`SCAN_ROLLUP_KEYS` before, `SCAN_ROLLUP_REPAIR` after). It recomputes them itself: the rollup triggers are missing
+ * when this open's `audit-history-derived-tables` filled the tables.
  */
-const SCAN_HISTORY_REPAIR: readonly string[] = [
-  `CREATE TEMP TABLE scan_violation_keys AS
+const SCAN_ROLLUP_KEYS = `CREATE TEMP TABLE scan_violation_keys AS
     SELECT DISTINCT violation.session_id, violation.rule_id, violation.violation_key
     FROM audits audit JOIN audit_violations violation ON violation.audit_id = audit.audit_id
-    WHERE audit.origin = 'scan' AND violation.rule_id IS NOT NULL`,
+    WHERE audit.origin = 'scan' AND violation.rule_id IS NOT NULL`;
+const SCAN_FACTS_REMOVAL: readonly string[] = [
   "DELETE FROM audit_violations WHERE audit_id IN (SELECT audit_id FROM audits WHERE origin = 'scan')",
   "DELETE FROM audit_rule_set_uses WHERE audit_id IN (SELECT audit_id FROM audits WHERE origin = 'scan')",
+];
+const SCAN_ROLLUP_REPAIR: readonly string[] = [
   `DELETE FROM rule_violation_rollup
     WHERE (session_id, rule_id, violation_key) IN (SELECT session_id, rule_id, violation_key FROM temp.scan_violation_keys)`,
   `INSERT INTO rule_violation_rollup (session_id, rule_id, violation_key, last_seen_at, last_logged_at)
@@ -868,15 +913,29 @@ export function rebuildTable(database: RerailDatabase, table: string, ddl: strin
  * version moves on, so every other connection to the file reads the new definition.
  */
 function dropNotNull(database: RerailDatabase, table: string, column: string): void {
+  replaceInDefinition(database, table, column, column.replace(/ NOT NULL$/u, ""));
+}
+
+/**
+ * Replaces `from` with `to` in `table`'s stored definition, in place, as `dropNotNull` does, unless the table does not
+ * exist yet or its definition no longer holds `from`: for a change every row and index already meets, such as a CHECK
+ * that admits more values. `required`: a definition that holds neither `from` nor `to` throws, so the step rolls back
+ * rather than stamp a file whose definition kept some other form of `from` (a CHECK that still refuses the new values).
+ */
+function replaceInDefinition(database: RerailDatabase, table: string, from: string, to: string, { required = false } = {}): void {
   const client = database.$client;
   const stored = client.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?").pluck().get(table) as string | undefined;
-  if (stored === undefined || !stored.includes(column)) return;
-  if (stored.indexOf(column) !== stored.lastIndexOf(column)) throw new Error(`${table} defines ${column} more than once`);
+  if (stored === undefined) return;
+  if (!stored.includes(from)) {
+    if (required && !stored.includes(to)) throw new Error(`${table}'s definition holds neither ${from} nor ${to}`);
+    return;
+  }
+  if (stored.indexOf(from) !== stored.lastIndexOf(from)) throw new Error(`${table} defines ${from} more than once`);
   const version = client.pragma("schema_version", { simple: true }) as number;
   client.unsafeMode(true);
   try {
     client.pragma("writable_schema = ON");
-    client.prepare("UPDATE sqlite_schema SET sql = ? WHERE type = 'table' AND name = ?").run(stored.replace(column, column.replace(/ NOT NULL$/u, "")), table);
+    client.prepare("UPDATE sqlite_schema SET sql = ? WHERE type = 'table' AND name = ?").run(stored.replace(from, to), table);
     client.pragma(`schema_version = ${version + 1}`);
   } finally {
     client.pragma("writable_schema = RESET");

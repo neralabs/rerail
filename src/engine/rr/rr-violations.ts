@@ -17,7 +17,7 @@ import { modeAt } from "./rr-rule-scope.js";
  * The finding's id, as the native evaluation makes a violation's (`violation_id`, `eval/output.rs`): from its rule,
  * clause, code, path and span, the empty range at the file's start for a finding with no span.
  */
-export function rrFindingId(finding: RrFinding): string {
+export function rrFindingId(finding: Pick<RrFinding, "policy" | "clause" | "code" | "path" | "span">): string {
   const source = [finding.policy, finding.clause, finding.code, finding.path, finding.span?.startByte ?? 0, finding.span?.endByte ?? 0].join("\0");
   return `sha256:${createHash("sha256").update(source).digest("hex")}`;
 }

@@ -539,8 +539,9 @@ describe("the Claude Code hook against a daemon of this build", () => {
   }, 180_000);
 
   // #535: the session that wrote it from the shell, its command running in the worktree, was never steered on it.
-  // #534: every other session open recorded it in its own history.
-  it("steers a shell write in a linked worktree on the session whose command ran there, and records one aimed there from elsewhere once, in no session", async () => {
+  // #534: every other session open recorded it in its own history. Decision 0801: a write no call that ran there claims
+  // is no agent's change, gets no audit, and reaches the history through the scan at the session's end.
+  it("steers a shell write in a linked worktree on the session whose command ran there, and audits none aimed there from elsewhere", async () => {
     const writer: Session = { id: "worktree-shell-writer", projectDir: repo };
     const reader: Session = { id: "worktree-shell-reader", projectDir: repo };
     await startSession(writer);
@@ -571,11 +572,11 @@ describe("the Claude Code hook against a daemon of this build", () => {
     await bash(reader, repo);
     await endTurn(writer);
     await endTurn(reader);
-    // Once the walks have settled: the writer's history holds what it wrote there, the reader's nothing of either, and
-    // the write aimed there from the main checkout is the repository's, recorded once.
+    // Once the walks have settled: the writer's history holds what it wrote there, and no one's the write aimed there
+    // from the main checkout.
     await delay(6_000);
     expect(auditsOf(ranThere)).toEqual([expect.objectContaining({ session: writer.id, mode: "steer" })]);
-    expect(auditsOf(aimedThere)).toEqual([{ session: null, mode: "log" }]);
+    expect(auditsOf(aimedThere)).toEqual([]);
   }, 180_000);
 
   // Two sessions in one checkout whose calls overlap (#1028): the Write names its file, so the session whose command

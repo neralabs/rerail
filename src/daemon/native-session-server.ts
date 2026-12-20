@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { SessionEndScans } from "../runtime/daemon/session-end-scans.js";
 import { resolve } from "node:path";
 import { z } from "zod";
 import superjson from "superjson";
@@ -163,6 +164,7 @@ export class NativeSessionServer {
    * database walks them on its own.
    */
   readonly #worktreeWalks: RepositoryWorktreeWalks | undefined;
+  readonly #sessionEndScans: SessionEndScans | undefined;
   readonly #sessionLeaseMs: number;
   readonly #sessions = new Map<string, NativeSession>();
   readonly #lanes = new SessionLanes();
@@ -183,6 +185,7 @@ export class NativeSessionServer {
     databasePath: string;
     mergeAssist?: MergeAssistRuntime;
     worktreeWalks?: RepositoryWorktreeWalks;
+    sessionEndScans?: SessionEndScans;
     sessionLeaseMs?: number;
     sessionSweepIntervalMs?: number;
     replyWithinMs?: number;
@@ -192,6 +195,7 @@ export class NativeSessionServer {
     this.#databasePath = resolve(options.databasePath);
     this.#mergeAssist = options.mergeAssist;
     this.#worktreeWalks = options.worktreeWalks;
+    this.#sessionEndScans = options.sessionEndScans;
     this.#sessionLeaseMs = options.sessionLeaseMs ?? NATIVE_SESSION_LEASE_MS;
     this.#replyWithinMs = options.replyWithinMs ?? NATIVE_REPLY_WITHIN_MS;
     if (this.#replyWithinMs <= 0) throw new RangeError("native reply bound must be positive");
@@ -483,11 +487,12 @@ export class NativeSessionServer {
   }
 
   /** The daemon's Merge Assist and worktree walks serve a session only over the daemon's own database. */
-  #sharedServices(databasePath: string): { mergeAssist?: MergeAssistRuntime; worktreeWalks?: RepositoryWorktreeWalks } {
+  #sharedServices(databasePath: string): { mergeAssist?: MergeAssistRuntime; worktreeWalks?: RepositoryWorktreeWalks; sessionEndScans?: SessionEndScans } {
     if (databasePath !== this.#databasePath) return {};
     return {
       ...(this.#mergeAssist === undefined ? {} : { mergeAssist: this.#mergeAssist }),
       ...(this.#worktreeWalks === undefined ? {} : { worktreeWalks: this.#worktreeWalks }),
+      ...(this.#sessionEndScans === undefined ? {} : { sessionEndScans: this.#sessionEndScans }),
     };
   }
 

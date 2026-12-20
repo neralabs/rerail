@@ -6,6 +6,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { serialize } from "node:v8";
 import { parseArguments } from "../daemon/daemon.js";
 import { storedFailures, storedViolations } from "../engine/audit/audit-store.js";
+import { recordFindings, recordsAuditFacts } from "../engine/storage/audit-history.js";
 import { sidecarWriter } from "../engine/file-replace.js";
 import { processStartedAtThroughEngine, processState, START_CLOCK_SLACK_MS } from "../engine/process-liveness.js";
 import { scrubSecrets, scrubValue } from "../engine/secret-scrub.js";
@@ -284,7 +285,7 @@ function unreadAudit(row: FindingsRow, { list, why, left }: ScrubbedFindings["un
   };
 }
 
-type DatabaseScrub = { client: RerailDatabase["$client"]; failedRows: string[] };
+type DatabaseScrub = { database: RerailDatabase; client: RerailDatabase["$client"]; failedRows: string[] };
 type RewriteRow<Row> = (row: Row, write: (...values: unknown[]) => void) => void;
 
 /**
@@ -294,7 +295,7 @@ type RewriteRow<Row> = (row: Row, write: (...values: unknown[]) => void) => void
  */
 function rewriteRows<Row extends Record<string, unknown>>(
   { client, failedRows }: DatabaseScrub,
-  query: { columns: readonly [string, ...string[]]; select: string; update: string; start: readonly null[] },
+  query: { columns: readonly [string, ...string[]]; select: string; update: string; start: readonly null[]; rewritten?: ((row: Row) => void) | undefined },
   key: (row: Row) => unknown[],
   rewrite: RewriteRow<Row>,
 ): { scrubbed: number; read: number } {
@@ -313,7 +314,11 @@ function rewriteRows<Row extends Record<string, unknown>>(
       for (const [index, row] of rows.entries()) {
         try {
           rewrite(row, (...values) => {
-            write.run(...values, ...key(row));
+            // One savepoint: a row whose follow-up write fails keeps its old text, and the next run tries it again.
+            client.transaction(() => {
+              write.run(...values, ...key(row));
+              query.rewritten?.(row);
+            })();
             scrubbed += 1;
           });
         } catch (error) {
@@ -361,7 +366,7 @@ function scrubTextColumn(run: DatabaseScrub, [table, key, column]: readonly [str
  */
 function scrubDatabase(database: RerailDatabase): DatabaseReport {
   type EventRow = { sequence: number; payloadJson: string; payloadV8: Buffer | null };
-  const run: DatabaseScrub = { client: database.$client, failedRows: [] };
+  const run: DatabaseScrub = { database, client: database.$client, failedRows: [] };
   const unreadableCopies = { rebuilt: 0, removed: 0 };
   const events = rewriteRows<EventRow>(run, {
     columns: ["events", "sequence", "payload_json", "payload_v8"],
@@ -442,7 +447,9 @@ function scrubAudits(run: DatabaseScrub): Pick<DatabaseReport, "audits" | "audit
  * Rewrites the findings of `audits` and `audit_result_pages` rows through `findings`, as `rewriteRows` does. Each list
  * `scrubbedList` may scrub is read as text, so one stored as a BLOB reaches `scrubbedUnreadList` as a string, never a
  * Buffer. An audit's own violations are read as stored (`AuditRow`): they are never scrubbed as text, and a BLOB written
- * back as text would set off the history trigger, whose `json_each` fails on a list that is no JSON.
+ * back as text would reach `recordFindings` as a list it cannot read. An audit's facts are recorded again from its
+ * rewritten findings only in a file at this build's history schema: in one an earlier build left (the copy `rerail update`
+ * keeps), that build's triggers derive them as the row is written, and this build's recorder would not fit its tables.
  */
 function rewriteFindings(
   run: DatabaseScrub,
@@ -454,6 +461,8 @@ function rewriteFindings(
       + "WHERE audit_id > coalesce(?, '') ORDER BY audit_id LIMIT ?",
     update: "UPDATE audits SET violations_json = ?, failures_json = ? WHERE audit_id = ?",
     start: [null],
+    // The audit's findings are its facts' source: they are recorded again from what it holds now (`audit-history.ts`).
+    rewritten: recordsAuditFacts(run.client) ? row => recordFindings(run.database, row.auditId) : undefined,
   }, row => [row.auditId], findings);
   const auditPages = rewriteRows<PageRow>(run, {
     columns: ["audit_result_pages", "audit_id", "page_index", "violations_json", "failures_json"],
@@ -1114,8 +1123,8 @@ function keyLiteral(auditId: string | Buffer): string {
 
 /**
  * The delete, with SQLite's own shell, of the audit `auditId` from the database at `path`, and of its result pages with
- * it (they cascade only where foreign keys are on). The history's delete triggers read no findings text, so a damaged
- * one does not refuse it. The key is named as stored (`keyLiteral`). The file and the statement each stand on a line of
+ * it (they cascade only where foreign keys are on), and of its facts, which its trigger deletes (`audits_facts_delete`)
+ * reading no findings text, so a damaged one does not refuse it. The key is named as stored (`keyLiteral`). The file and the statement each stand on a line of
  * their own, quoted for no shell: no one quoting reads the same in a POSIX shell, PowerShell and cmd, and the statement
  * runs at `sqlite3`'s prompt.
  */

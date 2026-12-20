@@ -4,8 +4,10 @@ import { createInsertSchema, createSelectSchema } from "drizzle-zod";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { SECRET_FILE_FINDING_MESSAGE, withheldViolation, type CodeRuleViolation, type CodeRuleViolationFix, type CodeRuleSourceSpan } from "../engine/code-rule/code-rule.js";
-import { AUDIT_ATTRIBUTIONS, AUDIT_BLIND_REASONS, AUDIT_FAILURE_CODES, AUDIT_MODES, AUDIT_ORIGINS, AUDIT_SCOPES, AUDIT_STATUSES, LOG_REASONS, type AuditFailure } from "../engine/audit/audit.js";
-import type { AuditQuery, RepositoryAuditEntryQuery, RepositoryAuditQuery, ViolationFinding, ViolationHistoryEntry, ViolationHistoryQuery } from "../engine/audit/audit-store.js";
+import { AUDIT_ATTRIBUTIONS, AUDIT_BLIND_REASONS, AUDIT_FAILURE_CODES, AUDIT_MODES, AUDIT_ORIGINS, AUDIT_SCOPES, AUDIT_STATUSES,
+  CLAIM_BASES, LOG_REASONS, type AuditFailure } from "../engine/audit/audit.js";
+import type { AuditQuery, RepositoryAuditEntryQuery, RepositoryAuditQuery } from "../engine/audit/audit-store.js";
+import type { ViolationFinding, ViolationHistoryEntry, ViolationHistoryQuery } from "../engine/audit/history-queries.js";
 import { checkoutRealpath, physicalPath, withinCheckout } from "../engine/catalog/checkout-control.js";
 import { checkoutAcceptance, placedCheckout } from "../engine/catalog/repository-registry.js";
 import { budgetStops } from "../engine/rr/rr-over-budget.js";
@@ -31,7 +33,7 @@ import { ApiError, defineOperation, experimentalSummary, writtenWhenFree, type O
 import { mergeAssistOperations } from "./merge-assist-operations.js";
 import { activityRules, callerRepositoryKey, checkoutRuleCatalog, historyCheckout, historyScope, repositoryOperations, resolveTarget, turnedOffRuleCount, within } from "./repository-operations.js";
 import { inactiveField, inactiveOf, targetShape } from "./repository-contracts.js";
-import { VIOLATION_OUTCOMES } from "../engine/audit/audit-store.js";
+import { VIOLATION_OUTCOMES } from "../engine/audit/history-queries.js";
 import { violationOutcomeQuery } from "../runtime/session-store.js";
 import { agentRefSchema, presentationDaemonSchema, presentationResponseSchema, sessionResponseSchema, sessionSummarySchema } from "./session-contracts.js";
 import { ruleLanguages } from "../engine/rr/rr-rule-scope.js";
@@ -204,10 +206,13 @@ const auditFailureSchema: z.ZodType<AuditFailure> = z.object({
 }).strict();
 
 const attributionField = z.enum(AUDIT_ATTRIBUTIONS).nullable()
-  .describe("Whose change the audit read: writer (one agent's, in claimants), tie (several agents claimed it; each was steered, all in claimants), unattributed (no agent claimed it; it steered no one and stays out of the rules' figures). Null for an audit recorded before Rerail attributed changes.");
+  .describe("Whose change the audit read: writer (one agent's, in claimants), tie (several agents claimed it; each was steered, all in claimants), unattributed (no agent claimed it; it steered no one and stays out of the rules' figures), which only an audit recorded before Rerail stopped auditing changes no agent made has. Null for an audit recorded before Rerail attributed changes.");
 const logReasonField = z.enum(LOG_REASONS).nullable()
   .describe("Why an audit in Log mode told no one: rule (its rules were on Log), approval (its rules await approval, so they only log), unattributed (no agent to steer), rewind (the change was rolled back). Null for a steer, or an audit recorded before Rerail kept the reason.");
-const claimantsField = z.array(agentRefSchema).describe("The agents the audit's change is attributed to: one writer, or each agent of a tie; empty for an unattributed audit or one recorded before.");
+const claimantsField = z.array(agentRefSchema.extend({
+  basis: z.enum(CLAIM_BASES).optional().describe("Why the agent claims the change: tool-call (its own tool call captured it), edit-tool (an edit tool's call named the file and its result checked the write), command-target (a command wrote to the file by name), in-checkout (a call ran in the checkout the agent works in), reached-in (a call ran in the checkout from another folder), declared (a program said the agent wrote it). Absent for a claimant recorded before Rerail kept it."),
+  toolCallId: z.string().optional().describe("The agent's tool call that claims the change; absent for a declaration or a claimant recorded before."),
+}).strict()).describe("The agents the audit's change is attributed to, each with the evidence it had: one writer, or each agent of a tie; empty for an unattributed audit or one recorded before.");
 
 // `ruleProvenance` is the audit's provenance wherever the database keeps it; the id of its stored copy stays inside.
 export const auditRecordSchema = createSelectSchema(audits).omit({ ruleProvenanceId: true }).extend({
@@ -237,7 +242,7 @@ export const auditQuerySchema = z.object({
   status: z.enum(AUDIT_STATUSES).optional(),
   scope: z.enum(AUDIT_SCOPES).optional(),
   mode: z.enum(AUDIT_MODES).optional().describe("Audit mode (steer, log), not the mode of the rules it ran."),
-  origin: z.enum(AUDIT_ORIGINS).optional().describe("ongoing: a session's own edits; scan: one someone asked for, which the dashboard leaves out."),
+  origin: z.enum(AUDIT_ORIGINS).optional().describe("What the audit checked: agent, an agent's change; rerail, Rerail's rollback of one; scan, a scan someone asked for (rerail scan); state, the daemon's scan of a working tree at a session's end; none, nothing, a failure of Rerail's own; ongoing, recorded before Rerail kept origins."),
   limit: countParameter.min(1).max(200).optional().describe("Maximum records to return; defaults to 50 and is capped at 200."),
   offset: countParameter.optional().describe("Number of matching records to skip; defaults to 0."),
 }).strict();

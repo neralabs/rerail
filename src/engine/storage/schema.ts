@@ -8,6 +8,7 @@ import {
   AUDIT_ORIGINS,
   AUDIT_STATUSES,
   AUDIT_SCOPES,
+  CLAIM_BASES,
   LOG_REASONS,
   type AuditAttribution,
   type AuditFailure,
@@ -16,6 +17,7 @@ import {
   type AuditStatus,
   type AuditScope,
   type AuditRuleProvenance,
+  type ClaimBasis,
   type LogReason,
 } from "../audit/audit.js";
 import { CODE_RULE_FORMAT, type CodeRuleClause, type CodeRuleScope } from "../code-rule/code-rule-schema.js";
@@ -31,6 +33,7 @@ import { RULE_MODES } from "../catalog/rule-mode.js";
 import type { ConversationRule } from "../catalog/rule-schema.js";
 import type { RuleDocument, StoredLibraryDocument } from "../catalog/rule-store.js";
 import type { RecordedRuleDocument } from "../catalog/repository-rules/recorded-rules.js";
+import { changeOrigin } from "./audit-history.js";
 import { PRESENTATION_PRESENCES } from "./presentation-presence.js";
 
 /**
@@ -50,7 +53,8 @@ export type RuleKind = (typeof RULE_KINDS)[number];
 export const RULE_SCOPES = ["repository", "global"] as const;
 export type RuleScope = (typeof RULE_SCOPES)[number];
 
-const inList = (values: readonly string[]): string => values.map(value => `'${value}'`).join(", ");
+/** `values` as an SQL list of string literals, for an `IN` of a CHECK or a query: names the code owns, never input. */
+export const inList = (values: readonly string[]): string => values.map(value => `'${value}'`).join(", ");
 
 export const PRESENTATION_HOSTS = ["", ...Object.keys(ADAPTER_CAPABILITIES) as RerailHost[]] as const;
 export { PRESENTATION_PRESENCES };
@@ -575,7 +579,7 @@ export const audits = sqliteTable(
 /**
  * The agents an audit steered (`AuditInput.claimants`): a writer audit's one, which its session owns, and each agent of
  * a tie, which no session owns. `agent_id` is `''` for the session's own agent. A session's views read a tie through
- * these rows. They go with their audit.
+ * these rows. They go with their audit. Each keeps the evidence its agent had (`Claimant`), so a wrong tie can be traced.
  */
 export const auditClaimants = sqliteTable(
   "audit_claimants",
@@ -585,10 +589,15 @@ export const auditClaimants = sqliteTable(
       .references(() => audits.auditId, { onDelete: "cascade" }),
     sessionId: text("session_id").notNull(),
     agentId: text("agent_id").notNull().default(""),
+    /** Why the agent claims the change (`ClaimBasis`); null for a claimant recorded before Rerail kept it. */
+    basis: text("basis", { enum: CLAIM_BASES }).$type<ClaimBasis>(),
+    /** The agent's tool call that claims it; null for a declaration, or a claimant recorded before. */
+    toolCallId: text("tool_call_id"),
   },
   table => [
     primaryKey({ columns: [table.auditId, table.sessionId, table.agentId] }),
     index("audit_claimants_session").on(table.sessionId, table.auditId),
+    check("audit_claimants_basis", sql`${table.basis} IN (${sql.raw(inList(CLAIM_BASES))})`),
   ],
 );
 
@@ -658,16 +667,18 @@ export const auditResultPages = sqliteTable(
 );
 
 /*
- * Audit history in the shape the dashboard reads it. `audits` stays the record; these tables are derived from it by
- * the triggers in `audit-history.ts`, so every writer keeps them current, an older Rerail sharing the file included,
- * and history reads never expand an audit's JSON. Nothing writes them directly.
+ * Audit history in the shape the dashboard reads it. `audits` stays the record; these tables hold its facts in rows the
+ * history's queries read by index, so they never expand an audit's JSON. The audit recorder writes them, in the
+ * transaction that writes the audit (`audit-history.ts`, decision 0801): nothing derives them behind it.
  */
 
 /**
- * One row per distinct violation an audit reported: `(rule_id, violation_key)` once per audit, at the `ordinal` of
- * its first copy in `audits.violations_json`, where its payload stays. `logged`: the coding agent was not told, because
- * the audit ran in Log mode or some copy's rule was in Log mode. `session_id` and `repository_id` are the audit's owner
- * (`audits`), and `attribution` its attribution.
+ * One row per distinct violation an audit reported, of any origin: `(rule_id, violation_key)` once per audit, at the
+ * `ordinal` of its first copy in `audits.violations_json`, where its payload stays. Each holds the finding's facts:
+ * `logged`, the coding agent was not told, because the audit ran in Log mode or some copy's rule was in Log mode;
+ * `session_id` and `repository_id`, the audit's owner (`audits`); its `attribution` and `origin`; the checkout
+ * (`workspace_root`); the rule's revision; and, for a scan's, its `fingerprint` and whether it is `at_merge_base`. Which
+ * of them a figure counts is decided by the query that reads them (`audit-history.ts`).
  */
 export const auditViolations = sqliteTable(
   "audit_violations",
@@ -683,6 +694,17 @@ export const auditViolations = sqliteTable(
     attribution: text("attribution").$type<AuditAttribution>(),
     /** The audit's `workspace_root`: the checkout a violation is in, part of what one violation is (decision 0793). */
     workspaceRoot: text("workspace_root"),
+    /** The audit's origin. A row recorded before origins reached it is an ongoing audit's, the only kind that had rows. */
+    origin: text("origin", { enum: AUDIT_ORIGINS }).$type<AuditOrigin>().notNull().default("ongoing"),
+    /** The revision of the rule that found it, as the audit compiled it; null without a rule or a recorded revision. */
+    ruleRevision: integer("rule_revision"),
+    /** A scan's finding's fingerprint (`rerail.scan/1`): comparable across revisions, where the span is not (decision 0801). */
+    fingerprint: text("fingerprint"),
+    /**
+     * A scan's finding: whether the merge base holds it (true), or the branch introduced it (false). Null where nothing
+     * was compared: no base, or not a scan's.
+     */
+    atMergeBase: integer("at_merge_base", { mode: "boolean" }),
   },
   table => [
     primaryKey({ columns: [table.auditId, table.ordinal] }),
@@ -690,43 +712,16 @@ export const auditViolations = sqliteTable(
     index("audit_violations_repository_started").on(table.repositoryId, table.startedAt).where(sql`${table.sessionId} IS NULL`),
     index("audit_violations_started").on(table.startedAt),
     index("audit_violations_rule_started").on(table.ruleId, table.startedAt),
-    // An append looks up the audit's own rows by (rule, key).
+    // A recount of an audit's rows looks up its own rows by (rule, key).
     index("audit_violations_audit_key").on(table.auditId, table.ruleId, table.violationKey),
-    // The rollup's maxima: a key's latest sighting, and its latest logged, each one index probe.
-    index("audit_violations_key").on(table.sessionId, table.ruleId, table.violationKey, table.startedAt),
-    index("audit_violations_key_logged").on(table.sessionId, table.ruleId, table.violationKey, table.startedAt).where(sql`${table.logged} = 1`),
-    // The same maxima for a repository's own audits, whose rows share the null session.
-    index("audit_violations_repository_key").on(table.repositoryId, table.ruleId, table.violationKey, table.startedAt).where(sql`${table.sessionId} IS NULL`),
+    // A tie's findings, which belong to no session: few, read apart from the repository's scans.
+    index("audit_violations_ties").on(table.ruleId, table.startedAt).where(sql`${table.attribution} = 'tie'`),
     // A violation's findings, whatever their owner: one index probe by its rule, checkout and key (decision 0793). It
-    // holds the owner and attribution too, so the history's total, its tests of which finding a violation is shown by,
-    // and a rule's unattributed violations, which the rollup leaves out, read the index alone.
+    // holds the owner, attribution, origin and merge-base fact too, so a rule's figures, the history's total and its
+    // tests of which finding a violation is shown by read the index alone.
     index("audit_violations_place").on(table.ruleId, table.workspaceRoot, table.violationKey, table.startedAt, table.sessionId,
-      table.repositoryId, table.attribution),
-  ],
-);
-
-/**
- * Per owner (a session, or with no session the repository `repository_id` names), rule and violation key: the latest
- * audit start that reported it, the latest that reported it `logged`, and the latest that reported it steered (not
- * `logged`) (`audit_violations`). A range `[since, now)` holds the violation exactly when `last_seen_at >= since`.
- * Unattributed violations (`AuditAttribution`) have no row: they stay out of the rule's figures.
- */
-export const ruleViolationRollup = sqliteTable(
-  "rule_violation_rollup",
-  {
-    sessionId: text("session_id"),
-    ruleId: text("rule_id").notNull(),
-    violationKey: text("violation_key").notNull(),
-    lastSeenAt: integer("last_seen_at").notNull(),
-    lastLoggedAt: integer("last_logged_at"),
-    repositoryId: text("repository_id"),
-    lastSteeredAt: integer("last_steered_at"),
-  },
-  table => [
-    // One row per owner, rule and key: a session's, or with no session the repository's.
-    uniqueIndex("rule_violation_rollup_session").on(table.sessionId, table.ruleId, table.violationKey).where(sql`${table.sessionId} IS NOT NULL`),
-    uniqueIndex("rule_violation_rollup_repository").on(table.repositoryId, table.ruleId, table.violationKey).where(sql`${table.sessionId} IS NULL`),
-    index("rule_violation_rollup_last_seen").on(table.lastSeenAt),
+      table.repositoryId, table.attribution, table.origin, table.atMergeBase, table.logged),
+    check("audit_violations_origin", sql`${table.origin} IN (${sql.raw(inList(AUDIT_ORIGINS))})`),
   ],
 );
 
@@ -746,7 +741,11 @@ export const auditRuleSetRules = sqliteTable(
   table => [primaryKey({ columns: [table.ruleSetId, table.ruleId] })],
 );
 
-/** The rule set each ongoing audit compiled, but an unattributed one's, which a rule's activity does not count. */
+/**
+ * The rule set each audit compiled, a fact the recorder writes with the audit: its owner, start, origin and
+ * attribution, so a rule's "audits" figure is a query's condition (`audit-history.ts`). A row recorded before origins
+ * reached it is an ongoing audit's that was not unattributed, the only kind that had one.
+ */
 export const auditRuleSetUses = sqliteTable(
   "audit_rule_set_uses",
   {
@@ -755,37 +754,18 @@ export const auditRuleSetUses = sqliteTable(
     startedAt: integer("started_at").notNull(),
     ruleSetId: integer("rule_set_id").notNull(),
     repositoryId: text("repository_id"),
+    origin: text("origin", { enum: AUDIT_ORIGINS }).$type<AuditOrigin>().notNull().default("ongoing"),
+    attribution: text("attribution").$type<AuditAttribution>(),
   },
   table => [
     index("audit_rule_set_uses_session_started").on(table.sessionId, table.startedAt, table.ruleSetId),
     index("audit_rule_set_uses_started").on(table.startedAt, table.ruleSetId),
+    check("audit_rule_set_uses_origin", sql`${table.origin} IN (${sql.raw(inList(AUDIT_ORIGINS))})`),
   ],
 );
 
-/**
- * Scratch rows for one update of an audit's violations: the update trigger computes the audit's `audit_violations`
- * rows here, then changes only the rows that differ, so a running scan's cumulative `progress` writes cost their new
- * violations rather than all of them. Empty outside that trigger.
- */
-export const auditViolationsStaging = sqliteTable(
-  "audit_violations_staging",
-  {
-    auditId: text("audit_id").notNull(),
-    ordinal: integer("ordinal").notNull(),
-    sessionId: text("session_id"),
-    startedAt: integer("started_at").notNull(),
-    ruleId: text("rule_id"),
-    violationKey: text("violation_key").notNull(),
-    logged: integer("logged", { mode: "boolean" }).notNull(),
-    repositoryId: text("repository_id"),
-    attribution: text("attribution").$type<AuditAttribution>(),
-    workspaceRoot: text("workspace_root"),
-  },
-  table => [primaryKey({ columns: [table.auditId, table.ordinal] })],
-);
-
-/** The derived audit history keyed by owner (a session, or the repository): the triggers on `audits` clear it along with the audits it came from. */
-export const DERIVED_AUDIT_HISTORY_TABLES = [auditViolations, auditViolationsStaging, ruleViolationRollup, auditRuleSetUses] as const;
+/** The audit facts keyed by owner (a session, or the repository), which go with the audits they came from. */
+export const AUDIT_FACT_TABLES = [auditViolations, auditRuleSetUses] as const;
 
 /**
  * How many failures an audit had beyond those `audits.failures_json` lists, which holds at most 20 per-file failures
@@ -936,7 +916,7 @@ export function sessionInCheckout(checkoutPath: string): SQL {
     OR EXISTS (
       SELECT 1 FROM ${audits}
       WHERE ${audits.sessionId} = ${sessions.sessionId}
-        AND ${audits.origin} = 'ongoing'
+        AND ${changeOrigin("audits")}
         AND ${audits.workspaceRoot} = ${checkoutPath}
     )
     OR EXISTS (
@@ -944,7 +924,7 @@ export function sessionInCheckout(checkoutPath: string): SQL {
       JOIN ${audits} claimed_audit ON claimed_audit.audit_id = claim.audit_id
       WHERE claim.session_id = ${sessions.sessionId}
         AND claimed_audit.session_id IS NULL
-        AND claimed_audit.origin = 'ongoing'
+        AND ${changeOrigin("claimed_audit")}
         AND claimed_audit.workspace_root = ${checkoutPath}
     ))`;
 }

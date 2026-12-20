@@ -4,7 +4,7 @@
  * (`rr-edit-runs.ts`), and the `.rerail` part of each audit it was asked for (`rr-audit-run.ts`). The checkout's
  * code-rule enforcer holds one, and tells it of its opening, edits, audits, rule changes and its end.
  */
-import type { AuditMode, AuditOwner, AuditRecorder, AuditRuleProvenance, AuditScope } from "../audit/audit.js";
+import type { AuditMode, AuditRecorder, AuditRuleProvenance, AuditScope } from "../audit/audit.js";
 import type { CodeRuleEdit } from "../code-rule/code-rule.js";
 import type { CodeRuleDslCatalog, RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import type { SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
@@ -160,7 +160,7 @@ export class CheckoutRerailRuns {
    * session (`RerailEditChecks`, falling back to `RerailEditRuns` if the session is lost). Returns a promise to wait
    * for in the hook when either lane is expected to finish within the host's wait.
    */
-  gather(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner): Promise<void> | undefined {
+  gather(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode): Promise<void> | undefined {
     const waited: Promise<void>[] = [];
     const waitMs = this.#host.editCheckWaitMs;
 
@@ -168,20 +168,18 @@ export class CheckoutRerailRuns {
     if (localTaken.length > 0) {
       // Read before `check` starts, which takes a worker synchronously when one is free.
       const waitLocal = waitMs !== undefined && this.#localPool.hasCapacity && this.#local.quickWithin(waitMs, localTaken);
-      const localCheck = this.#local.check(localTaken, revision, scope, mode, owner);
+      const localCheck = this.#local.check(localTaken, revision, scope, mode);
       if (waitLocal) waited.push(localCheck);
-      else this.#leaveUnwaited(localCheck, owner === "session" && mode !== "log");
+      else this.#leaveUnwaited(localCheck, mode !== "log");
     }
 
     const crossTaken = edits.filter(edit => this.#edits.takes(edit.path));
     if (crossTaken.length > 0) {
-      if (!this.#session.takesChecks) {
-        if (owner === "session") this.#edits.gather(crossTaken, revision, scope, mode);
-      } else {
+      if (!this.#session.takesChecks) this.#edits.gather(crossTaken, revision, scope, mode);
+      else {
         const waitCross = waitMs !== undefined && this.#session.quickWithin(waitMs);
-        const settled = this.#session.ready && owner === "session" && mode !== "log";
-        const checked = this.#checks.check(crossTaken, revision, scope, mode, owner);
-        const crossCheck = owner === "session" ? checked.then(() => this.#tellBudgetStop()) : checked;
+        const settled = this.#session.ready && mode !== "log";
+        const crossCheck = this.#checks.check(crossTaken, revision, scope, mode).then(() => this.#tellBudgetStop());
         if (waitCross) waited.push(crossCheck);
         else this.#leaveUnwaited(crossCheck, settled);
       }
@@ -190,6 +188,11 @@ export class CheckoutRerailRuns {
     if (waited.length === 0) return undefined;
     if (waited.length === 1) return waited[0];
     return Promise.all(waited).then(() => undefined);
+  }
+
+  /** Another writer's change of files the cross-file rules take, taken without a check (`RerailEditChecks.adopt`). */
+  adopt(edits: readonly CodeRuleEdit[]): void {
+    this.#checks.adopt(edits.filter(edit => this.#edits.takes(edit.path)));
   }
 
   /** `check`, which no boundary waits for, left to end; one a turn's end waits for (`settled`) is kept until it does. */
