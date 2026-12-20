@@ -70,7 +70,7 @@ entry in either file; "the file" is the one that lists the packs.
   the newest version on the channel whose range does. `.rerail/packs.json` always needs `version`.
 - **`path`**: a pack kept in the repository: any folder in it, relative to the repository's root, such as a nested
   `.rerail` (`platform-clients-react/.rerail`). A folder holding `pack.json` (and optionally `package.json`) is the pack
-  that file says. A folder without `pack.json` is its rule documents (`.json` and `.rerail`, as in `.rerail/rules/`): those
+  that file says. A folder without `pack.json` is its rule files, as in `.rerail/rules/`: those
   in its `rules/`, or, without one, those directly in it, leaving out its own `rerail.json`, `packs.json`, `package.json` and `.rerail`,
   which are never rules. They run as one pack whose id is made from the path: lowercase,
   each run of other characters than letters and digits a dash (`platform-clients-react/.rerail` is
@@ -87,10 +87,10 @@ entry in either file; "the file" is the one that lists the packs.
   pack judges the whole repository. A list keeps one entry per pack, so "names a pack twice" and one version per pack
   stand as written.
 - **`config`** (optional, on either kind): option values for the pack's rules, option name to value
-  (`{ "ceiling": 10 }`). Each option applies to every rule of the pack that declares it (`define.options`,
-  [code rule options](code-rule-dsl-reference.html#options)), exactly as a rule setting's `config` for that rule over
-  the whole repository would ([rule scoping](rule-scoping.md)); a rule that does not declare it is unchanged. Left out,
-  every rule runs at its options' defaults. Its pack's README names the options a pack's rules declare.
+  (`{ "ceiling": 10 }`). Each option applies to every rule of the pack that reads it
+  ([options](pack-format.md#rules-written-in-rerail)), exactly as a rule setting's `config` for that rule over
+  the whole repository would ([rule scoping](rule-scoping.md)); a rule that does not read it is unchanged. Left out,
+  every rule runs at its options' defaults. Its pack's README names the options a pack's rules read.
 - **No file**: nothing changes. A scan and a session choose packs as they do today (below).
 
 **Only the top level's file counts, and the folders it references.** The repository's configuration is its top
@@ -154,9 +154,10 @@ In a monorepo whose folders have their own owners, each folder's owners can choo
 - **A folder's file** has `packs` and may have `configs` of its own, each inside its own folder. It has no `core`: one
   Rerail runs the whole tree, at the top level's range, and a `core` there is refused. Every path in it is relative to
   its folder and stays inside it. Its packs judge its folder (at their `folders` inside it, or the whole folder), and
-  its own `.rerail/rules/` run as that folder's rules, judging only that folder, when it holds a rule document
-  (`.json` or `.rerail`). The top level's file may also list them, as `{ "path": "web/.rerail", "folders": ["web"] }`:
-  that is the same pack, run once; an entry for them that judges other folders is refused, naming both files.
+  its own `.rerail/rules/` run as that folder's rules, judging only that folder, when it holds a rule file (a `.rerail`
+  rule, or an older `.json` one). The top level's file may also list them, as
+  `{ "path": "web/.rerail", "folders": ["web"] }`: that is the same pack, run once; an entry for them that judges other
+  folders is refused, naming both files.
 - **One version of a pack, and one set of options.** A pack listed by more than one file must be at the same version,
   with the same `config`, in each; otherwise the configuration is refused, naming both files. Each listing attaches the
   pack at its own folders.
@@ -291,7 +292,7 @@ level; a nested folder is not a repository of its own.
 reading it as a scan and a session do, and exits `0` when it is and `1` when it is not. It checks both files as above
 (`core` a valid range that admits the running Rerail, the entries, every `path` and `folders` entry a folder of the tree
 reached through no symbolic link), then loads the repository's own rule files with the engine, as a scan loads them:
-`.rerail/rules/` and every `path` pack, JSON rule documents and `.rerail` files alike. A file that does not parse, does
+`.rerail/rules/` and every `path` pack, older `.json` rule files included. A file that does not parse, does
 not compile or is refused by its `.engine` version is a problem naming the file, and so is a `path` pack's `config`
 that names an option none of its rules declares, or a value one of them refuses. `--rules-ref <ref>` checks the tree
 at that ref; `--no-rules` checks the two files only. It installs nothing, uses no network, and opens neither the

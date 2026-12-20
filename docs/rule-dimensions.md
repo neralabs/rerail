@@ -168,6 +168,6 @@ A tag never repeats what a rule states elsewhere: its risk, its layer, its langu
 | `validation` | checking input before it is used |
 
 A pack gives them in `pack.json` ([pack format](pack-format.md#packjson)); a rule of a repository's own gives them in
-its document, a `.tags "logging", "error-handling"` line in `.rerail` or `"tags"` in JSON. Rerail refuses a rule
+its document, a `.tags "logging", "error-handling"` line. Rerail refuses a rule
 naming a tag outside the list, with the list. `GET /api/rule-packs` returns each rule's tags, and the dashboard's
 search finds a rule by them.

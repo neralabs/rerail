@@ -26,7 +26,7 @@ Context or behavior required by a Ground-Truth Oracle that is unavailable or not
 
 ## Code Rule
 
-A Rule over repository source files (kind `code`): one versioned, customer-authored `rerail.policy/v1` document holding its Clauses, its Where It Applies path patterns, rationale, and Rule Mode. Its applicability is stored separately in the machine rule catalog.
+A Rule over repository source files (kind `code`): one versioned, customer-authored `.rerail` file holding its rules, its tests, its Where It Applies path patterns (`.scope`), description, and Rule Mode. A Code Rule written before `.rerail` is a `rerail.policy/v1` document of Clauses, which the engine still reads. Its applicability is stored separately in the machine rule catalog.
 
 ## Clause
 

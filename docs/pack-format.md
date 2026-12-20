@@ -1,6 +1,6 @@
 # Rule pack structure and validation contract
 
-A rule pack is a directory under `packs/`: rule documents plus the evidence that they behave.
+A rule pack is a directory under `packs/`: rules written in `.rerail`, plus the evidence that they behave.
 `test/engine/catalog/packs.test.ts` and `packs-rerail/share-<n>.test.ts` validate each one against the
 [validation contract](#the-validation-contract), and the [release workflow](#release) publishes each on its own, except
 a [private](#packagejson) one, which is never published and is installed from a checkout with
@@ -17,9 +17,8 @@ Core lists published packs by name only, in `src/engine/catalog/pack-list.genera
 ([rule packs](rule-packs.md#installing-packs)). Like every By Rerail rule, a pack's rules run only in repositories that
 add them or the pack.
 
-A pack adds no file format: it combines the formats the repository already has. JSON code rules compile against the
-engine's `capabilities.json`, `native/src/code_rule_dsl/capabilities.json`; a rule written in `.rerail` is read by the
-engine and runs through the `.rerail` runner ([Rules written in .rerail](#rules-written-in-rerail)).
+A pack adds no file format: it combines the formats the repository already has. Its rules are `.rerail` files, which
+the engine reads and runs through the `.rerail` runner ([Rules written in .rerail](#rules-written-in-rerail)).
 
 </details>
 
@@ -54,8 +53,7 @@ packs/<id>/
 ├── README.md           what the pack covers, for people: the rules it ships, never a candidate's details
 ├── LICENSE, NOTICE     the pack's licence and notice
 ├── rules/
-│   ├── <rule id>.json  rule documents, each named for its id: code rules (rerail.policy/v1) or conversation rules
-│   ├── <rule id>.rerail  or a rule written in .rerail, named for its .policy id
+│   ├── <rule id>.rerail  each rule, named for its .policy id
 │   ├── <rule id>.<part>.rerail  the rule's other documents, one a language, if any (its parts)
 │   └── lib/*.rerail    the pack's own library files its .rerail rules include, if any
 ├── licenses/
@@ -69,9 +67,10 @@ packs/<id>/
 │                       UPSTREAM.md when Rerail wrote files for the tool to score; the tool's copied tests
 │                       (fixtures/, rename variants under fixtures/renamed/) and expected findings (*.expected.json)
 │                       are pack test data, not in git (see Pack data); publish/ while a pull request publishes data
-└── candidates/         ports still being evaluated: scored and reported, never gated, never shipped; README.md
-                        says what each is waiting on and holds their rule details. An own `.rerail` rule left out of
-                        the pack keeps its file here (`candidates/rules/`), unlisted; its cases stay in pack test data
+└── candidates/         ports still being evaluated: scored and reported, never gated, never shipped; translated to
+                        `.rerail` when they ship. README.md says what each is waiting on and holds their rule
+                        details. An own `.rerail` rule left out of the pack keeps its file here (`candidates/rules/`),
+                        unlisted; its cases stay in pack test data
 ```
 
 `<id>` is lowercase letters, digits and dashes. It is the directory name, the `id` in `pack.json` and the npm name
@@ -165,7 +164,7 @@ packs/<id>/
     ]
   },
   "rules": [
-    { "id": "typescript-eslint-ban-tslint-comment", "document": "rules/typescript-eslint-ban-tslint-comment.json", "title": "typescript-eslint ban-tslint-comment: Disallow `// tslint:<rule-flag>` comments", "group": "typescript-eslint", "on": false }
+    { "id": "typescript-eslint-ban-tslint-comment", "document": "rules/typescript-eslint-ban-tslint-comment.rerail", "title": "typescript-eslint ban-tslint-comment: Disallow `// tslint:<rule-flag>` comments", "group": "typescript-eslint", "on": false }
   ]
 }
 ```
@@ -181,7 +180,7 @@ packs/<id>/
 - **`honourSuppressionComments`** (optional, default `true`): whether its rules honour their linters' suppression
   comments.
 - **`rules`**: the pack's rules. Each entry has an `id` ([Rule ids](#rule-ids)), a `document` (required,
-  `rules/<id>.json` or `rules/<id>.rerail`), a `title` and `group`, and optional `parts` (a `.rerail` rule's other
+  `rules/<id>.rerail`), a `title` and `group`, and optional `parts` (a `.rerail` rule's other
   documents), `mode`, `on`, `heldOff`, `examples`, `dimensions` and `tags`.
 
 <details>
@@ -221,7 +220,7 @@ packs/<id>/
   share, so a person can spot a pack picked only for a stray folder.
 - **`honourSuppressionComments`** is the pack's start for the `suppressions` rule setting. With `false`, no linter's
   comment silences its rules until a repository or checkout sets `suppressions: "honour"`. Rerail's own
-  `rerail-ignore` always does.
+  `rerail-ignore` does not silence a pack's `.rerail` rules yet ([where it applies](rule-scoping.md)).
 - **`rules`:** each rule belongs to exactly one pack. `"rules": []` is allowed while all ports are candidates. Set-up
   recommends only a pack with at least one rule that starts on ([rule packs](rule-packs.md#the-packs)).
   - `document` is relative to the pack and carries the rule's id. Core reads each document from the pack, so a pack
@@ -239,11 +238,11 @@ packs/<id>/
     before 0.1.5 refuse the field, so once core is at 0.1.5 the pack validation fails a pack using it whose core range
     admits an older core, and the Release pull request raises the range of each such pack it releases to `>=0.1.5-0`.
   - `examples` is `{ "caught": { "path"?, "text" }, "passes": { … } }`. A code rule's examples need a `path` inside
-    the rule's scope (one of its documents' scopes), which decides the file's language; a conversation rule's have
-    none, and a `.rerail` rule that reads tool calls is one. The complexity pack has one
-    pair per rule. An example of a rule written in `.rerail` may add `with`: `[{ "path", "text" }, …]`, the other
-    files of the repository it is read in, for a rule that reads across files. Each `with` path is relative, stays
-    inside that repository and is not the example's own `path`; JSON and conversation rules take no `with`.
+    the rule's scope (one of its documents' scopes), which decides the file's language; the examples of a rule that
+    reads tool calls have none. The complexity pack has one pair per rule. An example may add `with`:
+    `[{ "path", "text" }, …]`, the other files of the repository it is read in, for a rule that reads across files.
+    Each `with` path is relative, stays inside that repository and is not the example's own `path`; a rule that reads
+    tool calls takes no `with`.
   - `dimensions` is `{ "risk", "layer", "severity", "hazard"? }`: what goes wrong when the rule is broken, where the
     code it reads lives, the worst realistic outcome, and the hazard id packs share when they catch the same thing in
     different stacks ([rule dimensions](rule-dimensions.md), which lists the values). The dashboard filters a pack's
@@ -254,15 +253,12 @@ packs/<id>/
   - `tags` is a list of topics a person looks for the rule by, from Rerail's fixed list
     ([rule dimensions](rule-dimensions.md#tags), which lists them), each once: `["error-handling", "logging"]`.
     The dashboard searches and filters rules by them across packs, and the rule packs API returns them. A rule's
-    document may give its own instead (`.tags` in `.rerail`, `tags` in JSON), which `pack.json`'s replace. Cores before
+    document may give its own instead (`.tags`), which `pack.json`'s replace. Cores before
     0.3.1 refuse the field, as for `languages`.
 
-**Conversation rules.** A pack may also ship a conversation rule: the rule object of
-[rule-schema.ts](../src/engine/catalog/rule-schema.ts) (`id`, `mode`, `match`, `sample`, `action`, optional `repeat`)
-as its document, with no `format`. It steers on the coding agent's session rather than on code. Its examples take no
-`path`: `text` is the command the coding agent runs for a rule that samples tool calls (`tool:*` is tried as
-`tool:Bash`, the command as the call's `input.command`), and the sampled text otherwise. Its schema has no
-`description`, so check 8 leaves it out; say what it does in the pack's README.
+**Conversation rules.** A pack's conversation rule is a `.rerail` rule that reads the coding agent's tool calls
+(`.scope tool_calls`, see [Rules written in .rerail](#rules-written-in-rerail)). It steers on the coding agent's
+session rather than on code. Its examples take no `path`: `text` is the command the coding agent runs.
 
 Internal testing: conversation rules in a pack, as every conversation rule; Rerail 0.1.0 releases code rules only. The
 daemon checks none unless `RERAIL_EXPERIMENTAL_CONVERSATION_RULES=1` is set for it, nor does Pi for a Pi session running
@@ -301,8 +297,8 @@ An id must not change once its pack is published, because people turn rules on a
 <details>
 <summary>Where the id must match</summary>
 
-The id is the same string in `pack.json`, in the document's `id`, in its file name and in its port's `id` in
-`conformance.json`. The file is `rules/<id>.json` or `rules/<id>.rerail`, or `candidates/rules/<id>.json` while a
+The id is the same string in `pack.json`, in the rule's `.policy` line, in its file name and in its port's `id` in
+`conformance.json`. The file is `rules/<id>.rerail`, or a file named for the id under `candidates/rules/` while a
 candidate, so the id survives shipping. Check 1 enforces this; the pack tests reject an id two documents in any packs
 share.
 
@@ -310,22 +306,20 @@ share.
 
 ### Rules written in .rerail
 
-A rule may be a `.rerail` file instead of a JSON document: `"document": "rules/<id>.rerail"`. The file is the
-rule. Its `.policy` id is its file name and the entry's `id`. Core asks the engine to read it, with every file it
-includes, and takes from it what it says: its revision, optional `.engine "<semver>"` target version, `.description`,
-`.mode`, `.language`, `.scope`, the violation codes it reports, the options its rules read and each violation's
-`suppress` and `fix` lines. A `.rerail` file whose `.engine` version is newer than the running engine is refused; one
-written for an older engine warns without blocking. `pack.json`
-restates none of it; `title`, `group`, `mode`, `on`, `heldOff`, `examples`, `dimensions` and `tags` are given there as
-for every rule. A rule that reads files is a code rule; one that reads the coding agent's tool calls (`.scope
-tool_calls`) is a conversation rule (below).
+A pack's rule is a `.rerail` file: `"document": "rules/<id>.rerail"`. The file is the rule. Its `.policy` id is its file
+name and the entry's `id`. Core asks the engine to read it, with every file it includes, and takes from it what it says:
+its revision, optional `.engine "<semver>"` target version, `.description`, `.mode`, `.language`, `.scope`, the
+violation codes it reports, the options its rules read and each violation's `suppress` and `fix` lines. A `.rerail` file
+whose `.engine` version is newer than the running engine is refused; one written for an older engine warns without
+blocking. `pack.json` restates none of it; `title`, `group`, `mode`, `on`, `heldOff`, `examples`, `dimensions` and
+`tags` are given there as for every rule. A rule that reads files is a code rule; one that reads the coding agent's tool
+calls (`.scope tool_calls`) is a conversation rule (below).
 
 Every pack Rerail ships writes its rules in `.rerail`
-([decision 0722](final-shape/decisions/0722-the-shipped-packs-are-their-rerail-translations.md)). The packs that shipped
-JSON rules before ship their hand translations; the JSON documents those replaced are kept, byte for byte, as
-`docs/rule-syntax/packs/<pack>/originals/<id>.json`, the translation suite's original side (`npm run
-translations:check`), shipped by no pack and loaded by no catalog. A candidate is still a JSON document under
-`candidates/`.
+([decision 0769](final-shape/decisions/0769-the-shipped-packs-are-their-rerail-translations.md)). Rules first written in
+another format were translated by hand; the originals are kept under `docs/rule-syntax/packs/<pack>/originals/`, the
+translation suite's original side (`npm run translations:check`), shipped by no pack and loaded by no catalog. A port
+under `candidates/` is translated to `.rerail` when it ships.
 
 ```json
 { "id": "django-practice-count-not-len", "document": "rules/django-practice-count-not-len.rerail", "title": "Use count() instead of len() on a queryset", "group": "Django", "examples": { "caught": { "path": "shop/views.py", "text": "…" }, "passes": { "path": "shop/views.py", "text": "…" } } }
@@ -357,59 +351,55 @@ translations:check`), shipped by no pack and loaded by no catalog. A candidate i
   { "id": "rerail-generator-placement", "document": "rules/rerail-generator-placement.rerail", "parts": ["rules/rerail-generator-placement.php.rerail", "rules/rerail-generator-placement.python.rerail", "rules/rerail-generator-placement.shell.rerail"], "title": "…", "group": "…", "examples": { … } }
   ```
 - **Tool calls.** A rule with `.scope tool_calls` reads each call the coding agent makes (`tool_call(c, tool)`,
-  `tool_input(c, key, value)`, core.rerail), not files: it is a conversation rule, run at every call of a session
-  where conversation rules run, as a JSON tool-call rule is matched. The `.rerail` runner is given the call alone, and
-  each finding steers at that call with the finding's message, at the rule's mode, every time (there is no `repeat`).
-  A call none of its findings can be at starts no run: where the positive atoms its findings derive from name tools
-  (`tool_call(c, "Bash")`) or arguments (`tool_input(c, "command", s)`), a call of another tool, or with a string at
-  none of those arguments. An argument read by a variable key, or only under a negation, names none.
-  Its examples are commands, as a JSON `tool:*` rule's are: `{ "text": "npm run fixtures:push" }`, with no `path`,
-  each run as a Bash call whose `command` is the text.
+  `tool_input(c, key, value)`, core.rerail), not files: it is a conversation rule, run at every call of a session where
+  conversation rules run. The `.rerail` runner is given the call alone, and each finding steers at that call with the
+  finding's message, at the rule's mode, every time (there is no `repeat`). A call none of its findings can be at starts
+  no run: where the positive atoms its findings derive from name tools (`tool_call(c, "Bash")`) or arguments
+  (`tool_input(c, "command", s)`), a call of another tool, or with a string at none of those arguments. An argument read
+  by a variable key, or only under a negation, names none. Its examples are commands: `{ "text": "npm run fixtures:push"
+  }`, with no `path`, each run as a Bash call whose `command` is the text.
 - **Tests.** The file's `.test` blocks are its own tests. Their fixtures may be written inline, or read from the pack's
   own test data, not in git: a small repository per rule under `upstream/<tool>/authored/<id>/` (a candidate's too,
   read as `../../upstream/…` from `candidates/rules/`), published to S3 like any pack data and fetched with
   `npm run fixtures:pull` ([pack data](#pack-data)). A case repository holds manifests, lockfiles and code written to be
   wrong, so it is never tracked in git, where security scanners would report it as Rerail's. A rule that ports no tool
-  needs at least one; a port is proven by its port entry, against its tool's findings, as a JSON port is (check 2).
+  needs at least one; a port is proven by its port entry, against its tool's findings (check 2).
 - **Digest.** A rule's digest covers its text and the bytes of every file it includes, core's library among them, so
   an edit to any of them, or a core update that changes the library, checks the pack with the engine again.
 - **A pack the engine refuses.** A file the engine cannot read or check leaves the whole pack out, with the engine's
-  words, as a JSON rule that does not compile does.
+  words.
 - **When it runs.** At each of a session's writes, in the checkout's engine session, which reads again only what the
   write changed, so its steer reaches the agent in the write's answer; and in every scan: see
   [Rules written in .rerail](reference.md#rules-written-in-rerail) in the reference.
-- **Options.** A rule takes the options its rules read: `option("max", v)`, and for a list `option_item("allow", i,
-  v)`. It declares nothing, and says itself what an option left unset means (`!option("max", _)`). A name read
-  through a variable is one the rule's own facts give it (`limit_rule("max", 3).` beside a library's
-  `limit_rule(o, d), option(o, v)`); a rule that reads a name no fact gives takes any name from a setting. The engine
-  refuses a rule that carries the converter's `.options {…}` declaration. A setting's
-  `config`, a pack's `config` in `.rerail/rerail.json` (or `.rerail/packs.json`) and a port's options in the repository's linter config give them
-  values, and the run hands the rule its values as those facts: a boolean is `"true"` or `"false"`, a number is written
-  as in JSON, and null is `"null"`. A name the rule does not read is refused, as an option a JSON rule does not declare
-  is. A value is text, a number, true, false or null, or a list of them; the rule states no type, so it decides what a
-  value it does not expect means. Where it means only some values, it states them as facts of core's `option_takes`:
-  `option_takes("ceiling", "[1-9][0-9]*", "a whole number of at least 1").` takes a value whose JSON text the regex
-  matches whole (`10`, not `0`, `1.5` or `"10"`), and Rerail refuses a setting or a pack's `config` that gives the
-  option any other value, saying `config.ceiling: must be a whole number of at least 1`. No option takes the name of a
-  run's own setting (`inputFiles`, `dialect`, `toolCalls`, …): the engine refuses the file.
-- **Fixes.** `fix [safe] F "title"` under a `.violation` offers fix F, whose rules end in edits:
-  ``F(b, _) => replace(b, `{$b}`).`` A fix's edits are those of every rule of it that holds for the finding, and a
-  finding carries its first fix, in the order of the `fix` lines, whose edits do not overlap, composed into one
-  replacement, as a JSON rule's violation carries its `fix`: a steer shows it as a suggested fix, and Rerail never
-  applies it. `$x` in an edit's text is variable x's value: a node's source text, a span's text, or a symbol. The edits
-  are core.rerail's `replace`, `delete`, `insert_before` and `insert_after`, and a library's `.edit` relations, made of
-  those. `delete` takes an item of a list with one comma, and a statement alone on its lines with those lines; an
-  insertion goes into a list with a comma, and beside a statement alone on its lines on a line of its own at its
-  indentation. A replaced or inserted text is reindented to where it lands, as ast-grep's fix does (a node's source
-  moved from one indentation to another keeps its shape), and padded with a space where it would join an identifier
-  outside the edit.
+- **Options.** A rule takes the options its rules read: `option("max", v)`, and for a list `option_item("allow", i, v)`.
+  It declares nothing, and says itself what an option left unset means (`!option("max", _)`). A name read through a
+  variable is one the rule's own facts give it (`limit_rule("max", 3).` beside a library's `limit_rule(o, d), option(o,
+  v)`); a rule that reads a name no fact gives takes any name from a setting. The engine refuses a rule that carries the
+  converter's `.options {…}` declaration. A setting's `config`, a pack's `config` in `.rerail/rerail.json` (or
+  `.rerail/packs.json`) and a port's options in the repository's linter config give them values, and the run hands the
+  rule its values as those facts: a boolean is `"true"` or `"false"`, a number is written as in JSON, and null is
+  `"null"`. A name the rule does not read is refused. A value is text, a number, true, false or null, or a list of them; the rule states no type, so it decides
+  what a value it does not expect means. Where it means only some values, it states them as facts of core's
+  `option_takes`: `option_takes("ceiling", "[1-9][0-9]*", "a whole number of at least 1").` takes a value whose JSON
+  text the regex matches whole (`10`, not `0`, `1.5` or `"10"`), and Rerail refuses a setting or a pack's `config` that
+  gives the option any other value, saying `config.ceiling: must be a whole number of at least 1`. No option takes the
+  name of a run's own setting (`inputFiles`, `dialect`, `toolCalls`, …): the engine refuses the file.
+- **Fixes.** `fix [safe] F "title"` under a `.violation` offers fix F, whose rules end in edits: ``F(b, _) => replace(b,
+  `{$b}`).`` A fix's edits are those of every rule of it that holds for the finding, and a finding carries its first
+  fix, in the order of the `fix` lines, whose edits do not overlap, composed into one replacement: a steer shows it as a
+  suggested fix, and Rerail never applies it. `$x` in an edit's text is variable x's value: a node's source text, a
+  span's text, or a symbol. The edits are core.rerail's `replace`, `delete`, `insert_before` and `insert_after`, and a
+  library's `.edit` relations, made of those. `delete` takes an item of a list with one comma, and a statement alone on
+  its lines with those lines; an insertion goes into a list with a comma, and beside a statement alone on its lines on a
+  line of its own at its indentation. A replaced or inserted text is reindented to where it lands, as ast-grep's fix
+  does (a node's source moved from one indentation to another keeps its shape), and padded with a space where it would
+  join an identifier outside the edit.
 - **Linters' comments.** A rule that ports an upstream tool's rule (a `conformance.json` port entry whose `policy` is
-  its file) names the comments that silence the tool's findings, one `suppress` line per tool on each violation, as a
-  JSON port's `violation.suppress` does: `suppress eslint "curly"`, `suppress oxlint "curly"`, `suppress biome
-  "lint/style/useBlockStatements"`. Only a port may, and only its tool's (check 2): ESLint's family's are `eslint`,
-  `oxlint` and `biome`; Ruff's `ruff`, `noqa` and `flake8`; Bandit's `nosec`; Clippy's, PHPStan's, Psalm's,
-  PHP_CodeSniffer's and SQLFluff's their own. The lines also make it a port for set-up's reading of the repository's
-  lint config, which turns it on or off and gives it options as it does a JSON port.
+  its file) names the comments that silence the tool's findings, one `suppress` line per tool on each violation:
+  `suppress eslint "curly"`, `suppress oxlint "curly"`, `suppress biome "lint/style/useBlockStatements"`. Only a port
+  may, and only its tool's (check 2): ESLint's family's are `eslint`, `oxlint` and `biome`; Ruff's `ruff`, `noqa` and
+  `flake8`; Bandit's `nosec`; Clippy's, PHPStan's, Psalm's, PHP_CodeSniffer's and SQLFluff's their own. The lines also
+  make it a port for set-up's reading of the repository's lint config, which turns it on or off and gives it options.
 - **Core.** A pack whose rules offer fixes, name linters' comments, read tool calls or have parts states `rerail.core`
   0.2.3 or later in `package.json` ([package.json](#packagejson)): an older core refuses `parts` and tool-call rules,
   and leaves the pack out.
@@ -426,7 +416,7 @@ The same limit, with the same words, holds for a custom rule kept on this comput
 `.rerail/rules/` ([testing a draft](writing-rules.md#testing-a-draft), "Adding a rule written in .rerail"). Two more
 hold outside a pack: such a rule reads no tool calls (`.scope tool_calls`) and its findings carry no `fix`. `rules add`
 refuses such a rule; a repository's own is left out with why. Options are given to rules by Rerail only: a setting that gives
-your own rule `config` is refused, whether it is written in JSON or in `.rerail`.
+your own rule `config` is refused.
 
 </details>
 
@@ -472,7 +462,7 @@ It records:
   `conformance` need an upstream tool to compare with. Lacking a tool-pack's file types, `loads`'s in-scope check asks
   the rule to apply to its `pack.json` examples' paths. The tool-pack run does not report them as unmapped and the
   not-gated check does not ask for them on the frozen list. Each must ship in `pack.json` with examples, which are
-  their proof, must set no `violation.suppress` (check 2), and must have no port entry.
+  their proof, must name no linter's comments (no `suppress` line, check 2), and must have no port entry.
 
 A port whose document is under `candidates/` is scored on the fixtures, whose expected findings must cover it, and
 reported; its scores never fail a check. A port may also set:
@@ -690,10 +680,10 @@ the pulled layout, a tool directory lacks its `test-data.lock`, a lock does not 
 
 ## Rule text
 
-A code-rule document has text for two readers: people, and the coding agent.
+A code rule has text for two readers: people, and the coding agent.
 
-- **`description`** is for people browsing the dashboard and rule catalog. The agent never reads it.
-- **`violation.message`**, one per clause, is for the agent, which reads it inside the steer block Rerail writes:
+- **`.description`** is for people browsing the dashboard and rule catalog. The agent never reads it.
+- **Each `.violation`'s message** is for the agent, which reads it inside the steer block Rerail writes:
 
 ```text
 Rerail found 2 problems in your last edit:
@@ -724,7 +714,7 @@ Example: `Avoid dd() and dump() calls; they leak debug output to users.`
    "mutable default arguments", "useEffect").
 4. No origin or source: no upstream tool or rule names, no versions, no "port of", no conformance or divergence notes.
 5. Clear and concise.
-6. Accurate: it matches what the clauses and scope catch. It doesn't overpromise (if tests are excluded and that
+6. Accurate: it matches what the rule and its scope catch. It doesn't overpromise (if tests are excluded and that
    matters, don't claim "everywhere") or underdescribe.
 7. One voice for the whole repository: one imperative sentence starting with a verb (Avoid, Use, Prefer, Keep, Remove,
    Add, Declare, Close, Handle, Don't…) and ending with a period, optionally followed by `; <short reason>`.
@@ -756,7 +746,7 @@ The message tells the agent what to change and, when the change could be wrong, 
 |---|---|
 | `Bandit B113 (request-without-timeout)` | `Pass a finite timeout to this HTTP call; without one a slow server can hang the program.` |
 | `zip() without an explicit strict= parameter` | ``Pass `strict=` explicitly: `strict=True` when lengths must match, `strict=False` when truncation is intended.`` |
-| `` Comparison to `None` should be `cond is None` ``, one clause for `==` and `!=` | One clause each: ``Use `is None` instead of `== None` for this comparison.`` and ``Use `is not None` instead of `!= None` for this comparison.`` |
+| `` Comparison to `None` should be `cond is None` ``, one message for `==` and `!=` | One message each: ``Use `is None` instead of `== None` for this comparison.`` and ``Use `is not None` instead of `!= None` for this comparison.`` |
 
 These criteria are for reviewers and never block a merge: no check reads a message's text.
 
@@ -767,8 +757,8 @@ These criteria are for reviewers and never block a merge: no check reads a messa
 2. If following it would be wrong for some code it matches, it says when to leave the code alone or what the change
    trades off.
 3. It states a risk only as far as the rule can confirm it, without softening ("consider") or shouting (NEVER, MUST).
-4. It is right for every match it doesn't exempt, agrees with the clause's `fix`, and names captures (`$NAME`) where
-   that shows which code it means.
+4. It is right for every match it doesn't exempt, agrees with the violation's `fix`, and names the values it
+   interpolates (`{name}`) where that shows which code it means.
 5. It leaves out the rule id, location, "Rerail" and "fix it or explain", and names no tool, rule code, tool version or
    matcher term outside quoted code.
 6. Each text it can show is at most 200 characters (placeholders as written), in any number of sentences.
@@ -790,14 +780,14 @@ To see every false positive and false negative of one ported rule:
 
 | # | Check | Fails when |
 |---|---|---|
-| 1 | Rules | A rule document or candidate is unlisted, missing, misnamed or doesn't compile (a conversation rule: doesn't parse, or has a pattern the engine refuses; a `.rerail` rule: the engine refuses it or one of its parts, a part carries another id, revision or mode, or it does what a pack's `.rerail` rule cannot do yet); an id breaks the [id rule](#packjson); a rule reads a language's files that the pack's stated `languages` leave out |
-| 2 | Proof | A rule has neither `examples` nor a port entry in `conformance.json`; an id in `own` isn't a rule `pack.json` ships, or its document sets `violation.suppress`; a `.rerail` rule names a linter's comments without a port entry, or another tool's than its port's, or ports no tool and a document of it has no `.test` block |
-| 3 | Examples | An example isn't caught, or doesn't pass, as it says (a conversation rule: doesn't fire, or fires; a `.rerail` tool-call rule: gives no finding at its command, or one); a `.rerail` rule's `.test` block fails |
+| 1 | Rules | A rule or candidate is unlisted, missing or misnamed; the engine refuses a rule or one of its parts, a part carries another id, revision or mode, or a rule does what a pack's `.rerail` rule cannot do yet; an id breaks the [id rule](#packjson); a rule reads a language's files that the pack's stated `languages` leave out |
+| 2 | Proof | A rule has neither `examples` nor a port entry in `conformance.json`; an id in `own` isn't a rule `pack.json` ships, or names a linter's comments; a rule names a linter's comments without a port entry, or another tool's than its port's, or ports no tool and a document of it has no `.test` block |
+| 3 | Examples | An example isn't caught, or doesn't pass, as it says (a tool-call rule: gives no finding at its command, or one); a rule's `.test` block fails |
 | 4 | Ports | A shipped port disagrees with its expected findings outside `divergences.json`; suppression data is missing or stale |
 | 5 | Package | `package.json` (`public` or `"private": true`), its core range, its `license` or a README's rule details are wrong |
 | 6 | Licences | Provenance records are malformed or disagree with the pulled test data |
 | 7 | Manifest | `pack.json` has no valid `match`; core's generated pack list lacks a published pack, names a private one, or is stale |
-| 8 | Text | A code rule's description (a `.rerail` rule's `.description`) fails a machine-checkable [description](#description) criterion |
+| 8 | Text | A rule's `.description` fails a machine-checkable [description](#description) criterion |
 
 <details>
 <summary>Where the checks run</summary>
@@ -805,10 +795,10 @@ To see every false positive and false negative of one ported rule:
 `validatePack(directory, { listed?, fixtures? })` in `conformance/pack-validation.ts` runs checks 1 to 8 over one pack.
 It returns each check's failures and each rule's status (`ok`, `failed` or `not-supported-yet`).
 
-`test/engine/catalog/packs.test.ts` calls it for every directory under `packs/` whose rules are JSON documents, with one
-test per check and per rule, plus the validator's own tests over the fixture packs in `fixtures/packs/`. A pack with
-rules written in `.rerail` takes seconds a rule to validate, so those packs are split over the four files of
-`test/engine/catalog/packs-rerail/`, balanced by their count of such rules, which CI's time-balanced unit shards place
+The tests call it for every directory under `packs/`, with one test per check and per rule;
+`test/engine/catalog/packs.test.ts` also holds the validator's own tests over the fixture packs in `fixtures/packs/`.
+A pack's `.rerail` rules take seconds each to validate, so the packs are split over the files of
+`test/engine/catalog/packs-rerail/`, balanced by their count of rules, which CI's time-balanced unit shards place
 apart (`test/engine/support/pack-suite.ts`). They run with this repository's core in `npm test`, and in
 `release-packs.yml` on a pull request from this repository touching `packs/` and before each publish
 ([release](#release)).
@@ -844,49 +834,38 @@ conformance check (`npm run test:conformance`), not here.
      listed `.rerail` rule (the pack's own library files, as the engine reports them), and every listed document
      exists. While the engine refuses a listed `.rerail` rule, which library files it includes is not known, so a
      `.rerail` file with no `.policy` line is not reported unlisted then; the refused rule is. Each rule's `id` is
-     lowercase letters, digits and dashes; its `document` is `rules/<id>.json` or
-     `rules/<id>.rerail` and carries the same `id`; each of its `parts` is `rules/<id>.<part>.rerail`, listed once,
-     beside a `.rerail` document only.
-   - Each document is a valid code rule (`rerail.policy/v1`, the host's schema) and compiles in the engine with core's
-     `native/src/code_rule_dsl/capabilities.json`, as the catalog compiles it; or a valid conversation rule (a JSON
-     object with a `match` and no `format`, `parseConversationRule`) whose every pattern the engine accepts
-     (`engineRegexIssues`); or a `.rerail` file the engine reads and checks (types and domains, with its includes) and
-     whose `.policy` id is the entry's and that is on no `block` mode; each of its parts too, carrying the rule's id,
+     lowercase letters, digits and dashes; its `document` is `rules/<id>.rerail` and carries the same id; each of its
+     `parts` is `rules/<id>.<part>.rerail`, listed once.
+   - Each document is a `.rerail` file the engine reads and checks (types and domains, with its includes), whose
+     `.policy` id is the entry's and that is on no `block` mode; each of its parts too, carrying the rule's id,
      revision and `.mode`, and reading tool calls exactly when the rule's document does.
-   - Candidates need not compile. Every rule document under `candidates/` (each JSON file in a `rules/` directory
-     there, and any file there whose `format` names a policy, an older `<name>.policy/v<n>` included) must be
-     `rerail.policy/v1` or a conversation rule, sit in a `rules/` directory and be named `<id>.json`
-     (`candidates/rules/<id>.json`, `candidates/probes/rules/<id>.json`).
+   - Candidates need not load. Each sits in a `rules/` directory under `candidates/` (`candidates/rules/`,
+     `candidates/probes/rules/`), named for its id; a port is translated to `.rerail` when it ships.
    - Every port in the pack's `conformance.json`, and in each `conformance.json` under `candidates/` (probes), has its
      document's `id`. Check 4 loads only the root `conformance.json`, so check 1 also fails a `conformance.json` under
      `candidates/` that does not parse (`packSchema`) or has a port whose document does not exist.
 2. **Proof.** A port entry is a `conformance.json` rule whose `policy` is the rule's `document`. Every id in
-   `conformance.json`'s `own` must be a rule `pack.json` ships, whose document sets `violation.suppress` in no clause:
-   every port carries `suppress`, for its upstream tool's comments, and an own rule has no upstream tool, so one that
-   sets it is a port moved into `own`, out of the gates that compare it with its upstream. A rule written in `.rerail`
-   that ports no tool needs `examples`, and each of its documents carries at least one `.test` block; a `.rerail` port
-   is proven by its port entry, against its tool's findings (check 4 and the conformance gate) and, for a pack Rerail
-   ships, against the JSON original it replaced (the translation suite), as a JSON port is. Its `suppress` lines name the
-   comments of the tool it ports: one with no port entry sets none, and a port sets only its tool's (ESLint's family:
-   `eslint`, `oxlint`, `biome`; Ruff: `ruff`, `noqa`, `flake8`; Bandit: `nosec`; Clippy, PHPStan, Psalm,
-   PHP_CodeSniffer and SQLFluff: their own). Check 4 holds a `.rerail` port to the suppression conditions below as it
-   does a JSON port, over the violations of every document of it, each in its own document's language (a Vue part's
-   need no `suppress biome`). The conformance gate counts a `.rerail` rule as own without a `conformance.json`.
-3. **Examples.** A `caught` example must produce a violation of its rule and a `passes` example none, for `pack.json`'s
-   examples and a candidate's in `conformance.json`. Each is evaluated alone through the engine, as a one-file
-   repository at its `path` (`evaluateExample` in `conformance/pack-validation.ts`). The path must be in the rule's
-   scope, and evaluation must produce no engine failure. A violation counts when its code is one of the rule's
-   clauses' codes. A candidate's pair is held to the same against its document under `candidates/`. A conversation
-   rule's examples are matched alone through the conversation engine (`ConversationRuleRegistry`, repeat ignored),
-   built as [Conversation rules](#packjson) says: the caught one must fire the rule, the passes one must not.
-   A `.rerail` rule's examples run through the `.rerail` runner with every document of the rule
-   (`conformance/rerail-pack-rules.ts`). A rule that reads files runs over a repository of the example's file and the
-   files its `with` names, whose `path` is in one of its documents' scopes: a Git repository with one empty commit
-   whose files are all untracked, as a session's new files are, so a rule that reads the Git base sees them as pending.
-   The run must complete with no failure, a `caught` example must give a finding of the rule on its own `path` with one
-   of the codes the rule reports, and a `passes` example none there. A rule that reads tool calls runs at one Bash call
-   whose `command` is the example's text, as a session's call runs it (`rerailToolCallFindings`); its examples have no
-   `path` or `with`. Every `.test` block of every document must pass, as `rerail rules test <file>.rerail` runs it.
+   `conformance.json`'s `own` must be a rule `pack.json` ships, whose documents have no `suppress` line: every port
+   carries `suppress`, for its upstream tool's comments, and an own rule has no upstream tool, so one that sets it is a
+   port moved into `own`, out of the gates that compare it with its upstream. A rule that ports no tool needs
+   `examples`, and each of its documents carries at least one `.test` block; a port is proven by its port entry, against
+   its tool's findings (check 4 and the conformance gate) and, for a pack Rerail ships, against the original it was
+   translated from (the translation suite). Its `suppress` lines name the comments of the tool it ports: one with no
+   port entry sets none, and a port sets only its tool's (ESLint's family: `eslint`, `oxlint`, `biome`; Ruff: `ruff`,
+   `noqa`, `flake8`; Bandit: `nosec`; Clippy, PHPStan, Psalm, PHP_CodeSniffer and SQLFluff: their own). Check 4 holds a
+   port to the suppression conditions below, over the violations of every document of it, each in its own document's
+   language (a Vue part's need no `suppress biome`). The conformance gate counts a rule as own without a
+   `conformance.json`.
+3. **Examples.** A `caught` example must produce a finding of its rule and a `passes` example none, for `pack.json`'s
+   examples and a candidate's in `conformance.json` (against its document under `candidates/`). A rule's examples run
+   through the `.rerail` runner with every document of the rule (`conformance/rerail-pack-rules.ts`). A rule that reads
+   files runs over a repository of the example's file and the files its `with` names, whose `path` is in one of its
+   documents' scopes: a Git repository with one empty commit whose files are all untracked, as a session's new files
+   are, so a rule that reads the Git base sees them as pending. The run must complete with no failure, a `caught`
+   example must give a finding of the rule on its own `path` with one of the codes the rule reports, and a `passes`
+   example none there. A rule that reads tool calls runs at one Bash call whose `command` is the example's text, as a
+   session's call runs it (`rerailToolCallFindings`); its examples have no `path` or `with`. Every `.test` block of
+   every document must pass, as `rerail rules test <file>.rerail` runs it.
 
 </details>
 
@@ -902,36 +881,37 @@ conformance check (`npm run test:conformance`), not here.
      failures are reported and fail nothing.
 
    **Suppression comments.** Every port, candidates included, must honour its upstream tool's suppression comments as
-   the tool does: each violation of its document carries the `suppress` key below, naming the port's `upstream.rule`.
+   the tool does: each violation of its document carries the `suppress` line below, naming the port's `upstream.rule`.
    This lives in the document because `conformance.json` never ships. Ports of other tools (Bladestan, tlint,
    blade-parser, lizard) need none.
 
-   | `upstream.tool` | The comment it honours | `violation.suppress` |
+   | `upstream.tool` | The comment it honours | `suppress` line |
    |---|---|---|
-   | `eslint`, `eslint-plugin-*`, `typescript-eslint` | `// eslint-disable-line <rule>` and the other `eslint-disable` forms | `eslint.rules` |
-   | `ruff` | `# noqa: <code>` | `noqa.codes` |
-   | `bandit` | `# nosec <id>` | `nosec.codes` |
-   | `phpstan` | `@phpstan-ignore <identifier>` | `phpstan.identifiers` |
-   | `psalm` | `@psalm-suppress <issue>` | `psalm.issues` |
-   | `phpcs` | `phpcs:ignore <sniff>` | `phpcs.sniffs`: the sniff or one of its message codes, `<sniff>.<code>` |
+   | `eslint`, `eslint-plugin-*`, `typescript-eslint` | `// eslint-disable-line <rule>` and the other `eslint-disable` forms | `suppress eslint "<rule>"` |
+   | `ruff` | `# noqa: <code>` | `suppress ruff "<code>"` |
+   | `bandit` | `# nosec <id>` | `suppress nosec "<id>"` |
+   | `phpstan` | `@phpstan-ignore <identifier>` | `suppress phpstan "<identifier>"` |
+   | `psalm` | `@psalm-suppress <issue>` | `suppress psalm "<issue>"` |
+   | `phpcs` | `phpcs:ignore <sniff>` | `suppress phpcs "<sniff>"`: the sniff or one of its message codes, `<sniff>.<code>` |
 
    A port whose document does not model the comment is listed in `suppressionExemptions` as
    `{ "rule": <port id>, "reason": … }`: its expected findings ignored the comments (Bandit's `--ignore-nosec`), or it
-   has a clause the engine cannot suppress (`suppress` is refused on a `regex` query). An exemption is stale when the
+   has a finding the engine cannot suppress. An exemption is stale when the
    port carries the suppression on every violation, or its tool honours no comment.
 
-   **Oxlint.** A port of a rule Oxlint 1.88.0 also implements carries `oxlint.rules` too, with Oxlint's rule name
+   **Oxlint.** A port of a rule Oxlint 1.88.0 also implements carries `suppress oxlint` too, with Oxlint's rule name
    without its plugin (`rules-of-hooks`, `no-console`), so `oxlint-disable` comments silence it as they silence
-   Oxlint's. Oxlint also reads `eslint-disable` comments, so once any violation of a document carries `suppress.oxlint`,
-   each violation carrying `suppress.eslint` must carry it, and none may carry it alone.
+   Oxlint's. Oxlint also reads `eslint-disable` comments, so once any violation of a document carries `suppress oxlint`,
+   each violation carrying `suppress eslint` must carry it, and none may carry it alone.
 
    **Biome.** A port of a rule Biome 2.5.15 has a rule the same as (its `sources` mark the ESLint rule `.same()`, not
-   `.inspired()`: `useHookAtTopLevel` for `react-hooks/rules-of-hooks`) carries `biome.rules` too, with Biome's full
+   `.inspired()`: `useHookAtTopLevel` for `react-hooks/rules-of-hooks`) carries `suppress biome` too, with Biome's full
    name (`lint/correctness/useHookAtTopLevel`). Then `biome-ignore` comments naming it, its group or `lint` silence the
-   port as they silence Biome's rule. Each violation carrying `suppress.eslint` must carry the Biome rules the same as
-   its ESLint rules, and none may carry `suppress.biome` without `suppress.eslint`.
+   port as they silence Biome's rule. Each violation carrying `suppress eslint` must carry the Biome rules the same as
+   its ESLint rules, and none may carry `suppress biome` without `suppress eslint`.
    `scripts/generate/packs/biome-suppression.mjs` reads the mapping, `conformance/biome-same-sources.generated.ts`,
-   from Biome's source and writes `suppress.biome` into the pack documents.
+   from Biome's source and writes it into the candidates and the originals; a shipped rule's `suppress biome` lines
+   are carried over by hand.
 
 </details>
 
@@ -972,26 +952,24 @@ conformance check (`npm run test:conformance`), not here.
    directory under `packs/`, `src/engine/catalog/pack-list.generated.ts` equals what `npm run generate:packs` writes
    and lists the pack's id, or, for a private pack, doesn't. Fixture packs elsewhere are unpublished, so no list names
    them; `listed: true` checks the list for them too.
-8. **Text.** Every code-rule description, shipped and candidate (not probes), meets the machine-checkable
-   [description](#description) criteria (`textFailures`): present, one sentence ending in a period, at most 200
-   characters, no backticks, no upstream tool named outside quoted text (`'…'` or `` `…` ``). A `.rerail` rule's is its
-   `.description`, as its first document gives it, as the engine reads it. Messages are not checked; the
-   [message](#message) criteria are for review. Check 1 covers a message's `$` placeholders: a message naming a
-   capture its clause doesn't bind does not compile. A conversation rule has no description and is left out; a
-   `.rerail` rule that reads tool calls is one, and needs none, but one it gives is checked.
+8. **Text.** Every rule's `.description`, shipped and candidate (not probes), as its first document gives it, meets
+   the machine-checkable [description](#description) criteria (`textFailures`): present, one sentence ending in a
+   period, at most 200 characters, no backticks, no upstream tool named outside quoted text (`'…'` or `` `…` ``).
+   Messages are not checked; the [message](#message) criteria are for review. Check 1 covers a message's
+   placeholders: the engine refuses a message naming a value its `.violation` does not have. A rule that reads tool
+   calls needs no description, but one it gives is checked.
 
 </details>
 
-**Languages not supported yet.** A pack for a language core's [language registry](language-packs.md) lists as
-`planned` can land before the engine supports it.
+**Languages not supported yet.** A rule for a language core's [language registry](language-packs.md) lists as
+`planned` fails check 3 until the engine supports the language.
 
 <details>
 <summary>How unsupported languages are tested</summary>
 
-A pack may hold code rules for a `planned` language, or rules reading a capability their language has
-`not-supported-yet`. Such a rule fails to compile with code `language-not-supported`. The tests report it as
-`not supported yet` (its rule test is skipped with the engine's reason) and don't fail: check 1 passes it, and checks 3
-and 4 skip it until core reads the language. Any other compile error still fails check 1.
+A `.rerail` rule runs only over a language core supports. For a `planned` one the engine runs nothing (`unsupported
+corpus language`), so check 1 passes the rule but its examples give no finding and its `.test` blocks fail (check 3):
+write such a pack's rules once core supports the language.
 
 </details>
 

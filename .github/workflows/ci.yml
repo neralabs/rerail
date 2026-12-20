@@ -117,7 +117,7 @@ jobs:
       - name: Licence allowlist and copyleft gate
         run: node scripts/check/check-licenses.mjs
 
-  # Type checks and generated-reference checks need neither Rust nor a build. scripts/check/pre-commit.sh runs the same
+  # Type checks and the UI token check need neither Rust nor a build. scripts/check/pre-commit.sh runs the same
   # checks before each commit: keep the two in step.
   lint:
     name: Lint and type-check
@@ -175,12 +175,11 @@ jobs:
           node scripts/release/prep/guard.mjs "$HEAD_SHA"
 
       # `npm run check` type-checks and runs the structure gate (docs/repository-structure.md); then the UI
-      # token reference check and the policy DSL reference grammar check.
-      - name: Type-check, structure gate, and generated references
+      # token reference check.
+      - name: Type-check, structure gate, and UI token references
         run: |
           npm run check
           npm run check:ui-tokens
-          npm run check:reference
 
       # The unit tests of journeys/ (the inventories and the coverage check). The journeys themselves, `*.journey.ts`,
       # run in the release workflow.
@@ -2301,10 +2300,10 @@ jobs:
           if-no-files-found: error
           retention-days: 4
 
-  # Script tests and reference examples run on every pull request (outside the Release PR) and need only the built
-  # package, not pack test data or conformance shards.
+  # Script tests run on every pull request (outside the Release PR) and need only the built package, not pack test
+  # data or conformance shards.
   scripts:
-    name: Scripts and reference examples
+    name: Script tests
     needs: [changes, build]
     if: needs.changes.outputs.release-pr != 'true'
     runs-on: ubuntu-24.04
@@ -2325,11 +2324,10 @@ jobs:
         with:
           built: "true"
 
-      - name: Script tests and reference examples
+      - name: Script tests
         run: |
           npm run test:scripts
           npm run test:profiling
-          npm run test:reference
 
   # Runs when a conformance shard failed too, so the conformance check fails on the missing results and the comment says
   # the run produced no summary. Skipped when the conformance filter does not match.

@@ -66,8 +66,8 @@ range each case states.
 The rules that read where a file sits in its package do it through `file.package` conditions on its nearest
 package.json: `bin` (its `bin` targets, as the plugin's `isBinFile` resolves them), `nodeVersion` (its configured Node
 range), `private` (its `private` is `true`) and `published` (npm publishes the file, as the plugin's `getNpmignore`
-reads the manifest's `files` and `main` and the `.npmignore`, else, without `files`, the `.gitignore` in its folder;
-[docs/code-rule-dsl-reference.html](../../docs/code-rule-dsl-reference.html)). Without a package.json none of them
+reads the manifest's `files` and `main` and the `.npmignore`, else, without `files`, the `.gitignore` in its folder).
+Without a package.json none of them
 holds, `published: false` included, as the plugin checks nothing there.
 
 The rules that read where an import or `require()` target resolves (`n-no-missing-*`, `n-file-extension-in-import`,

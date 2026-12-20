@@ -18,14 +18,11 @@ Install Rerail, write rules, and see what it does in a session.
   `/rerail-create` and `rerail rules evidence|test|add`; the `.engine` header and bringing `.rerail` rules up to 0.3.0;
   keeping a rule to one worktree with `.rerail/rules/`
 - [rule-scoping.md](rule-scoping.md): global, project and repository rules
-- [tool-call-rules.md](tool-call-rules.md): rules over the commands an agent runs
 - [path-and-text-rules.md](path-and-text-rules.md): code rules over file text and paths, which files they read, and
   rules that a file should not exist
 - [architecture-rule-examples.md](architecture-rule-examples.md): design rules that maintainers of Sentry, Home
   Assistant, Zulip, Immich, n8n, VS Code, rust-analyzer, Zed, uv, Nextcloud, Laravel apps and Synapse enforce in
   review, each as a tested rule, plus React wrapper rules and what a rule can and cannot see
-- [code-rule-dsl-reference.html](code-rule-dsl-reference.html): every construct of the `rerail.policy/v1` code-rule
-  DSL. Hand-written prose with generated regions; see `scripts/generate/README.md`.
 - [in-session-surfaces.md](in-session-surfaces.md): what Rerail shows inside a coding-agent session
 - [privacy.md](privacy.md): what Rerail sends over the network, what it stores locally, and how to delete it
 - [threat-model.md](threat-model.md): who can attack Rerail and through what, each threat's mitigations, and what

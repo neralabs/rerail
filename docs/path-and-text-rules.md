@@ -1,35 +1,22 @@
 # Writing path and text rules
 
-A code rule doesn't have to parse code. Three queries work on any text file, in any language or none:
+A code rule doesn't have to parse code. A `.rerail` rule can read any text file, in any language or none, as lines of
+text, and every file's path:
 
-| You want to say | Query | Reported at |
+| You want to say | The rule reads | Reported at |
 |---|---|---|
-| "this text should not appear in these files" | `{ "regex": { "source": "file.content", "pattern": "…" } }` | the match: `path:line:column` |
-| "a file with this kind of path should not exist" | `{ "regex": { "source": "file.path", "pattern": "…" } }` | the file: `path`, no line |
-| "the files this rule's scope names should not exist" | `{ "file": {} }` | the file: `path`, no line |
+| "this text should not appear in these files" | each line, `document_line(d, l)`, with a regex: `line_regex_match("…", l, m)` | the match: `path:line:column` |
+| "a file with this kind of path should not exist" | the file's path or name, `doc(d, path, _)` or `file_name(d, name)`, with `match("…", name)` | the file's first line |
+| "the files this rule's scope names should not exist" | each file in scope, `document_line_by_number(d, 1, l)` | the file's first line |
 
-For syntax queries (`ast`), see [Writing a code rule](../skills/rerail-create/references/code-rules.md). For the full
-grammar, see the [DSL reference](code-rule-dsl-reference.html#queries).
+For syntax, see [Writing a code rule](../skills/rerail-create/references/code-rules.md). Core's library,
+[`core.rerail`](rule-syntax/lib/core.rerail), declares every relation a rule can read.
 
 ## Which files these rules read
 
-A `regex` or `file` rule reads every text file in its `scope`; binary, skipped, ignored and secret-named files are left
-out.
-
-Text files are source files, common text formats such as `.json` and `.md`, and any other file without a NUL byte. A
-rule made only of `ast` queries reads only its language's files, however wide its scope.
-
-<details>
-<summary>Which files count as text</summary>
-
-- source files of the languages Rerail parses: Python, TypeScript, JavaScript, PHP, Blade, Rust, SQL, Vue, Java, Kotlin,
-  Scala, Swift, C, C++, C#, Go, HTML, CSS, Markdown, JSON;
-- files read as text by suffix or name: `.yaml`, `.yml`, `.toml`, `.mdx`, `.rst`, `.txt`, `.sh`, `.bash`, `.zsh`,
-  `.scss`, `.gitignore`, `.npmignore`;
-- any other file without a NUL byte, such as `Justfile`, `LICENSE`, `NOTICE`, `.gitattributes` or `Cargo.lock`, unless
-  it is named like one holding secrets.
-
-</details>
+A rule reads the files its `.scope text` globs name as text, with no syntax tree, and the files of its `.language`, if
+it has one, parsed. `.scope include` and `.scope exclude` narrow both. A file whose name starts with `.`, such as
+`.gitattributes`, is never read as text.
 
 <details>
 <summary>Files no rule reads</summary>
@@ -37,14 +24,11 @@ rule made only of `ast` queries reads only its language's files, however wide it
 - **Binary files**, with a NUL byte. `rerail rules test` counts those in a rule's scope, so you can see what it passed
   over.
 - **Skipped folders**: `.git`, `node_modules`, `dist`, `build`, `target`, `vendor`, `coverage` and the rest in the
-  [reference](code-rule-dsl-reference.html#files-read) at any depth, even when Git does not ignore them.
+  [reference](reference.md#folders-rerail-never-reads) at any depth, even when Git does not ignore them.
 - **Files Git ignores**, while the repository follows `.gitignore`.
-- **Other files named like secrets**: `.env`, `.npmrc`, `id_rsa`, `*.pem`, `*.key`, `*.tfstate`, anything under
-  `.ssh/` or `.aws/`, and the rest of `SENSITIVE_FILE_NAMES` in `src/engine/path-boundary.ts`. No rule sees their text
-  or path.
-
-A listed file such as `secrets.yaml` is read, but a steer about it names only the rule and the place, never the message
-or fix.
+- **Files named like secrets**: `.env`, `.npmrc`, `secrets.yaml`, `id_rsa`, `*.pem`, `*.key`, `*.tfstate`, anything
+  under `.ssh/` or `.aws/`, and the rest of `SENSITIVE_FILE_NAMES` and `SENSITIVE_FOLDER_NAMES` in
+  `src/engine/path-boundary.ts`. A rule's run reads none of them, so no rule sees their text or path.
 
 </details>
 
@@ -57,150 +41,145 @@ edit's audit.
 
 ## Text in files
 
-A `file.content` regex reports each match at its line and column.
+`line_regex_match("…", l, m)` gives each match `m` of the regex in line `l`, and the rule reports it at its line and
+column.
 
 This one catches an old folder name anywhere it is still written, `Justfile` and lock files included:
 
-```json draft
-{
-  "kind": "code",
-  "rule": {
-    "format": "rerail.policy/v1",
-    "id": "local:no-old-tools-path",
-    "revision": 1,
-    "mode": "steer",
-    "title": "tools/ is now scripts/",
-    "description": "Refer to scripts/ instead of the old tools/ folder, which was renamed.",
-    "scope": { "include": ["**/*"], "exclude": ["CHANGELOG.md"] },
-    "clauses": [
-      {
-        "id": "old-path",
-        "forbid": { "regex": { "source": "file.content", "pattern": "\\btools/" } },
-        "violation": { "code": "OLD_TOOLS_PATH", "anchor": "witness.span", "message": "The tools/ folder is now scripts/: update this reference." }
-      }
-    ]
-  },
-  "cases": {
-    "caught": [{ "path": "Justfile", "content": "lint:\n    node tools/lint.mjs\n" }],
-    "passed": [
-      { "path": "Justfile", "content": "lint:\n    node scripts/lint.mjs\n" },
-      { "path": "Justfile", "content": "lint:\n    node devtools/lint.mjs\n" },
-      { "path": "CHANGELOG.md", "content": "- tools/ is now scripts/\n" }
-    ]
-  }
-}
+```rerail draft
+.policy "local:no-old-tools-path" revision 1
+.engine "0.3.0"
+.description "Refer to scripts/ instead of the old tools/ folder, which was renamed."
+.mode steer
+.scope include "**/*"
+.scope text "**/*"
+.scope exclude "CHANGELOG.md"
+
+.violation OldToolsPath(at: match) "The tools/ folder is now scripts/: update this reference."
+OldToolsPath(m) :- document_line(_, l), line_regex_match("\\btools/", l, m).
+
+.test caught exactly
+    .fixture "Justfile" ```
+        lint:
+            node tools/lint.mjs
+        ```
+    .fixture "src/build.ts" ```
+        import { run } from '../tools/run';
+        ```
+    .expect OldToolsPath at "Justfile":2
+    .expect OldToolsPath at "src/build.ts":1
+.end
+
+.test passes exactly
+    .fixture "Justfile" ```
+        lint:
+            node scripts/lint.mjs
+            node devtools/check.mjs
+        ```
+    .fixture "CHANGELOG.md" ```
+        - tools/ is now scripts/
+        ```
+.end
 ```
 
-The dialect is Rust's: no look-around, no backreferences. `(?m)` makes `^` and `$` match at each line. In JSON, write
-every backslash twice. Put exceptions a pattern cannot express in `scope.exclude`.
+The dialect has no look-around and no backreferences, and `\b` is ASCII. In a `.rerail` string, write every backslash
+twice. Put exceptions a pattern cannot express in `.scope exclude`.
 
 ## Where files live
 
-A `file.path` regex reads the file's repository-relative path, with `/` between folders.
+`doc(d, path, _)` gives each file's repository-relative path, with `/` between folders, and `file_name(d, name)` its
+name. `match` tests the whole string, and a named group (`(?<NAME>…)`) binds a variable the message can name.
 
-A match is about the file, so the violation names the path with no line, once per file however often the pattern
-matches. Named groups (`(?<NAME>…)`) still fill in `$NAME` in the message.
+A rule about a path reports the file at its first line, once per file however often the pattern matches.
 
-```json draft
-{
-  "kind": "code",
-  "rule": {
-    "format": "rerail.policy/v1",
-    "id": "local:kebab-case-components",
-    "revision": 1,
-    "mode": "steer",
-    "title": "Component files are named in kebab-case",
-    "description": "Name component files in kebab-case.",
-    "scope": { "include": ["src/components/**/*.tsx"], "exclude": [] },
-    "clauses": [
-      {
-        "id": "case",
-        "forbid": { "regex": { "source": "file.path", "pattern": "(?<NAME>[^/]*[A-Z_][^/]*)\\.tsx$" } },
-        "violation": { "code": "COMPONENT_FILE_CASE", "anchor": "witness.span", "message": "Rename $NAME.tsx to kebab-case, for example user-card.tsx." }
-      }
-    ]
-  },
-  "cases": {
-    "caught": [{ "path": "src/components/UserCard.tsx", "content": "export {};\n" }],
-    "passed": [
-      { "path": "src/components/user-card.tsx", "content": "export {};\n" },
-      { "path": "src/components/Admin/user-table.tsx", "content": "export {};\n" }
-    ]
-  }
-}
+```rerail draft
+.policy "local:kebab-case-components" revision 1
+.engine "0.3.0"
+.description "Name component files in kebab-case."
+.mode steer
+.scope include "src/components/**/*.tsx"
+.scope text "src/components/**/*.tsx"
+
+.violation ComponentFileCase(at: line, name: symbol) "Rename {name}.tsx to kebab-case, for example user-card.tsx."
+ComponentFileCase(l, NAME) :- file_name(d, f), match("(?<NAME>.*[A-Z_].*)\\.tsx", f), document_line_by_number(d, 1, l).
+
+.test caught exactly
+    .fixture "src/components/UserCard.tsx" ```
+        export {};
+        ```
+    .fixture "src/components/admin/order_table.tsx" ```
+        export {};
+        ```
+    .expect ComponentFileCase at "src/components/UserCard.tsx":1
+    .expect ComponentFileCase at "src/components/admin/order_table.tsx":1
+.end
+
+.test passes exactly
+    .fixture "src/components/user-card.tsx" ```
+        export {};
+        ```
+    .fixture "src/components/Admin/user-table.tsx" ```
+        export {};
+        ```
+.end
 ```
-
-A path match takes no `fix` and no `capture.NAME` anchor. Anchor it at `file.start` only if a tool you compare with
-reports such files at line 1.
 
 ## Files that should not exist
 
-A `file` query matches every file in scope, so the scope names the unwanted files and `exclude` the exceptions.
+A rule that reports every file in scope lets the scope name the unwanted files and `.scope exclude` the exceptions.
 
-```json draft
-{
-  "kind": "code",
-  "rule": {
-    "format": "rerail.policy/v1",
-    "id": "local:pack-json-placement",
-    "revision": 1,
-    "mode": "steer",
-    "title": "pack.json sits at the top of its pack folder",
-    "description": "Keep each pack's pack.json at the top of its pack folder.",
-    "scope": { "include": ["**/pack.json"], "exclude": ["packs/*/pack.json"] },
-    "clauses": [
-      {
-        "id": "misplaced",
-        "forbid": { "file": {} },
-        "violation": { "code": "MISPLACED_PACK_JSON", "anchor": "witness.span", "message": "Move this pack.json to the top of its pack folder, packs/<name>/pack.json." }
-      }
-    ]
-  },
-  "cases": {
-    "caught": [{ "path": "packs/python/rules/pack.json", "content": "{}\n" }],
-    "passed": [
-      { "path": "packs/python/pack.json", "content": "{}\n" },
-      { "path": "packs/python/rules/rule.json", "content": "{}\n" }
-    ]
-  }
-}
+```rerail draft
+.policy "local:pack-json-placement" revision 1
+.engine "0.3.0"
+.description "Keep each pack's pack.json at the top of its pack folder."
+.mode steer
+.scope include "**/pack.json"
+.scope text "**/pack.json"
+.scope exclude "packs/*/pack.json"
+
+.violation MisplacedPackJson(at: line) "Move this pack.json to the top of its pack folder, packs/<name>/pack.json."
+MisplacedPackJson(l) :- document_line_by_number(_, 1, l).
+
+.test caught exactly
+    .fixture "packs/python/rules/pack.json" ```
+        {}
+        ```
+    .expect MisplacedPackJson at "packs/python/rules/pack.json":1
+.end
+
+.test passes exactly
+    .fixture "packs/python/pack.json" ```
+        {}
+        ```
+    .fixture "packs/python/rules/rule.json" ```
+        {}
+        ```
+.end
 ```
 
-To silence one file, exclude it from the rule's scope: `// rerail-ignore` cannot silence a path or `file` match.
-
-<details>
-<summary>Cases, sessions and suppression</summary>
-
-- **Cases:** a `file` query reads no text, so `content` can be anything.
-- **Sessions:** the default audit scope (`ai-output`) tells the agent only about what its own edit wrote. A path or
-  `file` match covers the whole file, so only the edit that creates it (write, copy or move) is told, not an edit to
-  an existing file. The `touched-files` and `repository` scopes report every such file.
-- **Suppression:** `// rerail-ignore` covers code, and a path or `file` match sits on no line.
-
-</details>
+To silence one file, exclude it from the rule's scope. A rule that reads only paths reads no text, so a test
+fixture's content can be anything.
 
 ## Test it
 
-Each example above is a complete draft: the rule plus the cases it must catch and let pass.
+Each example above is a complete rule: the rule plus the tests it must pass.
 
-Save one to a file outside the repository and run:
+Save one to a `.rerail` file outside the repository and run:
 
 ```sh
-rerail rules test draft.json          # validate, run the cases, list the matches in this repository
-rerail rules test draft.json --json   # the same, with every match and every file it could not check
-rerail rules test .rerail/rules/<name>.json  # after saving the draft's rule there: new rules live in .rerail/rules/
-rerail rules test --help              # the draft format
+rerail rules test <name>.rerail          # run its .test blocks, list the matches in this repository
+rerail rules test <name>.rerail --json   # the same, with every match
 ```
 
-The text report shows the first five matches; `--json` lists every one, for comparing with another tool's results. A
-path or `file` match has no `line` or `column`.
+Then save it in the repository's `.rerail/rules/` folder, where new rules live.
+
+The text report shows the first five matches; `--json` lists every one, for comparing with another tool's results.
 
 <details>
 <summary>Files the repository pass skips</summary>
 
 The repository pass of `rules test` shows the coding agent lines of your files. So it skips hidden files (such as
 `.gitattributes`, `.editorconfig`), secret-named files and Git-ignored files, and counts them without names
-([Reference](reference.md#scan-and-settings-controls)). Sessions and audits do read hidden files, so a rule about one
-can still catch it there: prove it works with its cases.
+([Reference](reference.md#scan-and-settings-controls)).
 
 </details>

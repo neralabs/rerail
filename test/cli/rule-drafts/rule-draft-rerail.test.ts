@@ -266,7 +266,7 @@ describe("rerail rules add of a .rerail file", { timeout: CHILD_TIMEOUT }, () =>
     const added = await run("add", [file, "--repo", repo]);
 
     expect(added.exit).toBe(1);
-    expect(added.stderr).toBe(`● The rule was not added: ${file} does not exist; pass a draft JSON file or a .rerail rule file\n`);
+    expect(added.stderr).toBe(`● The rule was not added: ${file} does not exist; pass a .rerail rule file\n`);
     expect(added.stderr).not.toContain("ENOENT");
     expect(library()).toEqual(before);
   });

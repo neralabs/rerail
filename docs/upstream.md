@@ -788,7 +788,7 @@ CI checks pack data by sha256 and scores the rules on it; it never re-derives th
 
 - **Pack test data** (`test-data`) uploads every locked archive as the run's artifacts, which the jobs below download.
 - **Pack test data is in S3** (`test-data-in-s3`) fails when S3 lacks an archive a lock names.
-- **Conformance** (`conformance`) and **Scripts, reference examples, and conformance** (`tools`) run the conformance
+- **Conformance** (`conformance`) and **Conformance gate** (`tools`) run the conformance
   check.
 - **Lint and type-check** (`lint`) fails while any `publish/` is tracked (structure metric #3).
 - **CI result** (`ci-result`) is the required check; it fails if any other job failed or was cancelled.

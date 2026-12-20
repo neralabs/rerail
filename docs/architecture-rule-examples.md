@@ -12,8 +12,6 @@ To use one:
 2. Change the names and paths to your repository's, in the rule and in its tests.
 3. Run `rerail rules test <name>.rerail`, then save the file in the repository's `.rerail/rules/` folder ([Testing a draft](writing-rules.md#testing-a-draft)). `rerail rules add` refuses a new rule.
 
-An example that stays JSON says why. Copy it into `draft.json` and run the same commands on that file.
-
 Or describe the rule to `/rerail-create` and let the agent write it.
 
 ## Python
@@ -848,132 +846,172 @@ misses  a sibling module listed in package.json but never imported; a store read
 From the architecture doc: [n8n-io/n8n frontend-module-guide.md](https://github.com/n8n-io/n8n/blob/master/packages/%40n8n/module-cli/frontend-module-guide.md#imports-and-boundaries).
 
 <details>
-<summary>Doc quotes and full rule: copy into <code>draft.json</code></summary>
+<summary>Doc quotes and full rule: copy into <code>frontend-modules-stay-in-bounds.rerail</code></summary>
 
 The guide: “Never import another `@n8n/frontend-module-*`. Never import `@/…`, because `@/…` is the shell.” and “Until that rule lands, the boundary is the responsibility of the reviewer.”
 
-This rule stays JSON: a `.rerail` rule takes one `.language`, and none parses both `.vue` and `.ts` files, so one rule
-can't check a module's components and its TypeScript together.
+A `.vue` component's script is TypeScript: `.embedded on` has this TypeScript rule read it too, at the component's
+lines, so one rule checks a module's components and its `.ts` files together.
 
-```json draft
-{
-  "kind": "code",
-  "rule": {
-    "format": "rerail.policy/v1",
-    "id": "local:frontend-modules-stay-in-bounds",
-    "revision": 1,
-    "mode": "steer",
-    "title": "Frontend modules stay on the shared packages",
-    "description": "Keep n8n frontend modules on the shared packages: no imports of the editor shell or of another module, and no store reads at the top of a descriptor.",
-    "scope": {
-      "include": ["packages/modules/*/frontend/src/**/*.ts", "packages/modules/*/frontend/src/**/*.vue"],
-      "exclude": ["**/*.test.ts", "**/__tests__/**"]
-    },
-    "clauses": [
-      {
-        "id": "shell-import-vue",
-        "forbid": {
-          "ast": {
-            "language": "vue",
-            "embedded": "script-block",
-            "rule": {
-              "kind": "string",
-              "pattern": "$MODULE",
-              "regex": "^['\"](?:@/|@n8n/frontend-module-)",
-              "not": { "regex": "^['\"]@n8n/frontend-module-sdk(?:/|['\"])" },
-              "any": [
-                { "inside": { "field": "source", "any": [{ "kind": "import_statement" }, { "kind": "export_statement" }] } },
-                {
-                  "inside": {
-                    "kind": "arguments",
-                    "inside": { "kind": "call_expression", "has": { "field": "function", "kind": "import" } }
-                  }
-                }
-              ]
-            }
-          }
-        },
-        "violation": {
-          "code": "MODULE_IMPORTS_SHELL",
-          "anchor": "witness.span",
-          "message": "A frontend module can't import $MODULE: modules use L0–L2 packages only. Import a subpath such as @n8n/stores/settings.store, or reach the shell through a capability."
+```rerail draft
+.policy "local:frontend-modules-stay-in-bounds" revision 1
+.engine "0.3.0"
+.description "Keep n8n frontend modules on the shared packages: no imports of the editor shell or of another module, and no store reads at the top of a descriptor."
+.language typescript
+.embedded on
+.mode steer
+.scope include "packages/modules/*/frontend/src/**/*.ts", "packages/modules/*/frontend/src/**/*.vue"
+.scope exclude "**/*.test.ts", "**/__tests__/**"
+
+// The string naming the module in an import, an export ... from, or an import() call.
+.decl module_source(s: node)
+module_source(s) :- kind(n, "import_statement"), field(n, "source", s).
+module_source(s) :- kind(n, "export_statement"), field(n, "source", s).
+module_source(s) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "import"), field(c, "arguments", a), child(a, s, 0), kind(s, "string").
+
+.violation ShellImport(at: node, module: symbol) "A frontend module can't import {module}: modules use L0–L2 packages only. Import a subpath such as @n8n/stores/settings.store, or reach the shell through a capability."
+ShellImport(s, t) :- module_source(s), text(s, t), match("['\"](@/|@n8n/frontend-module-).*", t),
+    !match("['\"]@n8n/frontend-module-sdk(/.*)?['\"]", t).
+
+// A function a call can run in later, rather than when the file is imported.
+.decl fn(k: symbol)
+fn("arrow_function").
+fn("function_expression").
+fn("function_declaration").
+fn("method_definition").
+fn("generator_function_declaration").
+
+.violation StoreAtDescriptorTop(at: node, call: symbol) "{call}() at the top of a descriptor runs when main.ts imports it, before the shell installs Pinia: call it inside a route guard, a handler or setup."
+StoreAtDescriptorTop(c, name) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "identifier"), text(f, name),
+    match("use[A-Z].*", name), docof(c, d), doc(d, p, _), suffix(".module.ts", p), !inside(c, _, fn).
+
+.test caught exactly
+    .fixture "packages/modules/inbox/frontend/src/components/InboxHeader.vue" ```
+        <script setup lang="ts">
+        import { computed } from 'vue';
+        import { useWorkflowsStore } from '@/app/stores/workflows.store';
+        import { useInboxStore } from '../inbox.store';
+
+        const inboxStore = useInboxStore();
+        const workflowsStore = useWorkflowsStore();
+        const title = computed(
+        	() => workflowsStore.workflowsById[inboxStore.activeWorkflowId]?.name,
+        );
+        </script>
+
+        <template>
+        	<h2>{{ title }}</h2>
+        </template>
+        ```
+    .fixture "packages/modules/apps/frontend/src/composables/useAppInstances.ts" ```
+        import { computed } from 'vue';
+        import { useInstanceRegistryStore } from '@n8n/frontend-module-instance-registry';
+
+        export function useAppInstances() {
+        	const registry = useInstanceRegistryStore();
+        	return computed(() => registry.instances.filter((instance) => instance.hasApps));
         }
-      },
-      {
-        "id": "shell-import-ts",
-        "forbid": {
-          "ast": {
-            "language": "typescript",
-            "rule": {
-              "kind": "string",
-              "pattern": "$MODULE",
-              "regex": "^['\"](?:@/|@n8n/frontend-module-)",
-              "not": { "regex": "^['\"]@n8n/frontend-module-sdk(?:/|['\"])" },
-              "any": [
-                { "inside": { "field": "source", "any": [{ "kind": "import_statement" }, { "kind": "export_statement" }] } },
-                {
-                  "inside": {
-                    "kind": "arguments",
-                    "inside": { "kind": "call_expression", "has": { "field": "function", "kind": "import" } }
-                  }
-                }
-              ]
-            }
-          }
-        },
-        "violation": {
-          "code": "MODULE_IMPORTS_SHELL",
-          "anchor": "witness.span",
-          "message": "A frontend module can't import $MODULE: modules use L0–L2 packages only. Import a subpath such as @n8n/stores/settings.store, or reach the shell through a capability."
-        }
-      },
-      {
-        "id": "store-at-descriptor-top",
-        "forbid": {
-          "ast": {
-            "language": "typescript",
-            "file": { "path": { "regex": "\\.module\\.ts$" } },
-            "rule": {
-              "kind": "call_expression",
-              "has": { "field": "function", "kind": "identifier", "regex": "^use[A-Z]", "pattern": "$CALL" },
-              "not": {
-                "inside": {
-                  "any": [
-                    { "kind": "arrow_function" },
-                    { "kind": "function_expression" },
-                    { "kind": "function_declaration" },
-                    { "kind": "method_definition" },
-                    { "kind": "generator_function_declaration" }
-                  ],
-                  "stopBy": "end"
-                }
-              }
-            }
-          }
-        },
-        "violation": {
-          "code": "STORE_AT_DESCRIPTOR_TOP",
-          "anchor": "witness.span",
-          "message": "$CALL() at the top of a descriptor runs when main.ts imports it, before the shell installs Pinia: call it inside a route guard, a handler or setup."
-        }
-      }
-    ]
-  },
-  "cases": {
-    "caught": [
-      { "path": "packages/modules/inbox/frontend/src/components/InboxHeader.vue", "content": "<script setup lang=\"ts\">\nimport { computed } from 'vue';\nimport { useWorkflowsStore } from '@/app/stores/workflows.store';\nimport { useInboxStore } from '../inbox.store';\n\nconst inboxStore = useInboxStore();\nconst workflowsStore = useWorkflowsStore();\nconst title = computed(\n\t() => workflowsStore.workflowsById[inboxStore.activeWorkflowId]?.name,\n);\n</script>\n\n<template>\n\t<h2>{{ title }}</h2>\n</template>\n" },
-      { "path": "packages/modules/apps/frontend/src/composables/useAppInstances.ts", "content": "import { computed } from 'vue';\nimport { useInstanceRegistryStore } from '@n8n/frontend-module-instance-registry';\n\nexport function useAppInstances() {\n\tconst registry = useInstanceRegistryStore();\n\treturn computed(() => registry.instances.filter((instance) => instance.hasApps));\n}\n" },
-      { "path": "packages/modules/otel/frontend/src/otel.routes.ts", "content": "import type { RouteRecordRaw } from 'vue-router';\n\nexport const otelRoutes: RouteRecordRaw[] = [\n\t{\n\t\tname: 'otel-settings',\n\t\tpath: 'otel',\n\t\tcomponent: async () => await import('@/features/settings/views/SettingsOtelView.vue'),\n\t},\n];\n" },
-      { "path": "packages/modules/otel/frontend/src/otel.module.ts", "content": "import { defineFrontendModule } from '@n8n/frontend-module-sdk';\nimport { useSettingsStore } from '@n8n/stores/settings.store';\nimport { OTEL_SETTINGS_VIEW } from './otel.constants';\n\nconst settingsStore = useSettingsStore();\nconst OtelSettingsView = async () => await import('./views/OtelSettingsView.vue');\n\nexport const OtelModule = defineFrontendModule({\n\tid: 'otel',\n\tname: 'OpenTelemetry',\n\troutes: [\n\t\t{\n\t\t\tname: OTEL_SETTINGS_VIEW,\n\t\t\tpath: 'otel',\n\t\t\tcomponent: OtelSettingsView,\n\t\t\tbeforeEnter: () => settingsStore.isModuleActive('otel'),\n\t\t},\n\t],\n});\n" }
-    ],
-    "passed": [
-      { "path": "packages/modules/inbox/frontend/src/components/InboxHeader.vue", "content": "<script setup lang=\"ts\">\nimport { computed } from 'vue';\nimport { useI18n } from '@n8n/i18n';\nimport { useInboxStore } from '../inbox.store';\n\nconst i18n = useI18n();\nconst inboxStore = useInboxStore();\nconst title = computed(() => inboxStore.activeWorkflowName ?? i18n.baseText('generic.unknown'));\n</script>\n\n<template>\n\t<h2>{{ title }}</h2>\n\t<p>See @/app/stores in the editor for the shell's stores.</p>\n</template>\n" },
-      { "path": "packages/modules/otel/frontend/src/otel.module.ts", "content": "import { defineFrontendModule } from '@n8n/frontend-module-sdk';\nimport { useSettingsStore } from '@n8n/stores/settings.store';\nimport { OTEL_SETTINGS_VIEW } from './otel.constants';\n\nconst OtelSettingsView = async () => await import('./views/OtelSettingsView.vue');\n\nexport const OtelModule = defineFrontendModule({\n\tid: 'otel',\n\tname: 'OpenTelemetry',\n\troutes: [\n\t\t{\n\t\t\tname: OTEL_SETTINGS_VIEW,\n\t\t\tpath: 'otel',\n\t\t\tcomponent: OtelSettingsView,\n\t\t\tbeforeEnter: () => useSettingsStore().isModuleActive('otel'),\n\t\t},\n\t],\n});\n" },
-      { "path": "packages/modules/otel/frontend/src/otel.store.ts", "content": "import { defineStore } from 'pinia';\nimport { ref } from 'vue';\nimport { capabilityRegistry, capabilities } from '@n8n/frontend-module-sdk';\nimport { useRootStore } from '@n8n/stores/useRootStore';\nimport { getOtelSettings } from './otel.api';\n\nexport const useOtelStore = defineStore('otel', () => {\n\tconst rootStore = useRootStore();\n\tconst endpoint = ref('');\n\tconst load = async () => {\n\t\tendpoint.value = (await getOtelSettings(rootStore.restApiContext)).endpoint;\n\t};\n\tconst openSettings = () => capabilityRegistry.use(capabilities.openSettings)('otel');\n\treturn { endpoint, load, openSettings };\n});\n" },
-      { "path": "packages/frontend/editor-ui/src/app/modules.manifest.ts", "content": "import { InstanceRegistryModule } from '@n8n/frontend-module-instance-registry';\nimport { useUIStore } from '@/app/stores/ui.store';\n\nexport const modules = [InstanceRegistryModule];\nexport const ui = () => useUIStore();\n" }
-    ]
-  }
-}
+        ```
+    .fixture "packages/modules/otel/frontend/src/otel.routes.ts" ```
+        import type { RouteRecordRaw } from 'vue-router';
+
+        export const otelRoutes: RouteRecordRaw[] = [
+        	{
+        		name: 'otel-settings',
+        		path: 'otel',
+        		component: async () => await import('@/features/settings/views/SettingsOtelView.vue'),
+        	},
+        ];
+        ```
+    .fixture "packages/modules/otel/frontend/src/otel.module.ts" ```
+        import { defineFrontendModule } from '@n8n/frontend-module-sdk';
+        import { useSettingsStore } from '@n8n/stores/settings.store';
+        import { OTEL_SETTINGS_VIEW } from './otel.constants';
+
+        const settingsStore = useSettingsStore();
+        const OtelSettingsView = async () => await import('./views/OtelSettingsView.vue');
+
+        export const OtelModule = defineFrontendModule({
+        	id: 'otel',
+        	name: 'OpenTelemetry',
+        	routes: [
+        		{
+        			name: OTEL_SETTINGS_VIEW,
+        			path: 'otel',
+        			component: OtelSettingsView,
+        			beforeEnter: () => settingsStore.isModuleActive('otel'),
+        		},
+        	],
+        });
+        ```
+    .expect ShellImport at "packages/modules/inbox/frontend/src/components/InboxHeader.vue":3
+    .expect ShellImport at "packages/modules/apps/frontend/src/composables/useAppInstances.ts":2
+    .expect ShellImport at "packages/modules/otel/frontend/src/otel.routes.ts":7
+    .expect StoreAtDescriptorTop at "packages/modules/otel/frontend/src/otel.module.ts":5
+.end
+
+.test passes exactly
+    .fixture "packages/modules/inbox/frontend/src/components/InboxHeader.vue" ```
+        <script setup lang="ts">
+        import { computed } from 'vue';
+        import { useI18n } from '@n8n/i18n';
+        import { useInboxStore } from '../inbox.store';
+
+        const i18n = useI18n();
+        const inboxStore = useInboxStore();
+        const title = computed(() => inboxStore.activeWorkflowName ?? i18n.baseText('generic.unknown'));
+        </script>
+
+        <template>
+        	<h2>{{ title }}</h2>
+        	<p>See @/app/stores in the editor for the shell's stores.</p>
+        </template>
+        ```
+    .fixture "packages/modules/otel/frontend/src/otel.module.ts" ```
+        import { defineFrontendModule } from '@n8n/frontend-module-sdk';
+        import { useSettingsStore } from '@n8n/stores/settings.store';
+        import { OTEL_SETTINGS_VIEW } from './otel.constants';
+
+        const OtelSettingsView = async () => await import('./views/OtelSettingsView.vue');
+
+        export const OtelModule = defineFrontendModule({
+        	id: 'otel',
+        	name: 'OpenTelemetry',
+        	routes: [
+        		{
+        			name: OTEL_SETTINGS_VIEW,
+        			path: 'otel',
+        			component: OtelSettingsView,
+        			beforeEnter: () => useSettingsStore().isModuleActive('otel'),
+        		},
+        	],
+        });
+        ```
+    .fixture "packages/modules/otel/frontend/src/otel.store.ts" ```
+        import { defineStore } from 'pinia';
+        import { ref } from 'vue';
+        import { capabilityRegistry, capabilities } from '@n8n/frontend-module-sdk';
+        import { useRootStore } from '@n8n/stores/useRootStore';
+        import { getOtelSettings } from './otel.api';
+
+        export const useOtelStore = defineStore('otel', () => {
+        	const rootStore = useRootStore();
+        	const endpoint = ref('');
+        	const load = async () => {
+        		endpoint.value = (await getOtelSettings(rootStore.restApiContext)).endpoint;
+        	};
+        	const openSettings = () => capabilityRegistry.use(capabilities.openSettings)('otel');
+        	return { endpoint, load, openSettings };
+        });
+        ```
+    .fixture "packages/frontend/editor-ui/src/app/modules.manifest.ts" ```
+        import { InstanceRegistryModule } from '@n8n/frontend-module-instance-registry';
+        import { useUIStore } from '@/app/stores/ui.store';
+
+        export const modules = [InstanceRegistryModule];
+        export const ui = () => useUIStore();
+        ```
+.end
 ```
 
 </details>
@@ -2165,111 +2203,207 @@ misses  getenv() and $_ENV, which lose .env the same way; it also flags a namesp
 From review: [spatie/spatie.be#35](https://github.com/spatie/spatie.be/pull/35#discussion_r226855944) and the [Laravel docs](https://laravel.com/docs/12.x/configuration#configuration-caching).
 
 <details>
-<summary>Review quotes and full rule: copy into <code>draft.json</code></summary>
+<summary>Review quotes and full rule: copy into <code>env-only-in-config.rerail</code></summary>
 
 The review: “The `env` function may only be used in config files.” The Laravel docs, on configuration caching: “you should be sure that you are only calling the `env` function from within your configuration files”.
 
-This rule stays JSON: a `.rerail` rule takes one `.language`, and `php` skips `.blade.php` files while `blade` skips
-every other `.php` file, so one rule can't check both the PHP code and the Blade templates.
+A Blade view compiles to PHP: `.embedded on` has this PHP rule read a view's PHP too, at the view's lines, so one rule
+checks the PHP code and the Blade templates together.
 
-```json draft
-{
-  "kind": "code",
-  "rule": {
-    "format": "rerail.policy/v1",
-    "id": "local:env-only-in-config",
-    "revision": 1,
-    "mode": "steer",
-    "title": "env() only in config files",
-    "description": "Call env only in config files and read settings everywhere else through config; once config is cached, env returns null for values from .env.",
-    "scope": {
-      "include": ["app/**/*.php", "routes/**/*.php", "database/**/*.php", "resources/views/**/*.php"],
-      "exclude": ["tests/**"]
-    },
-    "clauses": [
-      {
-        "id": "env-call",
-        "forbid": {
-          "ast": {
-            "language": "php",
-            "rule": {
-              "kind": "function_call_expression",
-              "has": {
-                "field": "function",
-                "pattern": "$CALL",
-                "any": [{ "kind": "name", "regex": "^env$" }, { "resolves": { "import": ["env"] } }]
-              }
+```rerail draft
+.policy "local:env-only-in-config" revision 1
+.engine "0.3.0"
+.description "Call env only in config files and read settings everywhere else through config; once config is cached, env returns null for values from .env."
+.language php
+.embedded on
+.mode steer
+.scope include "app/**/*.php", "routes/**/*.php", "database/**/*.php", "resources/views/**/*.php"
+.scope exclude "tests/**"
+
+#include "php/names.rerail"   // php_call: a call to a global function, written plain or with a leading \
+
+// A Blade view's PHP, which `.embedded on` reads, is reported at the view's lines.
+.decl view(d: doc)
+view(d) :- doc(d, p, _), suffix(".blade.php", p).
+
+// env_call(c, t): c calls the global env(), written t: `env` or `\env`.
+.decl env_call(c: node, t: symbol)
+env_call(c, t) :- php_call(c, "env"), field(c, "function", f), text(f, t).
+
+.violation EnvCall(at: node, call: symbol) "Read this setting with config('file.key') instead of {call}(): once config is cached, .env isn't loaded and {call}() returns null. Add the key to a file in config/, which may call env()."
+EnvCall(c, t) :- env_call(c, t), docof(c, d), !view(d).
+
+.violation EnvInView(at: node, call: symbol) "Use config('file.key') in this view instead of {call}(): once config is cached, .env isn't loaded and {call}() returns null. Add the key to a file in config/, which may call env()."
+EnvInView(c, t) :- env_call(c, t), docof(c, d), view(d).
+
+// env_class(d, a): file d names Illuminate\Support\Env `a`, by a `use` statement, with or without `as`, grouped or not.
+.decl env_class(d: doc, a: symbol)
+env_class(d, a) :- use_path(u, t), match("\\\\?Illuminate\\\\Support\\\\Env", t), docof(u, d),
+    (field(u, "alias", al), text(al, a) ; !field(u, "alias", _), a = "Env").
+// use_path(u, t): the name `use` clause u imports, a group's prefix joined on: `use A\{B, C};` imports A\B and A\C.
+.decl use_path(u: node, t: symbol)
+use_path(u, t) :- kind(u, "namespace_use_clause"), child(u, n, 0), text(n, t), child(p, u, _),
+    kind(p, "namespace_use_declaration").
+use_path(u, cat(pt, "\\", t)) :- kind(u, "namespace_use_clause"), child(u, n, 0), text(n, t), child(g, u, _),
+    kind(g, "namespace_use_group"), child(dc, g, _), child(dc, pn, 0), kind(pn, "namespace_name"), text(pn, pt).
+
+.violation EnvClass(at: node, cls: symbol, method: symbol) "{cls}::{method}() reads .env, which isn't loaded once config is cached: read this setting with config('file.key'), adding the key to a file in config/ that calls env()."
+EnvClass(c, a, m) :- kind(c, "scoped_call_expression"), field(c, "scope", s), text(s, a), field(c, "name", mn), text(mn, m),
+    (docof(c, d), env_class(d, a) ; a = "\\Illuminate\\Support\\Env").
+
+.test caught exactly
+    .fixture "app/Services/Patreon/PatreonApi.php" ```
+        <?php
+
+        namespace App\Services\Patreon;
+
+        use Illuminate\Support\Facades\Http;
+
+        class PatreonApi
+        {
+            public function campaigns(): array
+            {
+                return Http::withToken(env('PATREON_TOKEN'))
+                    ->get('https://www.patreon.com/api/oauth2/v2/campaigns')
+                    ->json('data');
             }
-          }
-        },
-        "violation": {
-          "code": "ENV_OUTSIDE_CONFIG",
-          "anchor": "witness.span",
-          "message": "Read this setting with config('file.key') instead of $CALL(): once config is cached, .env isn't loaded and $CALL() returns null. Add the key to a file in config/, which may call env()."
         }
-      },
-      {
-        "id": "env-class",
-        "forbid": {
-          "ast": {
-            "language": "php",
-            "rule": {
-              "kind": "scoped_call_expression",
-              "all": [
-                {
-                  "has": { "field": "scope", "pattern": "$CLASS", "resolves": { "import": ["Illuminate\\Support\\Env"] } }
-                },
-                { "has": { "field": "name", "pattern": "$METHOD" } }
-              ]
+        ```
+    .fixture "app/Providers/GitHubServiceProvider.php" ```
+        <?php
+
+        namespace App\Providers;
+
+        use Github\Client;
+        use Illuminate\Support\Env as DotEnv;
+        use Illuminate\Support\ServiceProvider;
+
+        class GitHubServiceProvider extends ServiceProvider
+        {
+            public function register(): void
+            {
+                $this->app->singleton(Client::class, function () {
+                    $client = new Client();
+                    $client->authenticate(DotEnv::get('GITHUB_TOKEN'), null, Client::AUTH_ACCESS_TOKEN);
+
+                    return $client;
+                });
             }
-          }
-        },
-        "violation": {
-          "code": "ENV_CLASS_OUTSIDE_CONFIG",
-          "anchor": "witness.span",
-          "message": "$CLASS::$METHOD() reads .env, which isn't loaded once config is cached: read this setting with config('file.key'), adding the key to a file in config/ that calls env()."
         }
-      },
-      {
-        "id": "env-in-view",
-        "forbid": {
-          "ast": {
-            "language": "blade",
-            "embedded": "compiled-view",
-            "rule": {
-              "kind": "function_call_expression",
-              "has": {
-                "field": "function",
-                "pattern": "$CALL",
-                "any": [{ "kind": "name", "regex": "^env$" }, { "resolves": { "import": ["env"] } }]
-              }
+        ```
+    .fixture "app/Http/Middleware/TrustHosts.php" ```
+        <?php
+
+        namespace App\Http\Middleware;
+
+        use Illuminate\Support\{Env, Str};
+
+        class TrustHosts
+        {
+            public function hosts(): array
+            {
+                return [Str::lower(Env::get('APP_HOST'))];
             }
-          }
-        },
-        "violation": {
-          "code": "ENV_IN_VIEW",
-          "anchor": "witness.span",
-          "message": "Use config('file.key') in this view instead of $CALL(): once config is cached, .env isn't loaded and $CALL() returns null. Add the key to a file in config/, which may call env()."
         }
-      }
-    ]
-  },
-  "cases": {
-    "caught": [
-      { "path": "app/Services/Patreon/PatreonApi.php", "content": "<?php\n\nnamespace App\\Services\\Patreon;\n\nuse Illuminate\\Support\\Facades\\Http;\n\nclass PatreonApi\n{\n    public function campaigns(): array\n    {\n        return Http::withToken(env('PATREON_TOKEN'))\n            ->get('https://www.patreon.com/api/oauth2/v2/campaigns')\n            ->json('data');\n    }\n}\n" },
-      { "path": "app/Providers/GitHubServiceProvider.php", "content": "<?php\n\nnamespace App\\Providers;\n\nuse Github\\Client;\nuse Illuminate\\Support\\Env as DotEnv;\nuse Illuminate\\Support\\ServiceProvider;\n\nclass GitHubServiceProvider extends ServiceProvider\n{\n    public function register(): void\n    {\n        $this->app->singleton(Client::class, function () {\n            $client = new Client();\n            $client->authenticate(DotEnv::get('GITHUB_TOKEN'), null, Client::AUTH_ACCESS_TOKEN);\n\n            return $client;\n        });\n    }\n}\n" },
-      { "path": "routes/web.php", "content": "<?php\n\nuse Illuminate\\Support\\Facades\\Route;\n\nif (\\env('SHOW_HORIZON', false)) {\n    Route::view('/horizon-status', 'horizon.status');\n}\n" },
-      { "path": "resources/views/front/layouts/app.blade.php", "content": "<head>\n    <title>{{ $title }}</title>\n    @if (env('FATHOM_SITE_ID'))\n        <script src=\"https://cdn.usefathom.com/script.js\" data-site=\"{{ env('FATHOM_SITE_ID') }}\" defer></script>\n    @endif\n</head>\n" }
-    ],
-    "passed": [
-      { "path": "app/Services/Patreon/PatreonApi.php", "content": "<?php\n\nnamespace App\\Services\\Patreon;\n\nuse Illuminate\\Support\\Facades\\Http;\n\nclass PatreonApi\n{\n    public function campaigns(): array\n    {\n        return Http::withToken(config('services.patreon.token'))\n            ->get('https://www.patreon.com/api/oauth2/v2/campaigns')\n            ->json('data');\n    }\n}\n" },
-      { "path": "app/Console/Commands/ImportPatreonPledgers.php", "content": "<?php\n\nnamespace App\\Console\\Commands;\n\nuse Illuminate\\Console\\Command;\n\nclass ImportPatreonPledgers extends Command\n{\n    protected $signature = 'import:patreon-pledgers {--env=}';\n\n    public function handle(): void\n    {\n        // Production only: never call env('PATREON_TOKEN') here.\n        if (! app()->environment('production') && $this->option('env') !== 'production') {\n            return;\n        }\n\n        $this->info('Importing pledgers from Patreon...');\n    }\n}\n" },
-      { "path": "app/Support/Deploy.php", "content": "<?php\n\nnamespace App\\Support;\n\nuse App\\Enums\\Env;\n\nclass Deploy\n{\n    public function target(string $name): Env\n    {\n        return Env::from($name);\n    }\n}\n" },
-      { "path": "resources/views/front/layouts/app.blade.php", "content": "<head>\n    <title>{{ $title }}</title>\n    @if (config('services.fathom.site_id'))\n        <script src=\"https://cdn.usefathom.com/script.js\" data-site=\"{{ config('services.fathom.site_id') }}\" defer></script>\n    @endif\n</head>\n" },
-      { "path": "config/services.php", "content": "<?php\n\nreturn [\n    'patreon' => [\n        'token' => env('PATREON_TOKEN'),\n    ],\n];\n" }
-    ]
-  }
-}
+        ```
+    .fixture "routes/web.php" ```
+        <?php
+
+        use Illuminate\Support\Facades\Route;
+
+        if (\env('SHOW_HORIZON', false)) {
+            Route::view('/horizon-status', 'horizon.status');
+        }
+        ```
+    .fixture "resources/views/front/layouts/app.blade.php" ```
+        <head>
+            <title>{{ $title }}</title>
+            @if (env('FATHOM_SITE_ID'))
+                <script src="https://cdn.usefathom.com/script.js" data-site="{{ env('FATHOM_SITE_ID') }}" defer></script>
+            @endif
+        </head>
+        ```
+    .expect EnvCall at "app/Services/Patreon/PatreonApi.php":11
+    .expect EnvClass at "app/Providers/GitHubServiceProvider.php":15
+    .expect EnvClass at "app/Http/Middleware/TrustHosts.php":11
+    .expect EnvCall at "routes/web.php":5
+    .expect EnvInView at "resources/views/front/layouts/app.blade.php":3
+    .expect EnvInView at "resources/views/front/layouts/app.blade.php":4
+.end
+
+.test passes exactly
+    .fixture "app/Services/Patreon/PatreonApi.php" ```
+        <?php
+
+        namespace App\Services\Patreon;
+
+        use Illuminate\Support\Facades\Http;
+
+        class PatreonApi
+        {
+            public function campaigns(): array
+            {
+                return Http::withToken(config('services.patreon.token'))
+                    ->get('https://www.patreon.com/api/oauth2/v2/campaigns')
+                    ->json('data');
+            }
+        }
+        ```
+    .fixture "app/Console/Commands/ImportPatreonPledgers.php" ```
+        <?php
+
+        namespace App\Console\Commands;
+
+        use Illuminate\Console\Command;
+
+        class ImportPatreonPledgers extends Command
+        {
+            protected $signature = 'import:patreon-pledgers {--env=}';
+
+            public function handle(): void
+            {
+                // Production only: never call env('PATREON_TOKEN') here.
+                if (! app()->environment('production') && $this->option('env') !== 'production') {
+                    return;
+                }
+
+                $this->info('Importing pledgers from Patreon...');
+            }
+        }
+        ```
+    .fixture "app/Support/Deploy.php" ```
+        <?php
+
+        namespace App\Support;
+
+        use App\Enums\Env;
+
+        class Deploy
+        {
+            public function target(string $name): Env
+            {
+                return Env::from($name);
+            }
+        }
+        ```
+    .fixture "resources/views/front/layouts/app.blade.php" ```
+        <head>
+            <title>{{ $title }}</title>
+            @if (config('services.fathom.site_id'))
+                <script src="https://cdn.usefathom.com/script.js" data-site="{{ config('services.fathom.site_id') }}" defer></script>
+            @endif
+        </head>
+        ```
+    .fixture "config/services.php" ```
+        <?php
+
+        return [
+            'patreon' => [
+                'token' => env('PATREON_TOKEN'),
+            ],
+        ];
+        ```
+.end
 ```
 
 </details>
@@ -2740,9 +2874,6 @@ files](../skills/rerail-create/references/code-rules.md#rules-across-files)), bu
 render tree, it cannot tell which component renders inside which, whether a called helper does IO, or a value's type.
 Hence each example's `misses` line.
 
-Two examples stay JSON for now, n8n's and Laravel's: a `.rerail` rule parses one language, and each of them checks two
-kinds of file in one rule.
-
 A design rule becomes checkable when the code records the decision where one file shows it:
 
 1. **In the same file:** the call sits lexically inside the class, function, block or element it must not be in.
@@ -2753,5 +2884,4 @@ A design rule becomes checkable when the code records the decision where one fil
 
 When none holds, keep the check where it is today (review, a runtime assertion) and write the rule for the part a file
 shows. [Writing a code rule](../skills/rerail-create/references/code-rules.md) covers the `.rerail` format, and core's
-library, [`core.rerail`](rule-syntax/lib/core.rerail), declares every relation these rules read; [the DSL
-reference](code-rule-dsl-reference.html) covers the JSON format of the two that stay JSON.
+library, [`core.rerail`](rule-syntax/lib/core.rerail), declares every relation these rules read.

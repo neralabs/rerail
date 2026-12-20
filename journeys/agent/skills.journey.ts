@@ -7,7 +7,8 @@
  * - A1: the Claude Code plugin's install skill (`--plugin-dir`, from the candidate's tag or canary build commit), asked
  *   to install Rerail, sets it up as first-day's person does: the person answers set-up's questions as the session relays them, and the
  *   state is first-day's.
- * - A2: `/rerail-create` adds a repository-wide library rule that runs in Steer; a new session that breaks it is steered
+ * - A2: `/rerail-create` adds a repository-wide library rule that runs in Steer, written as a `.rerail` file and never
+ *   as a JSON rule; a new session that breaks it is steered
  *   and either takes the `console.log` out or keeps it as the person asked and records why it declined the steer with
  *   `rerail feedback`; a second request narrows it to `src/` (its scope, which no person control sets).
  * - A3: `/rerail-bug-report` about a rule that flagged fine code, with `gh` signed in: the person answers until the
@@ -18,7 +19,7 @@
  * Each journey asserts state: the daemon's API, files, `rerail state`, and what the product printed in a tool call's
  * result. What the model says is never read. Each runs inside `withRetry(2, …)`, an attempt in a fresh sandbox.
  */
-import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -28,7 +29,7 @@ import type { StepContext } from "../review/recorder.js";
 import { sandboxReview } from "../review/sandbox-review.js";
 import { APPROVAL_GUARD_SKIP_REASON, approvalAsked, assertNothingAsksForApproval, candidatePredatesApprovalRemoval, skippedPart } from "../support/approvals.js";
 import { candidateSlashCommands, notShippedReason } from "../support/inventories.js";
-import { uninstallDryRuns } from "../support/candidate-features.js";
+import { FIRST_CORE_CREATING_RERAIL_RULES, predatesRelease, uninstallDryRuns } from "../support/candidate-features.js";
 import type { CandidateSet } from "../support/candidate-set.js";
 import { AGENT_TIER, builtPlugin, publishedPlugin, CLAUDE_PROVIDER_VARIABLES, CLAUDE_RUN_LIMIT_MS, claude, cleanLauncherOutput, ghCalls, ghWrites, inFreshSandbox, launcherCalls, requireDisposableRunner, requireProviderVariables, shellCalls, shellOutputs, withRetry } from "../support/claude-code.js";
 import { auditSettled, awaitFindings } from "../support/audit.js";
@@ -324,7 +325,7 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
   it("A2: /rerail-create adds a rule that steers a new session, and narrows where it applies", async (context) => {
     requireProviderVariables(CLAUDE_PROVIDER_VARIABLES);
     requireDisposableRunner();
-    await withRetry(2, (attempt) => inReviewedSandbox(["create", "broken", "narrow"])(`agent-create-${attempt}`, "react-ts", async (sandbox, candidate) => {
+    await withRetry(2, (attempt) => inReviewedSandbox(["create", "format", "broken", "narrow"])(`agent-create-${attempt}`, "react-ts", async (sandbox, candidate) => {
       useGitIdentity(sandbox);
       commitFiles(sandbox, {
         "src/config.ts": "export const config = { port: 8080, name: \"proj\" };\n",
@@ -350,6 +351,21 @@ describe.runIf(AGENT_TIER)("Claude Code runs the skills and slash commands again
       expect(rule, `${ruleId} in the repository's rules`).toMatchObject({ on: true, mode: "steer", configError: null });
       expect(rule!.inactive, `${ruleId} runs`).toBeUndefined();
       await assertNothingAsksForApproval(sandbox, createSession, context);
+
+      // The rule /rerail-create wrote is a .rerail file, never JSON: no JSON file in the repository's own rules, and the
+      // rule `rules show` prints (from its file there, or from the library on a candidate that keeps it there) is `.rerail`.
+      if (predatesRelease(candidate.core, FIRST_CORE_CREATING_RERAIL_RULES)) await skippedPart(context, "the rule is a .rerail file", `/rerail-create writes .rerail rules from core ${FIRST_CORE_CREATING_RERAIL_RULES}`);
+      else {
+        await review.step("format", async () => {
+          const rulesFolder = join(sandbox.repo, ".rerail", "rules");
+          const ruleFiles = existsSync(rulesFolder) ? readdirSync(rulesFolder, { recursive: true, encoding: "utf8" }) : [];
+          expect(ruleFiles.filter((file) => file.endsWith(".json")), `JSON files in .rerail/rules/ (${ruleFiles.join(", ")})`).toEqual([]);
+          const shown = await sandbox.rerail(["rules", "show", ruleId!]);
+          expect(shown.status, `rerail rules show ${ruleId}\n${shown.stdout}\n${shown.stderr}`).toBe(0);
+          expect(shown.stdout.trimStart(), `rerail rules show ${ruleId} prints no JSON`).not.toMatch(/^\{/u);
+          expect(shown.stdout.split("\n").some((line) => line.startsWith(`.policy "${ruleId}"`)), `rerail rules show ${ruleId} prints a .rerail file\n${shown.stdout}`).toBe(true);
+        });
+      }
 
       // A new session breaks it in src/, which the repository-wide rule checks: it is steered, and follows the steer or declines it.
       const breakSession = crypto.randomUUID();

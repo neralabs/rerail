@@ -113,8 +113,8 @@ Each language family has one adapter type, and every engine call site asks it in
 ### Vue
 
 `adapter/vue.rs` reads a `.vue` file as two documents (`embed`): the component's tree-sitter-vue tree, and one program
-built from its `<script>` blocks and template expressions. A clause reads the program with
-`ast.embedded: script-block`; a template rule reaches it with `embedded`.
+built from its `<script>` blocks and template expressions. A rule reaches the program with `parsed` at its host node
+([core.rerail](rule-syntax/lib/core.rerail)), as it reaches any program a file holds.
 
 <details>
 <summary>How the program is built and read</summary>
@@ -125,7 +125,7 @@ segments mapping that text to the file's bytes.
 
 | Concern | Vue |
 |---|---|
-| Documents | The component's tree; the program, in the dialect `ScriptBlock` built it in. Each has its own syntax errors: template errors leave a clause over a clean program complete |
+| Documents | The component's tree; the program, in the dialect `ScriptBlock` built it in. Each has its own syntax errors: template errors leave a rule over a clean program complete |
 | Scope, value, arguments | Ecma's, over the program. Template references resolve in the scopes Vue's compiler gives them; tokens the view writes (an interpolation's `(` and `);`) are not spelled (`embed::rewritten`) |
 | Calls, format arguments | Refused, as for ECMAScript: vue-eslint-parser hands scripts to ESLint, which has neither |
 | Suppressions | `eslint`: ESLint directives in `<script>` comments (`suppress::vue::script_directives`, the program's comments at the file bytes they copy), or eslint-plugin-vue's template comment directives (`vue/comment-directive`, `VueDirectives`) |
@@ -281,7 +281,7 @@ Each language is one file, `languages/<id>.json`, so changing one language touch
 | `runsOn` | no | Dialect labels its rules run on, its own first; default its own. A `typescript` rule also runs on JavaScript files |
 | `capabilities` | yes | Per capability (`scope`, `value`, `arguments`, `calls`, `formatArgs`): `supported`, `refused` (no such thing or no plan; a rule using it is invalid) or `not-supported-yet` |
 | `suppressions` | yes | Linter suppression comments its files honour (`noqa`, `nosec`, `eslint`, `oxlint`, `biome`, `phpstan`, `psalm`, `phpcs`, `clippy`, `sqlfluff`) |
-| `embeds` | no | Embedded languages and how they are reached (`via`): Blade's PHP through the compiled view, Vue's script blocks, HTML's scripts and styles, Markdown's inline content (`dialects` names the embedded language's dialects an embedding gives: Markdown embeds its own `markdown-inline`). A file's embedded programs are made as it is read and are part of it (decision 0431 §4). A rule runs on the program with `ast.embedded: "<via>"` and reaches it from the file's tree with `embedded` ([DSL reference](code-rule-dsl-reference.html#embedded)) |
+| `embeds` | no | Embedded languages and how they are reached (`via`): Blade's PHP through the compiled view, Vue's script blocks, HTML's scripts and styles, Markdown's inline content (`dialects` names the embedded language's dialects an embedding gives: Markdown embeds its own `markdown-inline`). A file's embedded programs are made as it is read and are part of it (decision 0431 §4). |
 | `fragments` | no | Grammars of a part of one of its dialects, which `.rerail` rules name in `sub_tape` and `parsed`: `{ "name": "annotation", "dialect": "python", "start": "type", "tapeTag": 30 }` is a Python type, as it is read after `x:`; JavaScript's `jsx` starts at `jsx_element` and HTML's `html-element` at `element`. The dialect's hand-written parser reads the text from the node kind `start`, and the tape's root is that node. A fragment's tapes have a tag of their own, never a dialect's. A name is unique among every dialect label and fragment ([decisions 0082](final-shape/decisions/0082-embedded-grammar-names-sql-and-global-guests.md), [0466](final-shape/decisions/0466-a-fragment-is-parsed-from-a-node-kind-by-a-hand-written-parser.md)) |
 
 Each dialect has:
@@ -328,8 +328,8 @@ changing a value's meaning, needs `rerail.language/v2`.
 
 A language moves from planned to supported; its capabilities become supported one at a time, before or after it does.
 
-1. **Planned.** Dialects have suffixes but no grammar; every capability is `not-supported-yet`. Rules may name the
-   language, so its packs can land first, but the engine reads none of it.
+1. **Planned.** Dialects have suffixes but no grammar; every capability is `not-supported-yet`. The engine reads none
+   of it, so a `.rerail` rule for it runs nothing ([a pack for a planned language](#a-pack-for-a-planned-language)).
 2. **Capabilities, one at a time.** A capability becomes `supported` only when its oracle suite passes: its
    `fixtures/` oracles and the conformance scores of code rules that read it.
 3. **Supported.** The entry flips once its dialects have a grammar, parser and tape tag and its adapter exists. The
@@ -349,8 +349,6 @@ A rule of a planned language, or one reading a `not-supported-yet` capability, i
   (`GET /api/rules/activity`, `measured: false`) return it with `inactive: { code, reason }`.
 - Audits parse none of a planned language's files: its suffixes select no dialect, so regex clauses read them as
   `text`.
-- Pack tests report its rules as `not supported yet` without failing
-  ([validation contract](pack-format.md#the-validation-contract)).
 
 </details>
 
@@ -399,7 +397,8 @@ Register the language as planned, add its grammar and adapter, then flip capabil
 1. **Register it.** Add `languages/<id>.json` with `status: "planned"`: family, dialect labels and suffixes, every
    capability `not-supported-yet`, suppressions and embeds. Give each dialect the `tapeTag` it reserves (Rust 9, SQL
    10, Vue 12, rr 13, JSON 14, Python's format strings 15 and 16, ESLint directives 17, Java 18, C# 19, HTML 20, CSS 21, Markdown 22 and its inline texts 23, Kotlin 24, Swift 25, Scala 26, Go 27, C 28 and C++ 29 are taken; 11 is free for a second SQL dialect). Give it a name in `LANGUAGE_NAMES` (`scripts/generate/languages/registry.ts`), run `npm run generate:languages` and commit the
-   regenerated `src/engine/code-rule/code-rule-language-registry.generated.ts` and `ui/models/languages.generated.js`. Rules and packs can land now.
+   regenerated `src/engine/code-rule/code-rule-language-registry.generated.ts` and `ui/models/languages.generated.js`. A pack's `.rerail` rules for
+   it wait until it is supported ([a pack for a planned language](#a-pack-for-a-planned-language)).
 2. **Add its grammar.** Vendor or pick one (add a vendored one to `GRAMMARS` in `native/build.rs`; an `ast-grep` one
    is a feature of `ast-grep-language` in `native/Cargo.toml`). Flip the entry to
    `supported` with each dialect's `variant`, `parser` and `grammar`. The build fails until `adapter::<Family>` exists.
@@ -463,8 +462,8 @@ The engine handles the rest:
 - **Storage.** The program is a derived document (`tape::DerivedImage`): text, source map, host errors and its own
   tape, in its grammar's codes, checked like every tape. The store keeps that tape as its own row, related to the
   file's by `file_documents` ([store](content-addressed-workspace-store.md)).
-- **Access.** A clause reads it with `ast.embedded: <via>`; a host rule reaches it with `embedded`; a program node
-  reaches the host with `host` (`matcher::embedded`).
+- **Access.** A rule reaches it with `parsed(at, g, r)` at its host node, and a program node's host with
+  `host_node(n, h)` ([core.rerail](rule-syntax/lib/core.rerail)).
 - **Positions.** Witnesses, captures and fixes land at the file bytes they stand for. Each document is an
   `origin::Origin` into its source, and `origin::InFile` places nodes and ranges in the file (fixes only over
   copied bytes). Nothing else maps a position.
@@ -487,9 +486,9 @@ Models to copy:
 
 - **Ported language packs:** `packs/python/`, `packs/typescript/`.
 - **Framework packs over a supported language:** `packs/node/`, `packs/next/`, `packs/react/`. New ports start in
-  `candidates/rules/` and ship once they pass the [conformance check's gate](../conformance/README.md#the-gate).
-- **Smallest pack:** `fixtures/packs/valid/`, with one example-proven rule and one ported rule.
-- **Planned-language pack:** `fixtures/packs/exemplar/`.
+  `candidates/rules/` and ship once they pass the [conformance check's gate](../conformance/README.md#the-gate),
+  translated to `.rerail`.
+- **Rerail's own rules, proven by examples and tests:** `packs/celery/`, `packs/alembic/`.
 
 ### A pack for a supported language
 
@@ -507,12 +506,17 @@ cp LICENSE packs/laravel/LICENSE
   "name": "@neralabs/rerail-pack-laravel",
   "version": "0.1.0",
   "license": "Apache-2.0",
+  "repository": { "type": "git", "url": "git+https://github.com/neralabs/rerail.git", "directory": "packs/laravel" },
   "files": ["pack.json", "rules", "LICENSE", "README.md"],
-  "peerDependencies": { "@neralabs/rerail": ">=0.1.0-0" },
+  "peerDependencies": { "@neralabs/rerail": ">=0.2.1-0" },
   "peerDependenciesMeta": { "@neralabs/rerail": { "optional": true } },
-  "publishConfig": { "access": "public" }
+  "publishConfig": { "access": "public" },
+  "rerail": { "core": "0.3.0" }
 }
 ```
+
+The core range starts at 0.2.1, the first core that reads a rule written in `.rerail`, and the rule below declares
+`.engine "0.3.0"`, so `rerail.core` is 0.3.0 ([package.json](pack-format.md#packagejson)).
 
 `packs/laravel/pack.json`:
 
@@ -528,7 +532,7 @@ cp LICENSE packs/laravel/LICENSE
   "rules": [
     {
       "id": "laravel-no-dd",
-      "document": "rules/laravel-no-dd.json",
+      "document": "rules/laravel-no-dd.rerail",
       "title": "No dd() or dump() calls",
       "group": "Laravel",
       "examples": {
@@ -540,32 +544,51 @@ cp LICENSE packs/laravel/LICENSE
 }
 ```
 
-`packs/laravel/rules/laravel-no-dd.json` is a code rule (`rerail.policy/v1`, see the
-[code-rule DSL reference](code-rule-dsl-reference.html)). Its `id` matches `pack.json` and its file name. Rule ids
-are lowercase letters, digits and dashes, in one style for every pack ([rule ids](pack-format.md#packjson)).
+`packs/laravel/rules/laravel-no-dd.rerail` is the rule, written in `.rerail` ([writing rules](writing-rules.md),
+[rules written in .rerail](pack-format.md#rules-written-in-rerail)). Its `.policy` id matches `pack.json` and its file
+name. Rule ids are lowercase letters, digits and dashes, in one style for every pack
+([rule ids](pack-format.md#packjson)). `php_call` comes from core's PHP library, `php/names.rerail`. A rule that ports
+no tool carries `.test` blocks as well as its `pack.json` examples (check 2).
 
-```json
-{
-  "format": "rerail.policy/v1",
-  "id": "laravel-no-dd",
-  "revision": 1,
-  "mode": "steer",
-  "description": "A call to Laravel's dd() or dump() debugging helper.",
-  "scope": { "include": ["app/**/*.php", "routes/**/*.php"], "exclude": [] },
-  "clauses": [
-    {
-      "id": "no-dd",
-      "forbid": { "ast": { "language": "php", "rule": { "kind": "function_call_expression", "has": { "field": "function", "regex": "^(dd|dump)$" } } } },
-      "violation": { "anchor": "witness.span", "code": "LARAVEL-NO-DD", "message": "Remove dd()/dump() before committing" }
-    }
-  ]
-}
+```rerail
+.policy "laravel-no-dd" revision 1
+.engine "0.3.0"
+.description "Remove dd() and dump() calls from application code; they leak debug output to users."
+.language php
+.mode steer
+.scope include "app/**/*.php", "routes/**/*.php"
+
+#include "php/names.rerail"
+
+.violation DebugCall(at: node) code "LARAVEL-NO-DD" "Remove this dd() or dump() call before committing."
+DebugCall(c) :- php_call(c, x), (x = "dd" ; x = "dump").
+
+.test caught exactly
+    .fixture "app/Http/Controllers/UserController.php" ```
+        <?php
+        function show($user) {
+            dd($user);
+        }
+        ```
+    .expect "LARAVEL-NO-DD" at "app/Http/Controllers/UserController.php":3
+.end
+
+.test passes exactly
+    .fixture "app/Http/Controllers/UserController.php" ```
+        <?php
+        function show($user) {
+            return view('user', ['user' => $user]);
+        }
+        ```
+.end
 ```
 
 Add a `README.md` saying what the pack covers. Then record the new workspace and run the contract:
 
 ```sh
 npm install --package-lock-only --ignore-scripts   # packs/* are npm workspaces: package-lock.json lists each
+npm run generate:packs                             # core's pack list names every published pack (check 7)
+rerail rules test packs/laravel/rules/laravel-no-dd.rerail
 npx vitest run test/engine/catalog/packs -t "pack laravel"
 ```
 
@@ -581,17 +604,13 @@ npx changeset   # pick @neralabs/rerail-pack-laravel, choose the bump, write the
 
 Every rule needs proof: `examples` (one caught, one that passes, each `path` inside the rule's scope) or a port entry
 (below). Each check and rule is one test. A failure names the rule and file, for example
-`laravel-no-dd: the caught example (app/Http/Controllers/UserController.php) produces no LARAVEL-NO-DD violation`.
+`laravel-no-dd: the caught example (app/Http/Controllers/UserController.php) produces no LARAVEL-NO-DD finding`.
 
 ### A pack for a planned language
 
-Use the same files, with rules whose `language` is `planned` or that read a `not-supported-yet` capability.
-
-The pack lands: its checks pass, and each such rule's test is skipped as `not supported yet` with the engine's reason,
-for example ``/clauses/0/forbid/ast/language: `exemplar` is not supported yet``. Write `examples` now: checks 3 and 4
-run them once core reads the language. Any other compile error fails check 1 today.
-
-`fixtures/packs/exemplar/` is a complete example for the test-only planned language.
+A `.rerail` rule runs only over a language core supports. For a `planned` one the engine runs nothing (`unsupported
+corpus language`), so the rule's examples give no finding and its `.test` blocks fail (check 3). Write the pack's rules
+once core supports the language ([status lifecycle](#status-lifecycle)).
 
 ### A ported pack
 
@@ -615,10 +634,11 @@ is a tool-pack, `upstream/<tool>/`, with its own pack data ([pack data](pack-for
 **`conformance.json`**, per ported rule: its `upstream` tool and rule, `id` (the rule's own), `policy` (its
 document), how findings compare (`line` or `line+column`) and the capabilities it exercises.
 
-- A port's clauses report the upstream rule's code.
+- A port reports the upstream rule's code.
 - Every declared capability needs a ported rule or an `exemptCapabilities` entry with evidence.
 - New ports start as candidates under `candidates/rules/`
-  ([candidates and promotion](../conformance/README.md#candidates-and-promotion)).
+  ([candidates and promotion](../conformance/README.md#candidates-and-promotion)), and are translated to `.rerail`
+  before they ship.
 
 **`upstream/<tool>/`:** each recipe is one module per pack, listed in `scripts/pack-data/recipes/index.ts`.
 

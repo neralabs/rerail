@@ -65,8 +65,8 @@ export function e2eInstalledPackReads(root) {
 /**
  * Each gated filter of ci.yml's `changes` job: the jobs it skips, the entry points of what they run (globs, every one
  * of which must match a file), and files they read at runtime that no import reaches (a list, or a function of the
- * repository root). The tools job's conformance steps are gated by `conformance` too; its script tests and reference
- * examples run on every pull request.
+ * repository root). The tools job's conformance steps are gated by `conformance` too; the scripts job's tests run on
+ * every pull request.
  */
 export const GROUPS = {
   conformance: {

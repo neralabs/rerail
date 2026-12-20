@@ -4,13 +4,13 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { parseRuleDraft, runRuleDraftCommand, testRerailRuleFile, testRuleDraft } from "../../src/cli/rule-draft.js";
-import { CLAUSE_KINDS, LANGUAGE_REGISTRY } from "../../src/engine/index.js";
+import { runRuleDraftCommand, testRerailRuleFile } from "../../src/cli/rule-draft.js";
+import { LANGUAGE_REGISTRY } from "../../src/engine/index.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 
 /**
- * The `/rerail-create` skill (`skills/rerail-create/`): every rule draft it shows the agent is a fenced `rerail draft` or
- * `json draft` block, and each one must be valid with every case or test right, as `rerail rules test` would report it.
+ * The `/rerail-create` skill (`skills/rerail-create/`): every rule draft it shows the agent is a fenced `rerail draft`
+ * block, a `.rerail` rule, and each one must be valid with every test passing, as `rerail rules test` would report it.
  * Its Markdown links must resolve. The drafts of the guides in `docs/`, which people copy, are held to the same bar.
  */
 
@@ -25,19 +25,13 @@ async function markdownFiles(directory: string): Promise<string[]> {
 const files = await markdownFiles(SKILL);
 const texts = new Map(await Promise.all(files.map(async file => [file, await readFile(file, "utf8")] as const)));
 
-/** Each fenced `<format> draft` block of a file, by format: `json draft`, `rerail draft`. */
+/** Each fenced `<format> draft` block of a file, by format (`rerail draft`), so a draft in another format is found too. */
 function draftBlocksOf(name: string, text: string): Array<{ name: string; format: string; text: string }> {
   return [...text.matchAll(/^```(\S+) draft\n([\s\S]*?)^```$/gmu)].map((match, index) => ({ name: `${name} #${index + 1}`, format: match[1]!, text: match[2]! }));
 }
 
-function jsonDrafts(blocks: Array<{ name: string; format: string; text: string }>): Array<{ name: string; json: string }> {
-  return blocks.filter(block => block.format === "json").map(block => ({ name: block.name, json: block.text }));
-}
-
 const draftBlocks = [...texts].flatMap(([file, text]) => draftBlocksOf(file.slice(SKILL.length + 1), text));
 const guideBlocks = (await Promise.all(GUIDES.map(async name => draftBlocksOf(`docs/${name}`, await readFile(resolve("docs", name), "utf8"))))).flat();
-const drafts = jsonDrafts(draftBlocks);
-const guideDrafts = jsonDrafts(guideBlocks);
 const rerailDrafts = draftBlocks.filter(draft => draft.format === "rerail");
 const guideRerailDrafts = guideBlocks.filter(draft => draft.format === "rerail");
 
@@ -63,20 +57,16 @@ afterAll(async () => {
 });
 
 describe("rerail-create skill drafts", () => {
-  // Code rules are drafted in .rerail (the `rerail draft` blocks below); JSON is kept for what .rerail cannot do yet, such
-  // as a rule over the agent's commands.
-  it("holds a conversation rule's draft", () => {
-    expect(drafts.map(draft => (JSON.parse(draft.json) as { kind: string }).kind)).toContain("conversation");
+  // A rule is written in .rerail, never JSON: an agent copies the format a draft shows it, and a person copies a guide's.
+  it("drafts every rule in .rerail, in the skill and in the guides", () => {
+    expect(rerailDrafts).not.toEqual([]);
+    expect([...draftBlocks, ...guideBlocks].filter(draft => draft.format !== "rerail").map(draft => draft.name)).toEqual([]);
   });
 
-  it.each([...drafts, ...guideDrafts])("$name is valid and every case is right", async ({ json }) => {
-    const report = await testRuleDraft(parseRuleDraft(JSON.parse(json)), repo);
-    expect(report.valid).toBe(true);
-    // `rules add` refuses a rule without a title, so a draft people copy must carry one.
-    expect(report.refusal).toBeUndefined();
-    expect(report.cases.filter(result => !result.ok)).toEqual([]);
-    expect(report.cases.filter(result => result.expected === "caught").length).toBeGreaterThanOrEqual(1);
-    expect(report.cases.filter(result => result.expected === "passed").length).toBeGreaterThanOrEqual(2);
+  it("teaches no JSON rule format", () => {
+    for (const [file, text] of texts) {
+      expect(text, file).not.toMatch(/rerail\.policy\/v1|draft\.json|```json\b/u);
+    }
   });
 });
 
@@ -92,6 +82,7 @@ describe("rerail-create skill", () => {
     expect(skill).toContain("rerail rules test <tmp>/<name>.rerail");
     expect(skill).toContain("rerail rules add <tmp>/<name>.rerail");
     expect(skill).toContain("Add this rule?\n     1. Yes, add it\n     2. Change something\n     3. Show me the rule\n     4. Cancel");
+    expect(section("Never")).toContain("- Write a rule in JSON. Every rule you write or change is a `.rerail` file.");
   });
 
   it("writes new rules from Suggest and Write into .rerail/rules/ only, keeping rules add for Tune and Scope", () => {
@@ -147,8 +138,8 @@ describe("rerail-create skill", () => {
 });
 
 /**
- * The rule file types `rerail rules add` stores, read from its own `--help` usage line (`<draft.json>`, or
- * `<draft.json | rule.rerail>` once it takes `.rerail`), as extensions.
+ * The rule file types `rerail rules add` documents, read from its own `--help` usage line (`<rule.rerail>`), as
+ * extensions.
  */
 async function ruleAddFormats(): Promise<string[]> {
   let help = "";
@@ -181,7 +172,7 @@ describe("rerail-create skill, the rule format it teaches", () => {
     expect(report.testsNotRun).toBeUndefined();
     const tests = report.tests ?? [];
     expect(tests.filter(result => result.status !== "pass")).toEqual([]);
-    // As a JSON draft needs caught and passed cases: a test where the rule reports, and one where it reports nothing.
+    // A test where the rule reports, and one where it reports nothing.
     expect(tests.some(result => result.findings.length > 0)).toBe(true);
     expect(tests.some(result => result.findings.length === 0)).toBe(true);
   }, 120_000);
@@ -253,7 +244,7 @@ describe("rerail-create skill, the languages it names", () => {
   });
 
   it("lists every language as a value of a rule's language", () => {
-    const values = passage(/`language`\) is set to ([\s\S]*?)\.\n/u, "the language values a rule sets");
+    const values = passage(/rule's `\.language` is set to ([\s\S]*?)\.\n/u, "the language values a rule sets");
     expect([...values.matchAll(/`([^`]+)`/gu)].map(match => match[1]!).sort()).toEqual(ids(ruleLanguages));
   });
 
@@ -263,16 +254,6 @@ describe("rerail-create skill, the languages it names", () => {
 });
 
 describe("rerail-create skill, what a rule can check", () => {
-  const codeRules = texts.get(join(SKILL, "references", "code-rules.md"))!;
-
-  // A JSON clause kind the engine adds, or drops, has to be named here, as the languages are: the skill once taught only
-  // `forbid`, and agents dropped rules the engine could check across files.
-  it("names exactly the engine's JSON clause kinds", () => {
-    const bullet = /^- \*\*Clause kinds\.\*\* ([\s\S]*?)\n(?=- |\n)/mu.exec(codeRules)?.[1];
-    if (bullet === undefined) throw new Error("references/code-rules.md no longer has its Clause kinds bullet: point this test at the text that names them now");
-    expect([...bullet.matchAll(/`([^`]+)`/gu)].map(match => match[1]!).sort()).toEqual([...CLAUSE_KINDS].sort());
-  });
-
   it("drafts a .rerail rule that reads one file against another", () => {
     const acrossFiles = rerailDrafts.filter(draft => /\bdoc\(/u.test(draft.text) && /(?:^|[\s,])!\w+\(|count : \{/mu.test(draft.text));
     expect(acrossFiles.map(draft => draft.name)).not.toEqual([]);

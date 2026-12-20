@@ -258,12 +258,13 @@ describe("/rerail-create", () => {
     expect(sent[0]).toContain("\"use design tokens, not hex colours\"");
     // The session's own launcher, as one POSIX shell word: OMP and Pi run Git Bash on Windows.
     const cli = shellWord("posix", join(resolve("."), "dist", "cli", "cli.js"));
-    expect(sent[0]).toContain(`${cli} rules test <rule.rerail | draft.json> --json`);
+    expect(sent[0]).toContain(`${cli} rules test <rule.rerail> --json`);
     expect(sent[0]).toContain("Add this rule?");
-    expect(sent[0]).toContain(`${cli} rules add <rule.rerail | draft.json>`);
+    expect(sent[0]).toContain(`${cli} rules add <rule.rerail>`);
     // `rules add` refuses a new rule, so a new rule goes into the repo's .rerail/rules/, as the skill's Write and Suggest do.
     expect(sent[0]).toContain("write it into this repo's `.rerail/rules/` only after they say yes");
     expect(sent[0]).toContain("A new rule is a file in `.rerail/rules/`, never `rules add`");
+    expect(sent[0]).toContain("Every rule is a `.rerail` file: never write a rule in JSON.");
     expect(sent[0]).toContain("Rules from Suggest: list the ones that pass and ask once before writing them there.");
     expect(sent[0]).toContain("list the ones that pass, and write them into `.rerail/rules/` once the person says yes.");
     expect(sent[0]).not.toContain("run `rules add` once it passes");
