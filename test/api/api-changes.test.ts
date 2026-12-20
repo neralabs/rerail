@@ -87,10 +87,13 @@ async function partsRead(stream: ReturnType<typeof messagesOf>, reads: number): 
   return last;
 }
 
-// Issue #1500: each of these cases waits for the stream's next message within the case's time limit, which a busy
-// machine exceeds now and then. Each runs again once (docs/testing.md, "Known flakes: one retry, until the fix"); the
-// pull request that fixes #1500 removes the retries.
-const KNOWN_FLAKE = { retry: 1 };
+/**
+ * A child-process writer (`node --import tsx`) or Merge Assist hook command plus git setup can exceed Vitest's 5 s
+ * default on a loaded machine (Issue #1500), even when the stream answers immediately once the commit lands.
+ */
+const CHILD_PROCESS_TIMEOUT_MS = 30_000;
+/** Per-message wait bound inside Merge Assist stream tests so a missing event fails clearly before the case timeout. */
+const STREAM_EVENT_BOUND_MS = 10_000;
 
 describe("the daemon's change stream (GET /api/changes)", () => {
   let root: string;
@@ -105,7 +108,6 @@ describe("the daemon's change stream (GET /api/changes)", () => {
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-changes-"));
     process.env.RERAIL_HOME = join(root, "home");
-    installPack("complexity");
     databasePath = join(root, "rerail.sqlite");
     database = openRerailDatabase(databasePath);
     stores = new DatabaseApiStores(databasePath, {
@@ -169,7 +171,7 @@ describe("the daemon's change stream (GET /api/changes)", () => {
     await stream.stop();
   });
 
-  it("sends a new token when another process commits through Rerail's own opener and closes it, as a CLI command does", KNOWN_FLAKE, async () => {
+  it("sends a new token when another process commits through Rerail's own opener and closes it, as a CLI command does", async () => {
     // On Linux and macOS the watch hears the commit's write of the write-ahead log; on Windows, where a commit that does
     // not wait for the disk gives no notice, it hears the writer close the log at its end.
     const other = await startWriter();
@@ -183,9 +185,9 @@ describe("the daemon's change stream (GET /api/changes)", () => {
     } finally {
       await stream.stop();
     }
-  });
+  }, CHILD_PROCESS_TIMEOUT_MS);
 
-  it("sends a new token by the next beat when another process commits and keeps the database open", KNOWN_FLAKE, async () => {
+  it("sends a new token by the next beat when another process commits and keeps the database open", async () => {
     // On Windows no notice comes for such a commit: the beat reads the version, which every other connection's commit
     // moves. The folder watches here report nothing, as Windows' does for it, so the case shows the beat on every system:
     // on Linux and macOS the watch hears the commit before the beat.
@@ -203,7 +205,7 @@ describe("the daemon's change stream (GET /api/changes)", () => {
       await stream.stop();
       silent.close();
     }
-  });
+  }, CHILD_PROCESS_TIMEOUT_MS);
 
   it("sends a new token when another connection of the daemon's process commits a record, as a hook's records do", async () => {
     // The record writer tells the feed itself: on Windows the folder's watch hears nothing of a commit that does not wait
@@ -224,7 +226,7 @@ describe("the daemon's change stream (GET /api/changes)", () => {
     }
   });
 
-  it("sends nothing for a checkpoint that copies the write-ahead log into the database, which commits nothing", KNOWN_FLAKE, async () => {
+  it("sends nothing for a checkpoint that copies the write-ahead log into the database, which commits nothing", async () => {
     // The folder's notices come as the test says, so the checkpoint's are heard alone, before any commit. A passive
     // checkpoint, as SQLite runs after commits, leaves the log's header as it was, so no reader's version moves.
     const folder = drivenWatch();
@@ -250,7 +252,7 @@ describe("the daemon's change stream (GET /api/changes)", () => {
     }
   });
 
-  it("tells a conflict event of the Merge Assist the stores answer with as a conflicts message", KNOWN_FLAKE, async () => {
+  it("tells a conflict event of the Merge Assist the stores answer with as a conflicts message", async () => {
     let conflictsChanged: ((checkoutPath: string) => void) | undefined;
     // Only the conflict events are read here; the stores call nothing else of it unless a Merge Assist route runs.
     const mergeAssist = {
@@ -296,14 +298,25 @@ describe("the daemon's change stream (GET /api/changes)", () => {
   });
 
   it("sends a new token when a pack is removed, with no beat: the packs' folders are watched", async () => {
+    installPack("complexity");
     const stream = await open();
-    const first = await stream.next();
+    try {
+      const first = await stream.next();
 
-    uninstallPack("complexity");
+      uninstallPack("complexity");
 
-    expect((await stream.next()).data).not.toBe(first.data);
-    await stream.stop();
-  });
+      // On macOS, FSEvents can deliver a pre-watch install event on `packs` or `packs/node_modules` before the removal
+      // event, emitting the initial token once or twice before the changed token arrives.
+      let moved: string | undefined;
+      for (let message = 0; message < 3; message += 1) {
+        const { data } = await stream.next();
+        if (data !== first.data) { moved = data; break; }
+      }
+      expect(moved).toBeDefined();
+    } finally {
+      await stream.stop();
+    }
+  }, CHILD_PROCESS_TIMEOUT_MS);
 
   it("sends a new token at the beat after a pack linked from a folder changed its pack.json, which no watch hears", async () => {
     const copy = thirdPartyPack(join(root, "copies"), "@acme/rerail-pack-lint", "lint");
@@ -463,7 +476,7 @@ describe("the daemon's change stream (GET /api/changes)", () => {
       const stream = messagesOf(await createRerailApi(daemonStores, operations, { version: "0.0.0-test" }).request("/api/changes"));
       // A wait of its own, under the case's: a commit the stream never hears fails here, not at the case's timeout.
       const within = async <T>(waiting: Promise<T>): Promise<T | string> =>
-        await Promise.race([waiting, new Promise<string>(resolve => setTimeout(resolve, 2_000, "nothing within 2 s"))]);
+        await Promise.race([waiting, new Promise<string>(resolve => setTimeout(resolve, STREAM_EVENT_BOUND_MS, "nothing within bound"))]);
       // The next token other than `token`: the conflict's note wait (1 s) may end before the command does and send the
       // same token again, in a `conflicts` message.
       const nextToken = async (token: string): Promise<string> => {
@@ -485,7 +498,7 @@ describe("the daemon's change stream (GET /api/changes)", () => {
         await mergeAssist.stop();
         daemonStores.close();
       }
-    });
+    }, CHILD_PROCESS_TIMEOUT_MS);
 
     it("sends a new token at the beat after gh's hosts file moved, while Merge Assist is on for the checkout's GitHub repository", async () => {
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -499,23 +512,23 @@ describe("the daemon's change stream (GET /api/changes)", () => {
       // Each wait within a bound of its own, under the case's: a sign-in stamp the stream does not read fails here, not at
       // the case's timeout.
       const within = async <T>(waiting: Promise<T>): Promise<T | string> =>
-        await Promise.race([waiting, new Promise<string>(resolve => setTimeout(resolve, 2_000, "nothing within 2 s"))]);
+        await Promise.race([waiting, new Promise<string>(resolve => setTimeout(resolve, STREAM_EVENT_BOUND_MS, "nothing within bound"))]);
       try {
         // The checkout's files and gh's sign-in, each read once at the start.
         const read = await within(partsRead(stream, 2));
-        expect(read).not.toBe("nothing within 2 s");
+        expect(read).not.toBe("nothing within bound");
 
         // `gh auth logout` rewrites the hosts file, so its stamp moves.
         github.options.signInStamp = "after gh auth logout";
         await vi.advanceTimersByTimeAsync(BEAT_MS);
 
-        expect(await within(movedFrom(stream, (read as Message).data))).not.toBe("nothing within 2 s");
+        expect(await within(movedFrom(stream, (read as Message).data))).not.toBe("nothing within bound");
       } finally {
         await stream.stop();
         signedIn.close();
         await mergeAssist.stop();
       }
-    });
+    }, CHILD_PROCESS_TIMEOUT_MS);
 
     it("reads the checkout's files at each beat while a stat of gh's hosts file never answers", async () => {
       vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
@@ -529,20 +542,20 @@ describe("the daemon's change stream (GET /api/changes)", () => {
       // Each wait within a bound of its own, under the case's: files read behind the stalled stat fail here, not at the
       // case's timeout.
       const within = async <T>(waiting: Promise<T>): Promise<T | string> =>
-        await Promise.race([waiting, new Promise<string>(resolve => setTimeout(resolve, 2_000, "nothing within 2 s"))]);
+        await Promise.race([waiting, new Promise<string>(resolve => setTimeout(resolve, STREAM_EVENT_BOUND_MS, "nothing within bound"))]);
       try {
         const first = await within(filesRead(stream));
-        expect(first).not.toBe("nothing within 2 s");
+        expect(first).not.toBe("nothing within bound");
 
         writeFileSync(join(checkout, ".rerail", "rules", "local.json"), "{}\n");
         await vi.advanceTimersByTimeAsync(BEAT_MS);
 
-        expect(await within(movedFrom(stream, (first as Message).data))).not.toBe("nothing within 2 s");
+        expect(await within(movedFrom(stream, (first as Message).data))).not.toBe("nothing within bound");
       } finally {
         await stream.stop();
         stalled.close();
       }
-    });
+    }, CHILD_PROCESS_TIMEOUT_MS);
   });
 
   it("reads nothing of Merge Assist's at the stream's start or its beats while its experiment is off", async () => {
