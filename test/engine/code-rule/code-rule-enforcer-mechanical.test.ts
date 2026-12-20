@@ -20,6 +20,7 @@ import type { CodeRuleEdit, SteerMetadata } from "../../../src/engine/code-rule/
 import type { CodeRuleDslCatalog, RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { AUDIT_MAX_SOURCE_BYTES, MAX_SOURCE_BYTES, modulePath, NativeCodeRuleEnforcer } from "../../../src/engine/code-rule/code-rule-enforcer.js";
 import { SOURCE_LANGUAGES } from "../../../src/engine/code-rule/code-rule-languages.js";
+import * as generatedLines from "../../../src/engine/code-rule/edit-findings/generated-lines.js";
 import { bundledCodeRuleDslDirectory } from "../../../src/engine/code-rule/code-rule-compile.js";
 import { type CodeRule, codeRuleSchema } from "../../../src/engine/code-rule/code-rule-schema.js";
 import type { RuleMode } from "../../../src/engine/catalog/rule-mode.js";
@@ -1372,11 +1373,11 @@ describe("mechanical code rule regressions", () => {
   // edits after it are finished as with no throw, and the revision goes out once the last is recorded.
   it("fails only the log edit whose findings could not be read in a check of several, and answers with every other", async () => {
     const { root, enforcer } = await fixture({ codeRules: [needleBudgetRule(), modeCodeRule("test:gamma", "GAMMA", "log")] });
-    const edits = [...LOGGED, "api/z_other.py"].map(path => {
-      const edit: CodeRuleEdit = { path, language: "python", generatedText: "GAMMA\n" };
-      // A log audit selects findings from its own edit, without asking the runtime about dropped steers.
-      if (path !== "api/l2.py") return edit;
-      return { ...edit, get previousReadError(): never { throw new Error("cannot tell which lines changed"); } };
+    const edits = [...LOGGED, "api/z_other.py"].map((path): CodeRuleEdit => ({ path, language: "python", generatedText: "GAMMA\n" }));
+    const select = generatedLines.editViolations;
+    const selection = vi.spyOn(generatedLines, "editViolations").mockImplementation((...args) => {
+      if (args[1].path === "api/l2.py") throw new Error("cannot tell which lines changed");
+      return select(...args);
     });
     try {
       for (const { path } of edits) await writeFile(join(root, path), "GAMMA\n");
@@ -1390,7 +1391,10 @@ describe("mechanical code rule regressions", () => {
       expect(status.failures.map(failure => failure.path).toSorted()).toEqual(["api/a_own.py", "api/l2.py"]);
       expect(status.failures.find(failure => failure.path === "api/l2.py")).toMatchObject({ stage: "evaluate", message: "cannot tell which lines changed" });
       expect(status.violations.map(violation => violation.path).toSorted()).toEqual(["api/l0.py", "api/l1.py", "api/l3.py", "api/l4.py", "api/z_other.py"]);
-    } finally { await enforcer.close(); }
+    } finally {
+      selection.mockRestore();
+      await enforcer.close();
+    }
   });
 
   // A check of several where the runtime refuses the tool call's steer: as `#check` does for one edit, the failure is

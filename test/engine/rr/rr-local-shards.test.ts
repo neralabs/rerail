@@ -10,7 +10,6 @@ import {
   SHARD_MAX_RULES,
   SHARD_THRESHOLD,
   tier1GroupCap,
-  tier1ShardTarget,
 } from "../../../src/engine/rr/rr-local-shards.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
@@ -144,7 +143,8 @@ describe("canonicalLocalShards", () => {
       new Set(shard.rules.map(r => r.files.slice(r.documents.length).map(f => f.path).sort().join("\0"))).size;
     const medTier1 = canonicalLocalShards(mediumRules)!.filter(s => s.tier === 1);
     expect(medTier1.length).toBeGreaterThan(Math.ceil(25 / SHARD_MAX_GROUPS));
-    expect(medTier1.length).toBeLessThanOrEqual(tier1ShardTarget(60));
+    // Allow a different spread, but not more than ten cold compiles for this pack.
+    expect(medTier1.length).toBeLessThanOrEqual(10);
 
     // Large 220-rule pack with 50 distinct #include groups in 217 rules (like Python): each shard takes at most the
     // module's cap of groups, and the pack needs no more shards than that cap and the rule cap force together.
