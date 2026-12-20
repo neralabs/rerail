@@ -169,7 +169,7 @@ function editableCodeRules(initial: readonly CodeRule[]) {
   };
 }
 
-async function fixture({ codeRules = [needleCodeRule(1)], undelivered, revised, drops, ...options }: {
+async function fixture({ codeRules = [needleCodeRule(1)], revised, drops, ...options }: {
   drops?: ReturnType<typeof droppedSteers>;
   scope?: "repository" | "touched-files" | "ai-output";
   mode?: "steer" | "log";
@@ -177,8 +177,6 @@ async function fixture({ codeRules = [needleCodeRule(1)], undelivered, revised, 
   codeRules?: readonly CodeRule[];
   timingLog?: (line: string) => void;
   steerShell?: "posix" | "git-bash" | "powershell";
-  /** The runtime's answer to whether a path's steer was dropped before delivery (`RuleSteerDelivery.undelivered`). */
-  undelivered?: (sessionId: string, path: string) => boolean;
   /** The runtime's side of a revised source's steers (`RuleSteerDelivery.revised`). */
   revised?: (sessionId: string, revision: number, paths: readonly string[]) => readonly string[];
 } = {}) {
@@ -192,7 +190,7 @@ async function fixture({ codeRules = [needleCodeRule(1)], undelivered, revised, 
   const requestSteer = vi.fn(async (_sessionId: string, _delivery: "steer", _content: string, _metadata?: SteerMetadata) => undefined);
   const enforcer = new NativeCodeRuleEnforcer(catalog, {
     workspaceRoot: root,
-    steerDelivery: { requestSteer, ...drops, ...(undelivered === undefined ? {} : { undelivered }), ...(revised === undefined ? {} : { revised }) },
+    steerDelivery: { requestSteer, ...drops, ...(revised === undefined ? {} : { revised }) },
     ...options,
   });
   return { root, catalog, enforcer, requestSteer, rules };
@@ -1373,24 +1371,24 @@ describe("mechanical code rule regressions", () => {
   // The same check of several, where reading one log edit's findings throws: that edit alone is recorded failed, the
   // edits after it are finished as with no throw, and the revision goes out once the last is recorded.
   it("fails only the log edit whose findings could not be read in a check of several, and answers with every other", async () => {
-    const undelivered = (_sessionId: string, path: string): boolean => {
-      if (path === "api/l2.py") throw new Error("the runtime could not answer");
-      return false;
-    };
-    const { root, enforcer } = await fixture({ codeRules: [needleBudgetRule(), modeCodeRule("test:gamma", "GAMMA", "log")], undelivered });
-    const logged = [...LOGGED, "api/z_other.py"];
+    const { root, enforcer } = await fixture({ codeRules: [needleBudgetRule(), modeCodeRule("test:gamma", "GAMMA", "log")] });
+    const edits = [...LOGGED, "api/z_other.py"].map(path => {
+      const edit: CodeRuleEdit = { path, language: "python", generatedText: "GAMMA\n" };
+      // A log audit selects findings from its own edit, without asking the runtime about dropped steers.
+      if (path !== "api/l2.py") return edit;
+      return { ...edit, get previousReadError(): never { throw new Error("cannot tell which lines changed"); } };
+    });
     try {
-      for (const path of logged) await writeFile(join(root, path), "GAMMA\n");
+      for (const { path } of edits) await writeFile(join(root, path), "GAMMA\n");
       await enforcer.openWorkspace("fails-partway");
-      await enforcer.auditGeneratedEdits("fails-partway", {
-        revision: 1, checkpoints: ["edit"], mode: "log", edits: logged.map(path => ({ path, language: "python" as const, generatedText: "GAMMA\n" })),
-      });
+      await enforcer.auditGeneratedEdits("fails-partway", { revision: 1, checkpoints: ["edit"], mode: "log", edits });
       await enforcer.auditGeneratedEdits("fails-partway", {
         revision: 2, checkpoints: ["edit"], edits: [{ path: "api/a_own.py", language: "python", readError: "EACCES: permission denied" }],
       });
       const status = await settled(enforcer);
       // The last log edit is finished first in the unreadable edit's place, then the others in the order they came.
       expect(status.failures.map(failure => failure.path).toSorted()).toEqual(["api/a_own.py", "api/l2.py"]);
+      expect(status.failures.find(failure => failure.path === "api/l2.py")).toMatchObject({ stage: "evaluate", message: "cannot tell which lines changed" });
       expect(status.violations.map(violation => violation.path).toSorted()).toEqual(["api/l0.py", "api/l1.py", "api/l3.py", "api/l4.py", "api/z_other.py"]);
     } finally { await enforcer.close(); }
   });
