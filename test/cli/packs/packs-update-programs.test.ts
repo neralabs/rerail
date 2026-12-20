@@ -49,3 +49,22 @@ it("prepares an installed pack with no program stored for this engine, as `rerai
   expect(await runPacksCommand(["remove", "python"], () => "", store)).toBe(0);
   expect(readdirSync(images)).toEqual([]);
 });
+
+it("prepares the programs of the repository `rerail packs add` adds a pack to", { timeout: PACK_RULE_TIMEOUT }, async () => {
+  vi.stubEnv("RERAIL_HOME", home);
+  const repo = join(home, "added");
+  mkdirSync(repo);
+  setUpTestRepository(repo);
+  prepares.mockClear();
+  // Run in the repository's checkout, as a person adds a pack there.
+  const cwd = vi.spyOn(process, "cwd").mockReturnValue(repo);
+  const printed = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  try {
+    const pack = pythonPackOf(join(home, "python-added"), ["bandit-b307-eval"]);
+    expect(await runPacksCommand(["add", pack], () => "", linkingPackStore(home, {}))).toBe(0);
+    expect(prepares.mock.calls).toEqual([[join(home, "rerail.sqlite"), repo, home]]);
+  } finally {
+    printed.mockRestore();
+    cwd.mockRestore();
+  }
+});

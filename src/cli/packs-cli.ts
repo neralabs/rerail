@@ -638,9 +638,9 @@ function placementLines(placement: Placement, { args, home, cwd, others }: { arg
  * database is made. A coding agent's session adds to the repository it runs in, as `rules add` does, and changes no
  * other set-up repository. Returns what `rerail packs add` prints of it, and the problem when the database could not
  * be read or written (`SQLITE_BUSY` past its wait while another Rerail process writes, say); `args` are the
- * command's, for the person to run.
+ * command's, for the person to run. `added`: the checkout of each repository it added a pack to (`addedRoots`).
  */
-function addToCheckout(packs: readonly NamedPack[], args: readonly string[], home: string, cwd: string, session = agentSession()): { lines: string[]; problem?: string } {
+function addToCheckout(packs: readonly NamedPack[], args: readonly string[], home: string, cwd: string, session = agentSession()): { lines: string[]; problem?: string; added?: readonly string[] } {
   if (packs.length === 0) return { lines: [] };
   const databasePath = join(home, RERAIL_DATABASE_FILE);
   if (!existsSync(databasePath)) return { lines: [NO_DATABASE_LINE] };
@@ -651,7 +651,20 @@ function addToCheckout(packs: readonly NamedPack[], args: readonly string[], hom
     return { lines: [], problem: notAddedProblem(error) };
   }
   const others = placements.length > 1;
-  return { lines: placements.flatMap(placement => placementLines(placement, { args, home, cwd, others })) };
+  return { lines: placements.flatMap(placement => placementLines(placement, { args, home, cwd, others })), added: addedRoots(placements) };
+}
+
+/**
+ * The checkout of each repository `placements` added a pack to: the repository's packs together, or its settings of the
+ * pack added, can make another program than installation stored, which `add` then prepares there, as set-up does.
+ */
+function addedRoots(placements: readonly Placement[]): string[] {
+  return placements.flatMap(placement => "checkouts" in placement && "adding" in placement.added && placement.added.adding.length > 0 ? [placement.checkouts[0].checkoutPath] : []);
+}
+
+/** Prepares the programs of each checkout of `roots` in `home` (`prepareCheckoutPrograms`), one after another. */
+async function prepareAdded(home: string, roots: readonly string[] | undefined): Promise<void> {
+  for (const root of roots ?? []) await prepareCheckoutPrograms(join(home, RERAIL_DATABASE_FILE), root, home);
 }
 
 /**
@@ -673,6 +686,7 @@ async function add(args: readonly string[], usage: () => string, store: PackStor
   const here = addToCheckout(namedPacks(specs, catalog), args, store.home, process.cwd());
   write([...installedLines(store.home), ...mergedPackLines(added.merged), ...warnings, ...here.lines]);
   if (here.problem !== undefined) throw new Error(here.problem);
+  await prepareAdded(store.home, here.added);
   const leftOut = leftOutNamedPacks(specs, catalog);
   if (leftOut.length > 0) throw new Error(leftOut.join("\n"));
   return 0;
