@@ -71,6 +71,8 @@ import {
 import { recordedRuleCatalog, WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleOrigin, worktreeRulesDirectory } from "../engine/catalog/worktree-pack.js";
 import { rerailRuleFiles } from "../engine/catalog/rerail-rules/rerail-rule.js";
 import { type BudgetStop, budgetStops, clearBudgetStops, repositoryOf, ruleFingerprint } from "../engine/rr/rr-over-budget.js";
+import { prepareCheckoutPrograms } from "../engine/rr/programs/rr-checkout-programs.js";
+import { defaultRerailHome } from "../engine/storage/rerail-home.js";
 import { checkouts, libraryRules, repositories, ruleAttachments, ruleSettings, RULE_KINDS } from "../engine/storage/schema.js";
 import { ruleKindOf, type RuleDocument } from "../engine/catalog/rule-store.js";
 import { ApiError, defineOperation, writtenWhenFree, type Operation, type RerailApiStores } from "./operation.js";
@@ -859,6 +861,34 @@ async function mainCheckout<C extends { readonly checkoutPath: string; readonly 
   return undefined;
 }
 
+/**
+ * `operation`, which writes a repository's rule settings, preparing once it has answered the programs the target's
+ * checkout on disk runs with them (`prepareCheckoutPrograms`), as set-up and `rerail packs calibrate` do: a setting
+ * that turns a pack rule off or sets its options makes another program, which the next session's first edit there
+ * would otherwise prepare on its deadline. The answer does not wait for it.
+ */
+function preparingPrograms(operation: Operation): Operation {
+  return {
+    ...operation,
+    handler: async (stores, input, caller) => {
+      const answer = await operation.handler(stores, input, caller);
+      // The body names its target as the handler read it (`targetShape`, `folderShape`).
+      void prepareTargetPrograms(stores.database().$client.name, () => resolveTarget(stores, input as TargetInput, caller, false));
+      return answer;
+    },
+  };
+}
+
+/** Prepares the programs of `target`'s checkout on disk, its database at `databasePath`; a failure leaves them to the next opening. */
+async function prepareTargetPrograms(databasePath: string, target: () => Target): Promise<void> {
+  try {
+    await prepareCheckoutPrograms(databasePath, await checkoutOnDisk(target()), defaultRerailHome());
+  } catch (error) {
+    // A repository with no checkout on this disk has none to prepare.
+    if (!(error instanceof ApiError)) process.stderr.write(`rerail: could not prepare the rules a setting changed: ${error instanceof Error ? error.message : String(error)}\n`);
+  }
+}
+
 /** Library and engine errors as API errors. */
 function libraryWrite<T>(write: () => T): T {
   try {
@@ -999,7 +1029,7 @@ export const repositoryOperations: readonly Operation[] = [
       };
     },
   }),
-  defineOperation({
+  preparingPrograms(defineOperation({
     id: "repository_settings_set",
     method: "PUT",
     path: "/api/repository/settings",
@@ -1033,8 +1063,8 @@ export const repositoryOperations: readonly Operation[] = [
       });
       return { settings: settings.map(settingRecord), ...blockNote([input.mode]) };
     },
-  }),
-  defineOperation({
+  })),
+  preparingPrograms(defineOperation({
     id: "repository_attachments_set",
     method: "PUT",
     path: "/api/repository/attachments",
@@ -1080,7 +1110,7 @@ export const repositoryOperations: readonly Operation[] = [
         ...blockNote(changes.map(change => change.mode)),
       };
     },
-  }),
+  })),
   defineOperation({
     id: "repository_start",
     method: "POST",

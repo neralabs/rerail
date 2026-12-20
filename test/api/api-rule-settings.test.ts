@@ -31,6 +31,10 @@ import { removeFolder } from "../support/platform/remove-folder.js";
 import { forgetBudgetStops, rememberStop, rerailRuleFiles, ruleFingerprint, skippedFor } from "../../src/engine/index.js";
 import { withExperiments } from "../support/environment/experiments.js";
 
+// The preparation a settings write asks for, watched and not run: what it stores is set-up's and the opening's to show.
+const prepares = vi.hoisted(() => vi.fn<(databasePath: string, folder: string, home: string) => Promise<void>>(async () => undefined));
+vi.mock("../../src/engine/rr/programs/rr-checkout-programs.js", () => ({ prepareCheckoutPrograms: prepares }));
+
 withExperiments("BLOCK_MODE");
 
 const RULE = "typescript-eslint-consistent-type-definitions";
@@ -411,6 +415,15 @@ describe("rule settings: suppressions and config", () => {
     expect(await setting({ config: { option: "type" } }, { kind: "rule", id: "mine" })).toMatchObject({
       status: 400, body: { error: "invalid-setting", message: expect.stringMatching(/config applies to rules by Rerail; mine is your library rule/u) },
     });
+  });
+
+  it.each([
+    { path: "/api/repository/settings", body: () => ({ repository: repositoryKey, owner: "repository", targets: [{ kind: "rule", id: RULE }], mode: "log" }) },
+    { path: "/api/repository/attachments", body: () => ({ repository: repositoryKey, settings: [{ targetKind: "rule", targetId: RULE, mode: "log" }] }) },
+  ])("prepares, once $path has answered, the programs the repository's checkout runs with the mode it set", async ({ path, body }) => {
+    prepares.mockClear();
+    expect(await put(path, body())).toMatchObject({ status: 200 });
+    await vi.waitFor(() => expect(prepares.mock.calls).toEqual([[join(root, "rerail.sqlite"), checkout, defaultRerailHome()]]), { timeout: 10_000 });
   });
 
   it("checks config in an attachments call before anything is written", async () => {
