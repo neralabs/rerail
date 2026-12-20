@@ -1091,9 +1091,10 @@ Core's `v*` release (`release.yml`) is separate.
   that released its previous version, one entry per rule (each new rule's id, how it starts and its description, or a
   conversation rule's title, under Added, those that start on first; those it no longer ships under Removed; those that
   start differently under Changed), then the changesets' entries in file-name order. A `removed-` changeset opening with
-  a rule replaces that rule's generated entry, so the notes say why it left. Sections already released keep the format
-  they went out in. A pending changeset with no type fails the run, naming the file: one `changeset version` bumps every
-  pack, so no pack can wait for its rename.
+  a rule replaces that rule's generated entry, so the notes say why it left, and so does a `changed-` one opening with
+  the rule's new start (`` `rule-id` now starts off, so … ``), so they say why it starts differently. Sections already
+  released keep the format they went out in. A pending changeset with no type fails the run, naming the file: one
+  `changeset version` bumps every pack, so no pack can wait for its rename.
 - Its description lists every package and version it releases, with changelog entries, then the checklist to tick
   before merging ([release.md](release.md#before-merging)). Review it like any pull request.
 - A newer push cancels an older run; with nothing releasable, an open Release pull request is closed.
