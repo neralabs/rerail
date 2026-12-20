@@ -16,7 +16,7 @@ import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit
 import { asWritten, reportScope, type Gathered } from "./rr-edit-runs.js";
 import type { RrLocalOutcome, RrLocalPool } from "./rr-local-pool.js";
 import { defaultRerailHome } from "../storage/rerail-home.js";
-import { fromPacks, localGroups, localProgram, pendingPreparation, prepareLocalProgram, useProgram } from "./programs/rr-pack-program.js";
+import { localGroups, localProgram, pendingPreparation, prepareLocalProgram, useProgram, wholePackGroup } from "./programs/rr-pack-program.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { insideAny, takes } from "./rr-rule-scope.js";
@@ -180,7 +180,6 @@ export class RerailLocalChecks {
     if (this.#closed || checkoutRemoved(this.#host.workspaceRoot)) return Promise.resolve();
     const groups = activeLocalGroups(this.#host.rules());
     this.#releasePrograms();
-    this.#programs = groups.map(group => useProgram(defaultRerailHome(), localProgram(group)));
     return Promise.all(groups.map(group => this.#warmGroup(group))).then(() => undefined);
   }
 
@@ -190,7 +189,12 @@ export class RerailLocalChecks {
 
   async #warmGroup(group: readonly RerailRuleEntry[]): Promise<void> {
     const program = localProgram(group);
-    const prepared = fromPacks(group) && await prepareLocalProgram(defaultRerailHome(), program);
+    let prepared = false;
+    if (wholePackGroup(group)) {
+      const home = defaultRerailHome();
+      this.#programs.push(useProgram(home, program));
+      prepared = await prepareLocalProgram(home, program);
+    }
     if (!this.#closed) await this.#host.pool.warm({ root: this.#host.workspaceRoot, ...program, prepared });
   }
 

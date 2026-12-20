@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openRerailDatabase, ruleSettings } from "../../../src/engine/index.js";
 import { runPacksCommand } from "../../../src/cli/packs-cli.js";
 import { PACK_RULE_TIMEOUT } from "../../support/engine/pack-rerail-rule.js";
@@ -9,8 +9,14 @@ import { installPackDirectory, linkingPackStore, pythonPackOf } from "../../supp
 import { removeFolder } from "../../support/platform/remove-folder.js";
 import { setUpTestRepository } from "../../support/repository-rules.js";
 
-const home = realpathSync(mkdtempSync(join(tmpdir(), "rr-packs-update-")));
-afterAll(() => removeFolder(home));
+let home: string;
+beforeEach(() => {
+  home = realpathSync(mkdtempSync(join(tmpdir(), "rr-packs-update-")));
+});
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await removeFolder(home);
+});
 
 it("prepares the programs of the repository `rerail packs calibrate` changed, and none on a dry run", async () => {
   vi.stubEnv("RERAIL_HOME", home);

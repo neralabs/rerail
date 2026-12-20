@@ -147,17 +147,18 @@ it("prepares the program when rules import turns a Ruff rule off, and the first 
   const repositoryKey = setUpTestRepository(root, { packs: ["python"] });
   const before = stored();
   const catalogs = new CheckoutCatalogs();
-  const dump = exportRulesDump(catalogs.database);
-  const repository = dump.repositories.find(row => row.repositoryKey === repositoryKey)!;
-  repository.settings.push({ folder: "", targetKind: "rule", targetId: "ruff-f822-undefined-export", on: false, mode: null, origin: "lint-config" });
-  const file = join(root, "rules.json");
-  writeFileSync(file, JSON.stringify({ ...dump, repositories: [repository] }));
-  const progress = vi.spyOn(process.stderr, "write").mockReturnValue(true);
-  expect(await runRulesCommand(["import", file], () => "usage", { stdout: { write: () => true } }, {})).toBe(0);
-  const calibrated = stored();
   const { pool, reports } = workers(root);
   const { runs, edit } = checkout(root, catalogs, pool, true);
   try {
+    const dump = exportRulesDump(catalogs.database);
+    const repository = dump.repositories.find(row => row.repositoryKey === repositoryKey)!;
+    repository.settings.push({ folder: "", targetKind: "rule", targetId: "ruff-f822-undefined-export", on: false, mode: null, origin: "lint-config" });
+    const file = join(root, "rules.json");
+    const renamed = { ...repository, repositoryKey: "example.org/renamed", aliases: [repositoryKey] };
+    writeFileSync(file, JSON.stringify({ ...dump, repositories: [renamed] }));
+    const progress = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    expect(await runRulesCommand(["import", file], () => "usage", { stdout: { write: () => true } }, {})).toBe(0);
+    const calibrated = stored();
     await runs.open();
     expect(await edit("app/calibrated.py", source)).toEqual(expected);
     expect(reports().some(line => line.startsWith("  - read from the store:"))).toBe(true);

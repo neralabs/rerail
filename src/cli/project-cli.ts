@@ -9,13 +9,14 @@ import type { UpdateResult } from "../setup/updater.js";
 import { NO_PROGRESS, type Progress } from "../runtime/progress.js";
 import { parseArguments } from "../daemon/daemon.js";
 import { defaultRerailDatabasePath, eraseFreedPages, openRerailDatabase, resetRepositoryHistoryIn, type RerailDatabase } from "../engine/storage/database.js";
-import { STATUS_LINES_FOLDER } from "../engine/storage/rerail-home.js";
+import { defaultRerailHome, STATUS_LINES_FOLDER } from "../engine/storage/rerail-home.js";
 import { removeUnrecordedStatusFiles } from "../presentation/claude-status-files.js";
 import { SqliteSessionReader } from "../runtime/session-store.js";
 import { parseJsonWithoutDuplicateKeys } from "../engine/json-duplicate-keys.js";
-import { listRepositories, lookupCheckout, repositoryHistoryIds } from "../engine/catalog/repository-registry.js";
-import { defaultRulesDumpPath, exportRulesDump, importRulesDump } from "../engine/catalog/rule-bootstrap.js";
-import { recordEveryRepositoryRules } from "../engine/catalog/repository-rules/recorded-rules.js";
+import { listRepositories, lookupCheckout, readableRepositoryRows, repositoryHistoryIds } from "../engine/catalog/repository-registry.js";
+import { defaultRulesDumpPath, exportRulesDump, importRulesDump, type RulesDump } from "../engine/catalog/rule-bootstrap.js";
+import { checkoutsOnDisk, recordEveryRepositoryRules } from "../engine/catalog/repository-rules/recorded-rules.js";
+import { prepareCheckoutPrograms } from "../engine/rr/programs/rr-checkout-programs.js";
 import { agentRunsText, agentSession } from "../engine/agent-session.js";
 import { hasHelpFlag, isHelpAction, writeCommandUsage } from "./usage/usage.js";
 
@@ -159,7 +160,7 @@ export function runRulesCommand(
   usage: () => string,
   io: { stdout?: { write(text: string): unknown } } = {},
   env: NodeJS.ProcessEnv = process.env,
-): number {
+): number | Promise<number> {
   const stdout = io.stdout ?? process.stdout;
   const action = args[0];
   if (isHelpAction(action)) return writeCommandUsage("rules", undefined, stdout);
@@ -203,8 +204,12 @@ export function runRulesCommand(
     const value = parseJsonWithoutDuplicateKeys(readCliFile(file, "a rules dump file from rerail rules export"), source);
     const db = openRerailDatabase(database);
     let refusedCount = 0;
+    let folders: Set<string>;
     try {
+      const known = readableRepositoryRows(db);
       const report = importRulesDump(db, loadRuleCatalog(), value, { replace });
+      // importRulesDump has validated the dump. Match against the names before it added aliases, as the import did.
+      folders = importedCheckouts(db, known, value as RulesDump);
       stdout.write(`Imported ${report.library} rules created by you and ${report.repositories} repositories from ${source} into ${database}\n`);
       for (const rule of report.repositoryRules.written) {
         stdout.write(rule.files.length === 0
@@ -223,9 +228,25 @@ export function runRulesCommand(
     } finally {
       db.$client.close();
     }
-    return refusedCount > 0 ? 1 : 0;
+    return prepareImported(database, folders, refusedCount);
   }
   throw new Error(`Unknown rules action: ${action ?? "(none)"}\n\n${usage()}`);
+}
+
+/** A dump can name the same local repository through more than one remote. Only accepted checkouts here can use it. */
+function importedCheckouts(db: RerailDatabase, known: ReturnType<typeof readableRepositoryRows>, dump: RulesDump): Set<string> {
+  const keys = new Set(dump.repositories.map(repository => {
+    const names = new Set([repository.repositoryKey, ...repository.aliases]);
+    const existing = known.find(row => names.has(row.repositoryKey) || row.aliases.some(alias => names.has(alias)));
+    return existing?.repositoryKey ?? repository.repositoryKey;
+  }));
+  return new Set([...keys].flatMap(key => checkoutsOnDisk(db, key).map(row => row.checkoutPath)));
+}
+
+/** Finish the writes and close the import's database before preparing any checkout, including after a file refusal. */
+async function prepareImported(database: string, folders: Set<string>, refusedCount: number): Promise<number> {
+  for (const folder of folders) await prepareCheckoutPrograms(database, folder, defaultRerailHome());
+  return refusedCount > 0 ? 1 : 0;
 }
 
 function plural(count: number, noun: string): string {

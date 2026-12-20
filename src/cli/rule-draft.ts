@@ -1905,7 +1905,7 @@ async function runAdd(file: string, repo: string, stdout: CommandOutput, stderr:
     link.hash = `rule/${encodeURIComponent(added.ruleId)}`;
     stdout.write(`  ${link.href}\n`);
   }
-  await prepareCopied(added, repo);
+  await prepareCopied(added, repo, stderr);
   return 0;
 }
 
@@ -1914,8 +1914,8 @@ async function runAdd(file: string, repo: string, stdout: CommandOutput, stderr:
  * prepares them: the copy switches the original off where it is added, so its pack runs another program, which the
  * next session's first edit there would otherwise prepare on its deadline.
  */
-async function prepareCopied(added: AddedRule, repo: string): Promise<void> {
-  if (added.copiedFromRuleId !== null) await prepareCheckoutPrograms(defaultRerailDatabasePath(), repo, defaultRerailHome());
+async function prepareCopied(added: AddedRule, repo: string, stderr: CommandOutput): Promise<void> {
+  if (added.copiedFromRuleId !== null) await prepareCheckoutPrograms(defaultRerailDatabasePath(), repo, defaultRerailHome(), stderr);
 }
 
 /** Each `.test` block of the `.rerail` rule file `file`, run by the Engine. */

@@ -8,6 +8,7 @@ import { WORKTREE_PACK_ID } from "../../catalog/worktree-pack.js";
 import type { RerailRuleEntry } from "../../code-rule/code-rule-dsl-catalog.js";
 import { withHomeLock, type LockRequest } from "../../native/file-lock.js";
 import { compareDeterministicStrings } from "../../stable-json.js";
+import { formatDuration } from "../../storage/duration.js";
 import { preparationBudgets } from "../rr-budgets.js";
 import { runChild, type RrChildOutcome } from "../rr-child-process.js";
 import { endInstalledImages, hasImage, publishImage, usedImage } from "./rr-program-image.js";
@@ -48,9 +49,14 @@ export function localProgram(rules: readonly LocalRule[]): LocalProgram {
 
 type Grouped = { readonly provenance: { readonly source: { readonly packId: string | null } } };
 
-/** Whether a group's program is stored for others to read: only one of packs' rules is. */
-export function fromPacks(group: readonly Pick<RerailRuleEntry, "provenance">[]): boolean {
-  return group.every(rule => rule.provenance.source.kind === "pack");
+function installedPack(rule: Grouped): boolean {
+  const { packId } = rule.provenance.source;
+  return packId !== null && packId !== WORKTREE_PACK_ID;
+}
+
+/** Only groups an edit runs whole merit a stored program. The rest can reach 128 documents but run just their matches. */
+export function wholePackGroup(group: readonly Pick<RerailRuleEntry, "provenance">[]): boolean {
+  return group.length >= LARGE_GROUP && group.every(rule => rule.provenance.source.kind === "pack" && installedPack(rule));
 }
 
 /**
@@ -60,10 +66,9 @@ export function fromPacks(group: readonly Pick<RerailRuleEntry, "provenance">[])
  * under it, the checkout's own rules and individual rules still run only their matches.
  */
 export function localGroups<Rule extends Grouped>(active: readonly Rule[], matching: readonly Rule[] = active): Rule[][] {
-  const packed = active.filter(rule => rule.provenance.source.packId !== null);
+  const packed = active.filter(installedPack);
   const packs = [...Map.groupBy(packed, rule => rule.provenance.source.packId).values()];
-  // The checkout's own rules change with it: a program stored for them would be prepared again at each change.
-  const small = packs.filter(rules => rules.length < LARGE_GROUP && rules[0]!.provenance.source.packId !== WORKTREE_PACK_ID).flat();
+  const small = packs.filter(rules => rules.length < LARGE_GROUP).flat();
   const whole = [...packs.filter(rules => rules.length >= LARGE_GROUP), ...(small.length >= LARGE_GROUP ? [small] : [])];
   const chosen = new Set(matching);
   const groups = whole.filter(group => group.some(rule => chosen.has(rule)));
@@ -241,19 +246,36 @@ function installedRule(catalog: RuleCatalog, id: string): LocalRule[] {
   return [{ documents, config: null, files: rerailRuleFiles(document.rule) }];
 }
 
-/**
- * Match the catalog's deterministic order, not the pack manifest's display order. `catalog` holds every pack installed
- * now: the stored program of a pack it no longer holds goes first.
- */
-export async function prepareInstalledPacks(home: string, catalog: RuleCatalog, installed: readonly { id: string }[]): Promise<void> {
-  await endRemovedPacks(home, catalog);
-  for (const { id } of installed) {
-    const pack = catalog.packs.get(id);
-    if (!pack) continue;
-    // The rules on at the pack's defaults, as a repository's catalog counts them (`localGroups`), not those it ships off.
-    const ids = pack.rules.filter(rule => rule.on && !catalog.notRun.has(rule.id)).map(rule => rule.id);
-    if (ids.length < LARGE_GROUP) continue;
-    const rules = ids.sort(compareDeterministicStrings).flatMap(rule => installedRule(catalog, rule));
-    await prepareLocalProgram(home, localProgram(rules), { pack: id });
+/** Include the wait for another process's preparation. Command results, including JSON, stay on stdout. */
+export async function preparingRules(
+  subject: string, prepare: () => Promise<void>, stderr: { write(text: string): unknown } = process.stderr,
+): Promise<void> {
+  const start = performance.now();
+  stderr.write(`Preparing ${subject}…\n`);
+  try {
+    await prepare();
+  } finally {
+    stderr.write(`Pack rule preparation took ${formatDuration(performance.now() - start)}.\n`);
   }
+}
+
+/** Match the catalog's deterministic order, not the pack manifest's display order. */
+export async function prepareInstalledPacks(home: string, catalog: RuleCatalog, installed: readonly { id: string }[]): Promise<void> {
+  const packs = installed.flatMap(({ id }) => {
+    const pack = catalog.packs.get(id);
+    if (!pack) return [];
+    // Count rules on at the pack's defaults, as a repository's catalog does, not those it ships off.
+    const ids = pack.rules.filter(rule => rule.on && !catalog.notRun.has(rule.id)).map(rule => rule.id);
+    return ids.length < LARGE_GROUP ? [] : [{ id, ids }];
+  });
+  if (packs.length === 0) return endRemovedPacks(home, catalog);
+  const subject = packs.length === 1 ? `the ${packs[0]!.id} pack's rules` : `rules for packs ${packs.map(pack => pack.id).join(", ")}`;
+  await preparingRules(subject, async () => {
+    // Even removing obsolete images can wait for the preparation lock.
+    await endRemovedPacks(home, catalog);
+    for (const { id, ids } of packs) {
+      const rules = ids.sort(compareDeterministicStrings).flatMap(rule => installedRule(catalog, rule));
+      await prepareLocalProgram(home, localProgram(rules), { pack: id });
+    }
+  });
 }

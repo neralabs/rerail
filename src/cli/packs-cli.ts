@@ -825,6 +825,7 @@ async function update(args: readonly string[], usage: () => string, store: PackS
  */
 async function calibrate(args: readonly string[], usage: () => string, store: PackStore): Promise<number> {
   const code = runPacksCalibrateCommand(args, usage, { home: store.home });
+  if (hasHelpFlag(args)) return code;
   const { flags, options } = parseArguments(args, { flags: ["--dry-run", "--json"], options: ["--repo"] }, usage);
   if (!flags.has("--dry-run")) await prepareCheckoutPrograms(join(store.home, RERAIL_DATABASE_FILE), resolve(options.get("--repo") ?? process.cwd()), store.home);
   return code;
