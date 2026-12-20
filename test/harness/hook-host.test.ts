@@ -32,7 +32,7 @@ import { markCursorCloud, runCursorHook } from "../../src/hosts/cursor/index.js"
 import { hookOptions, serveText, temporaryDirectories, sessionDatabaseQuery } from "../support/hook-events.js";
 import { closeNativeTestDaemons, startNativeTestDaemon } from "../support/native-daemon.js";
 import { startTestRepository } from "../support/started-repository.js";
-import { presentedSessionNoteRules } from "../../src/presentation/index.js";
+import { dashboardOrigin, presentedSessionNoteRules } from "../../src/presentation/index.js";
 import { fakeMachine } from "../support/platform/daemon-machine.js";
 import { gitRepository } from "../support/repository-setup.js";
 import { DEAD_PID } from "../support/processes/daemon-home.js";
@@ -601,7 +601,7 @@ describe("hook host durable state", () => {
     const cwd = await temporaryDirectory({ started: false });
     startTestRepository(cwd);
     vi.stubEnv("RERAIL_ENGINE_SOCKET", undefined);
-    const daemon = await startNativeTestDaemon(cwd);
+    await startNativeTestDaemon(cwd);
     const log = vi.spyOn(process.stderr, "write");
     const contended = Promise.withResolvers<void>();
     lockContended.path = join(cwd, "cursor-locks", `${createHash("sha256").update("s").digest("hex")}.lock`);
@@ -616,7 +616,7 @@ describe("hook host durable state", () => {
       });
       const output = await hook;
       const rules = await presentedSessionNoteRules({ host: "cursor", sessionId: "s", cwd });
-      expect(output).toEqual({ additional_context: sessionStartNote(new URL(daemon.url).origin, "cursor", "s", rules) });
+      expect(output).toEqual({ additional_context: sessionStartNote(await dashboardOrigin(cwd), "cursor", "s", rules) });
       expect(log.mock.calls.filter(([line]) => String(line).startsWith("rerail: hook event "))).toEqual([]);
     } finally {
       lockContended.path = lockContended.onContended = undefined;

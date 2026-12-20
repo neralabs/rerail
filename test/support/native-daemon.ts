@@ -6,13 +6,17 @@ import { RerailDaemon } from "../../src/daemon/index.js";
 import { defaultRerailDatabasePath, defaultRerailHome } from "../../src/engine/index.js";
 import { holdHomeAsDaemon } from "./processes/home-lock.js";
 
+function httpExchange(message: unknown) {
+  if (typeof message !== "object" || message === null || !("request" in message) || !("response" in message)) return;
+  return { request: message.request, response: message.response };
+}
+
 /** Count both listeners in this process: events on the engine socket and reads on the dashboard port. */
 export async function daemonRequests<T>(run: () => Promise<T>, onEvent?: (incoming: IncomingMessage) => void) {
   const requests: string[] = [];
   const eventAnswers: number[] = [];
   const count = (message: unknown): void => {
-    if (typeof message !== "object" || message === null || !("request" in message) || !("response" in message)) return;
-    const { request, response } = message;
+    const { request, response } = httpExchange(message) ?? {};
     if (!(request instanceof IncomingMessage) || !(response instanceof ServerResponse)) return;
     requests.push(`${request.method} ${request.url?.split("?")[0]}`);
     if (request.url === "/events") {
