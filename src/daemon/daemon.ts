@@ -56,6 +56,7 @@ import { type LeftoverChildFolders, removeLeftoverChildFolders } from "../engine
 import { daemonMemoryBytes } from "../engine/rr/rr-budgets.js";
 import { readRuleFilesInBackground, withRuleFilesRead } from "../engine/rr/rr-rule-reads.js";
 import { repositoryRulesVersionReader } from "../engine/catalog/rule-configuration.js";
+import { rerailRunsIn } from "../engine/catalog/repository-model.js";
 import { defaultRerailDatabasePath, type RerailDatabase } from "../engine/storage/database.js";
 import { moveRuleProvenancesInWorker } from "../engine/storage/rule-provenance-move.js";
 import { enabledExperiments, mergeAssistExperimentEnabled, remoteSinkEnabled } from "../engine/experimental-features.js";
@@ -864,7 +865,7 @@ export class RerailDaemon {
         workspaceRoot,
         accessToken,
         earlierAccessTokens: earlierTokens,
-        hookStarted: (workspace, spelling) => stores.repositoryState(workspace, spelling, true) !== "stopped",
+        hookStarted: (workspace, spelling) => rerailRunsIn(stores.repositoryState(workspace, spelling, true)),
         ...untakenEventsOption(options.stateFile, options.lateChecked),
         worktreeWalks,
         ...sharedMergeAssist,
