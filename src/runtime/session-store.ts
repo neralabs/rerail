@@ -12,7 +12,8 @@ import type { IgnoreRulesChange } from "../engine/code-rule/ignore-rule-files.js
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { isWorktreePack, WORKTREE_PACK_ID } from "../engine/catalog/worktree-pack.js";
 import { sessionRuleCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
-import { recordedRuleFiles } from "../engine/catalog/repository-rules/recorded-rules.js";
+import { filterRecordedRulesForCheckout } from "../engine/catalog/repository-rules/branch-rule-visibility.js";
+import { ruleFilesRecordedFor } from "../engine/catalog/repository-rules/recorded-rules.js";
 import { LazyReadonlyRerailDatabase, openRerailDatabase, type OpenReader, type RerailDatabase } from "../engine/storage/database.js";
 import { decodeCursor, encodeCursor } from "../engine/storage/page-cursor.js";
 import { borrowConnection, flushRecordWrites, openRecordWriter, type BorrowedConnection, type RecordWrite, type RecordWriter } from "../engine/storage/record-writes.js";
@@ -792,9 +793,12 @@ function hudRules(source: EventSource, sessionId: string): { owners: readonly st
   const owners = coverage?.ownerCheckoutPaths ?? null;
   const repositoryKey = coverage?.repositoryId;
   const installed = loadRuleCatalog();
+  // The HUD only reads recorded rules, even when it borrows the writer's connection.
   const catalog = owners?.[0] === undefined || repositoryKey == null
     ? installed
-    : sessionRuleCatalog(installed, owners[0], recordedRuleFiles(source.database, installed, { repositoryKey, checkoutPath: owners[0] }));
+    : sessionRuleCatalog(installed, owners[0], filterRecordedRulesForCheckout(
+      owners[0], ruleFilesRecordedFor(source.database, repositoryKey),
+    ));
   return { owners, catalog, current: currentCoverage(source.database, catalog, coverage) };
 }
 
