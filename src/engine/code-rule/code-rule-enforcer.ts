@@ -1320,8 +1320,10 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
 
   /**
    * Takes `revision` as the session's newest, with the rules as they are now. Where the batch is the session's own
-   * write (`written`), its `.rerail` checks are told first (`CheckoutRerailRuns.writing`), so reading the rules here
-   * starts no check of a file's older text that the write's own check then supersedes.
+   * write (`written`), its `.rerail` checks are told first of each file whose text it could read, which that write's
+   * own check takes (`CheckoutRerailRuns.writing`), so reading the rules here starts no check of the file's older text
+   * that the write's check then supersedes. A file it could not read runs no check, so reading the rules still checks
+   * a dropped steer of it.
    */
   #enterRevision(sessionId: string, { revision, edits }: Pick<CodeRuleEditBatch, "revision" | "edits">, written = false): void {
     if (this.#sessionId !== sessionId || this.#closing) throw new Error("Executable policy enforcer session mismatch");
@@ -1329,7 +1331,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     this.#revision = revision;
     // A new write or a tie owns its file before the event can release an older attempt.
     for (const edit of edits) this.#owed.supersede(edit.path);
-    if (written) this.#rerail?.writing(edits.map(edit => edit.path));
+    if (written) this.#rerail?.writing(edits.filter(edit => edit.readError === undefined).map(edit => edit.path));
     this.refreshCodeRules();
   }
 

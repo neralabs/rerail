@@ -44,6 +44,12 @@ afterEach(async () => {
   while (roots.length > 0) await removeFolder(roots.pop()!);
 });
 
+/** Who a write's change is attributed to, and why its text could not be read after it, where it could not. */
+interface WriteBatch {
+  readonly attributed?: AuditAttributed;
+  readonly readError?: string;
+}
+
 /**
  * An enforcer of session `sessionId` in ai-output scope over a new checkout whose one `.rerail` rule is file-local, its
  * audits and steers recorded, and its writes of a file: each puts `generatedText` on disk, then reports the edit.
@@ -79,9 +85,13 @@ async function rerailEnforcer(sessionId: string, delivery: Omit<RuleSteerDeliver
     steerDelivery: { ...delivery, requestSteer: async (_sessionId, _delivery, _content, metadata) => { steers.push(metadata); } },
   });
   await enforcer.openWorkspace(sessionId);
-  const write = async (path: string, revision: number, generatedText: string, previousText = "", attributed?: AuditAttributed) => {
+  const write = async (path: string, revision: number, generatedText: string, previousText = "", batch: WriteBatch = {}) => {
     await writeFile(join(root, path), generatedText);
-    await enforcer.auditGeneratedEdits(sessionId, { revision, checkpoints: ["edit"], edits: [{ path, language: "python", generatedText, previousText }], ...(attributed === undefined ? {} : { attributed }) });
+    const edit = batch.readError === undefined ? { generatedText } : { readError: batch.readError };
+    await enforcer.auditGeneratedEdits(sessionId, {
+      revision, checkpoints: ["edit"], edits: [{ path, language: "python", previousText, ...edit }],
+      ...(batch.attributed === undefined ? {} : { attributed: batch.attributed }),
+    });
   };
   return { enforcer, audits, steers, write };
 }
@@ -104,12 +114,14 @@ it("steers a .rerail finding of an edit whose file-local check outwaited the bus
 
 // The agent's write of a.py steers; another agent's session writes the file, and the runtime drops that steer. Each
 // event reads the rules before its own check. At the agent's next write of a.py that reading checks nothing: the write's
-// own check reports the line and steers at its revision. A change no agent made leaves the dropped steer to that
-// reading, which checks the line again and steers it at the file's revision then, beside the change's own check.
+// own check reports the line and steers at its revision. A write whose text could not be read back runs no check, and a
+// change no agent made is the repository's to check, so either leaves the dropped steer to that reading, which checks
+// the line again and steers it at the file's revision then.
 it.each([
-  { writer: "the agent", attributed: undefined, steered: [1, 3], runs: 2 },
-  { writer: "no agent", attributed: { attribution: "unattributed" }, steered: [1, 2], runs: 3 },
-] as const)("checks a.py once per check owed when $writer writes it after its steer was dropped", async ({ attributed, steered, runs }) => {
+  { write: "the agent's write", batch: {}, steered: [1, 3], runs: 2 },
+  { write: "the agent's write it could not read back", batch: { readError: "a.py is locked" }, steered: [1, 2], runs: 2 },
+  { write: "a change no agent made", batch: { attributed: { attribution: "unattributed" } }, steered: [1, 2], runs: 3 },
+] as const)("checks a.py once per check owed at $write after its steer was dropped", async ({ batch, steered, runs }) => {
   worker.gate.resolve();
   worker.runs.length = 0;
   const drops = droppedSteers();
@@ -118,7 +130,7 @@ it.each([
     await write("a.py", 1, "assert x\n");
     await vi.waitFor(() => expect(steers).toHaveLength(1));
     drops.drop(steers[0], 2);
-    await write("a.py", 3, "assert x\ny = 2\n", "assert x\n", attributed);
+    await write("a.py", 3, "assert x\ny = 2\n", "assert x\n", batch);
     const checked = Array.from({ length: runs }, () => ["a.py"]);
     await vi.waitFor(() => expect([steers.map(steer => steer?.revision), worker.runs]).toEqual([steered, checked]));
   } finally {
