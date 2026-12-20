@@ -17,6 +17,7 @@ import { endInstalledImages, hasImage, ImageTooLarge, publishImage, sealImage, s
 import { unchangedRules } from "../rr-rule-files.js";
 import { rrRunOptions, rrRunPolicies } from "../rr-runner.js";
 
+import { programSamples } from "../rr-rule-scope.js";
 import { pinImage } from "./rr-program-pins.js";
 
 type LocalRule = Pick<RerailRuleEntry, "documents" | "config" | "files">;
@@ -35,7 +36,8 @@ export function programKey(program: LocalProgram, engine = program.files && engi
   const { RERAIL_BATCH_PACK, RERAIL_RR_LIB, RERAIL_DEVICE } = process.env;
   const files = program.files.map(({ path, sha256 }) => [path, sha256]);
   const boundaries = program.rules?.map(rule => rule.documents.length);
-  const inputs = [engine, program.policies, files, program.options, RERAIL_BATCH_PACK, RERAIL_RR_LIB, RERAIL_DEVICE, boundaries];
+  // Images built with no dialect inputs lack programs that a file of another dialect selects.
+  const inputs = ["scoped-dialects", engine, program.policies, files, program.options, RERAIL_BATCH_PACK, RERAIL_RR_LIB, RERAIL_DEVICE, boundaries];
   return createHash("sha256").update(JSON.stringify(inputs)).digest("hex");
 }
 
@@ -98,7 +100,8 @@ async function build(home: string, key: string, program: LocalProgram, pack: str
 /** Consume the closed store before the child's scratch directory goes away. */
 async function stageProgram(home: string, program: LocalProgram, consume: (stage: string) => Promise<void>): Promise<void> {
   const policies = [...program.policies];
-  const outcome = await runChild(out => ({ kind: "prepare", policies, options: program.options, out }),
+  const samples = programSamples(program.rules ?? []);
+  const outcome = await runChild(out => ({ kind: "prepare", policies, options: program.options, samples, out }),
     { cwd: home, budgets: preparationBudgets() }, async (directory, ended) => {
       if (!prepared(ended)) return;
       const stage = join(directory, "image");

@@ -38,14 +38,33 @@ function openSession(directory: string): NativeRrSession {
   return session;
 }
 
-/** No checkout or input can be supplied to a preparer. Only the store goes in the image folder. */
-async function prepareProgram({ policies, options, out }: Extract<RrChildRequest, { kind: "prepare" }>): Promise<boolean> {
-  const root = join(dirname(out), "empty");
-  const store = join(dirname(out), "image", "store");
+/** No checkout input reaches a preparer. Each sample selects one dialect batch, with a fresh output of its own. */
+async function prime(session: NativeRrSession, request: Pick<RrRunRequest, "policies" | "options" | "out">, samples: readonly string[]): Promise<RrRunResult> {
+  const { policies, options = {}, out } = request;
+  const root = join(out, "empty");
   mkdirSync(root);
+  const run = async (inputFiles: string[], index: number): Promise<RrRunResult> => {
+    const directory = join(out, String(index));
+    mkdirSync(directory);
+    const answer = await session.run(engineRequest({ root, out: directory, policies, options, inputFiles }));
+    await session.retireOutput(directory);
+    return JSON.parse(answer);
+  };
+  const empty = await run([], 0);
+  for (const [index, name] of samples.entries()) {
+    if (!/^x(?:\.[a-z0-9_-]+)+$/iu.test(name)) throw new Error("Invalid preparation file name");
+    writeFileSync(join(root, name), "", { flag: "wx" });
+    const result = await run([name], index + 1);
+    if (result.failures.length > 0) return result;
+  }
+  return empty;
+}
+
+/** Only the closed store goes in the image folder. */
+async function prepareProgram(request: Extract<RrChildRequest, { kind: "prepare" }>): Promise<boolean> {
+  const store = join(dirname(request.out), "image", "store");
   mkdirSync(store, { recursive: true });
-  const run = engineRequest({ root, out, policies, options: options ?? {}, inputFiles: [] });
-  const result: RrRunResult = JSON.parse(await openSession(store).run(run));
+  const result = await prime(openSession(store), request, request.samples);
   return result.files === 0 && result.findings.length === 0 && result.failures.length === 0;
 }
 
@@ -134,7 +153,10 @@ async function sessionAnswer(session: NativeRrSession, request: Exclude<RrSessio
       return { id: request.id, ok: true, value: null };
     }
     mkdirSync(request.run.out, { recursive: true });
-    return { id: request.id, ok: true, value: JSON.parse(await session.run(engineRequest(request.run))) as unknown };
+    const value: unknown = request.samples === undefined
+      ? JSON.parse(await session.run(engineRequest(request.run)))
+      : await prime(session, request.run, request.samples);
+    return { id: request.id, ok: true, value };
   } catch (error) {
     return { id: request.id, ok: false, message: messageOf(error) };
   }

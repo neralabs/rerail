@@ -73,6 +73,42 @@ export function inRuleScope(document: Pick<RerailRunDocument, "scope" | "languag
   return included && readsAsFile(document, path) && matchesAny(exclude, path) !== true;
 }
 
+/** Only languages with several dialects change the engine's program according to the input files. */
+function programDialects({ language }: RerailRunDocument): readonly CodeRuleDialectLabel[] {
+  if (language === null || !isCodeRuleAstLanguage(language)) return [];
+  const dialects = codeRuleLanguageDialects(language);
+  return dialects.length > 1 ? dialects : [];
+}
+
+/** Try both sides of scope boundaries, for example a source file and a test file of the same dialect. */
+function sampleNames(documents: readonly RerailRunDocument[], dialect: CodeRuleDialectLabel): Set<string> {
+  const patterns = new Set(documents.flatMap(({ scope }) => [...scope.include, ...scope.exclude]));
+  const names = new Set<string>();
+  for (const suffix of CODE_RULE_DIALECTS[dialect].suffixes) {
+    names.add(`x${suffix}`);
+    const paths = [...patterns].flatMap(glob => probePaths(glob, suffix));
+    for (const path of paths) {
+      if (/^x(?:\.[a-z0-9_-]+)+$/iu.test(path) && codeRuleDialectForPath(path) === dialect) names.add(path);
+    }
+  }
+  return names;
+}
+
+/** One empty file per dialect and distinct set of policies that read it. Never take a path from a checkout. */
+export function programSamples(rules: readonly Pick<RerailRuleEntry, "documents">[]): string[] {
+  const documents = rules.flatMap(rule => rule.documents).filter(document => programDialects(document).length > 0);
+  const samples: string[] = [];
+  for (const dialect of new Set(documents.flatMap(programDialects))) {
+    const seen = new Set<string>();
+    for (const name of sampleNames(documents, dialect)) {
+      const members = documents.map(document => Number(inRuleScope(document, name))).join("");
+      if (members.includes("1") && !seen.has(members)) samples.push(name);
+      seen.add(members);
+    }
+  }
+  return samples;
+}
+
 /** Whether a write of `path` is one for `rule` to judge: its placement turns it on there and one of its documents takes the file. */
 export function takes(rule: RerailRuleEntry, path: string): boolean {
   return modeAt(rule.placement, path) !== undefined && rule.documents.some(document => inRuleScope(document, path));

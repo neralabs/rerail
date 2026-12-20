@@ -16,9 +16,14 @@ import { preparationBudgets, type RrBudgets } from "./rr-budgets.js";
 import { type RrKillReason, startSessionChild, type StartedSessionChild } from "./rr-child-process.js";
 import type { RrMemoryReport, RrSessionAnswer, RrSessionRequest } from "./rr-messages.js";
 import type { RrRunOutcome } from "./rr-runner.js";
+import { programSamples } from "./rr-rule-scope.js";
+import type { LocalProgram } from "./programs/rr-pack-program.js";
 
-/** A run of the session: the request less its checkout, which the run names, and its outputs, which are the session's own. */
-export type RrSessionRun = Omit<RrRunRequest, "root" | "out"> & { programKey?: string | null | undefined };
+/** Only a failed restore needs the rule scopes. They never go to the native runner. */
+export type RrSessionRun = Omit<RrRunRequest, "root" | "out"> & {
+  programKey?: string | null | undefined;
+  programRules?: LocalProgram["rules"];
+};
 
 /** A whole-checkout run can keep its outputs while the rules and options stay the same. */
 interface CheckoutOutput {
@@ -142,33 +147,41 @@ export class RrSession {
   /** `run` over the checkout at `root` sent to the child now, and its outcome once answered; a lost session's outcome at once. */
   async #send(root: string, run: RrSessionRun, deadlineMs: number): Promise<RrRunOutcome> {
     if (this.#lost !== undefined) return this.#unsent(deadlineMs);
-    const { programKey, ...input } = run;
+    const { programKey, programRules, ...input } = run;
     if (programKey !== undefined) {
-      const failure = await this.#openProgram(root, programKey, input);
+      const failure = await this.#openProgram(root, programKey, input, programRules);
       if (failure !== undefined) return failure;
     }
     return this.#runInput(root, input, deadlineMs);
   }
 
-  /** Copy before starting the check's clock. On a miss, prepare the identical batch in this worker without any files. */
-  async #openProgram(root: string, key: string | null, input: RrSessionRun): Promise<RrRunOutcome | undefined> {
+  /** Copy before starting the check's clock. On a miss, prepare the same batches privately, without checkout inputs. */
+  async #openProgram(root: string, key: string | null, input: RrSessionRun, rules: LocalProgram["rules"]): Promise<RrRunOutcome | undefined> {
     const deadlineMs = preparationBudgets().deadlineMs;
     if (key !== null) {
-      const asked = { startedAt: performance.now(), deadlineMs };
-      const opened = await this.#ask({ id: this.#next++, openProgram: key }, deadlineMs);
-      if (opened === undefined) return this.#lostOutcome(asked);
-      if (!opened.ok) return { status: "failed", message: opened.message };
-      if (opened.value === true) return undefined;
+      const opened = await this.#restore(key, deadlineMs);
+      if (opened !== false) return opened;
     }
-    const empty = await this.#runInput(root, { ...input, inputFiles: [] }, deadlineMs);
-    return empty.status === "completed" && empty.failures.length === 0 ? undefined : empty;
+    const samples = programSamples(rules ?? []);
+    const empty = await this.#runInput(root, { ...input, inputFiles: [] }, deadlineMs, samples);
+    // A policy error on an empty input cannot answer for the other policies on the edited files.
+    return empty.status === "completed" ? undefined : empty;
   }
 
-  async #runInput(root: string, input: RrSessionRun, deadlineMs: number): Promise<RrRunOutcome> {
+  /** A miss asks for private preparation. A lost worker cannot take the edit. */
+  async #restore(key: string, deadlineMs: number): Promise<false | RrRunOutcome | undefined> {
+    const asked = { startedAt: performance.now(), deadlineMs };
+    const opened = await this.#ask({ id: this.#next++, openProgram: key }, deadlineMs);
+    if (opened === undefined) return this.#lostOutcome(asked);
+    if (!opened.ok) return { status: "failed", message: opened.message };
+    return opened.value === true ? undefined : false;
+  }
+
+  async #runInput(root: string, input: RrSessionRun, deadlineMs: number, samples?: readonly string[]): Promise<RrRunOutcome> {
     const out = await this.#outputsFor(root, input);
     if (this.#lost !== undefined) return this.#unsent(deadlineMs);
     const asked = { startedAt: performance.now(), deadlineMs };
-    const answer = await this.#ask({ id: this.#next++, run: { ...input, root, out } }, deadlineMs);
+    const answer = await this.#ask({ id: this.#next++, run: { ...input, root, out }, samples }, deadlineMs);
     if (answer === undefined) return this.#lostOutcome(asked);
     return this.#outcome(answer, asked);
   }

@@ -78,7 +78,8 @@ class LocalWorker implements PoolMember {
     this.lastPolicies = policyKey;
     this.#memory.used(this);
     const { policies, options, inputFiles } = request;
-    return this.session.run(request.root, { policies: [...policies], options: { ...options }, inputFiles: [...inputFiles], programKey: key }, deadlineMs);
+    const input = { policies: [...policies], options: { ...options }, inputFiles: [...inputFiles] };
+    return this.session.run(request.root, { ...input, programKey: key, programRules: request.rules }, deadlineMs);
   }
 
   sweep(): void {
