@@ -1910,9 +1910,8 @@ async function runAdd(file: string, repo: string, stdout: CommandOutput, stderr:
 }
 
 /**
- * When `added` is a copy of a By Rerail rule, the programs of `repo`'s checkout (`prepareCheckoutPrograms`), as set-up
- * prepares them: the copy switches the original off where it is added, so its pack runs another program, which the
- * next session's first edit there would otherwise prepare on its deadline.
+ * Copying a By Rerail rule switches the original off where the copy is added. Prepare the changed program now
+ * so the next session can open it from the store.
  */
 async function prepareCopied(added: AddedRule, repo: string, stderr: CommandOutput): Promise<void> {
   if (added.copiedFromRuleId !== null) await prepareCheckoutPrograms(defaultRerailDatabasePath(), repo, defaultRerailHome(), stderr);

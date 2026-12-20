@@ -868,12 +868,9 @@ async function mainCheckout<C extends { readonly checkoutPath: string; readonly 
 }
 
 /**
- * `operation`, which writes a repository's rule settings, preparing once it has answered the programs the target's
- * checkout on disk runs with them (`prepareCheckoutPrograms`), as set-up and `rerail packs calibrate` do: a setting
- * that turns a pack rule off or sets its options makes another program, which the next session's first edit there
- * would otherwise prepare on its deadline, and so does an edited copy of a By Rerail rule (`library_rules_upsert`),
- * which switches the original off where the copy is added; an edit that changes no pack's program finds it stored and
- * costs only its key. The answer does not wait for it.
+ * Keep the next opening from waiting for a new pack program. A setting can turn off a rule or change its options,
+ * and a copy of a By Rerail rule switches the original off where the copy is added. Start after the write, without
+ * making the answer wait. Unchanged programs need only a store lookup.
  */
 function preparingPrograms(operation: Operation): Operation {
   return {

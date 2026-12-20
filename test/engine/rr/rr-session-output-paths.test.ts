@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { setImmediate, setTimeout } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { FOLDER_REMOVAL_RETRIES } from "../../../src/engine/file-replace.js";
-import { rrBudgets } from "../../../src/engine/rr/rr-budgets.js";
+import { localWorkerBudgets, rrBudgets } from "../../../src/engine/rr/rr-budgets.js";
 import { RrSession } from "../../../src/engine/rr/rr-session.js";
 import { holdRemovals } from "../../support/platform/held-removal.js";
 
@@ -65,13 +65,18 @@ it("gives a missing image's empty run the preparation budget before timing the f
     if (typeof message === "object" && message !== null && "run" in message) {
       const run = outputOf(message);
       if ("inputFiles" in run) inputs.push(run.inputFiles);
-      if (inputs.length === 1) vi.advanceTimersByTime(61_000);
+      if (inputs.length === 1 && "id" in message) {
+        vi.advanceTimersByTime(61_000);
+        // An error from one policy in the empty run is not the result of checking the file with the others.
+        const failures = [{ policy: "other", message: "invalid rule" }];
+        return child.emit("message", { id: message.id, ok: true, value: { findings: [], failures, files: 0 } });
+      }
     }
     return send(message);
   };
-  const session = new RrSession(rrBudgets(), undefined, { start: fake.start, removeOutput: async () => undefined });
+  const session = new RrSession(localWorkerBudgets(), undefined, { start: fake.start, removeOutput: async () => undefined });
   try {
-    const answer = await session.run("repo", { policies: ["rule"], programKey: "a".repeat(64), inputFiles: ["edit.py"] }, 60_000);
+    const answer = await session.run("repo", { policies: ["rule", "other"], programKey: "a".repeat(64), inputFiles: ["edit.py"] }, 60_000);
     expect([inputs, answer.status]).toEqual([[[], ["edit.py"]], "completed"]);
   } finally {
     vi.useRealTimers();

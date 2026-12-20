@@ -100,6 +100,12 @@ function workers(root: string) {
   return { pool, reports };
 }
 
+// A private preparation can itself be followed by a store read. Check both decisions in every worker report.
+function expectStoredRead(decisions: string[]): void {
+  expect(decisions.filter(line => line === "  - prepared" || line.startsWith("  - prepared,"))).toEqual([]);
+  expect(decisions.some(line => line.startsWith("  - read from the store:"))).toBe(true);
+}
+
 function checkout(root: string, catalogs: CheckoutCatalogs, pool: RrLocalPool, opening: boolean, watched = expected) {
   const results: AuditResult[] = [];
   const runs = new CheckoutRerailRuns({
@@ -135,7 +141,7 @@ it("adds the Python pack while another process prepares, and a repository's open
   try {
     await runs.open();
     expect(await edit("app/first.py", source)).toEqual(expected);
-    expect(reports().some(line => line.startsWith("  - read from the store:"))).toBe(true);
+    expectStoredRead(reports());
     // Installation stored one program, and the opening stored none: it asked for installation's key and built nothing.
     expect([storedAtInstall.map(([, pack]) => pack), stored()]).toEqual([["python"], before]);
   } finally {
@@ -164,7 +170,7 @@ it("prepares the program when rules import turns a Ruff rule off, and the first 
     const calibrated = stored();
     await runs.open();
     expect(await edit("app/calibrated.py", source)).toEqual(expected);
-    expect(reports().some(line => line.startsWith("  - read from the store:"))).toBe(true);
+    expectStoredRead(reports());
     // The repository's own program, stored by that preparation, is the one its opening asked for.
     expect([calibrated.filter(image => !before.some(([key]) => key === image[0])).map(([, pack]) => pack), stored()]).toEqual([[undefined], calibrated]);
     expect(progress.mock.calls.filter(([line]) => String(line).startsWith("Preparing pack rules for "))).toEqual([[`Preparing pack rules for ${root}…\n`]]);
@@ -191,9 +197,7 @@ it("reads the four JavaScript packs at their defaults without preparing a progra
     await Promise.all(warming.mock.results.map(result => result.value));
     if (readdirSync(join(root, "reports"), { recursive: true, encoding: "utf8" }).some(name => name.endsWith("profile.txt"))) reports();
     expect(await edit("bad.js", "debugger;\n")).toContain("eslint-no-debugger");
-    const decisions = reports();
-    expect(decisions.filter(line => line === "  - prepared" || line.startsWith("  - prepared,"))).toEqual([]);
-    expect(decisions.some(line => line.startsWith("  - read from the store:"))).toBe(true);
+    expectStoredRead(reports());
   } finally {
     await runs.close();
     catalogs.close();
@@ -213,7 +217,7 @@ it("uses the program another process publishes as it releases the opening's lock
     await whileAnotherPrepares(async () => {
       await runs.open();
       expect(await edit("first.py", source)).toEqual(expected);
-      expect(reports().some(line => line.startsWith("  - read from the store:"))).toBe(true);
+      expectStoredRead(reports());
     }, () => renameSync(stage, image));
   } finally {
     await runs.close();
@@ -263,10 +267,11 @@ it.each(["bad.py", "test_bad.py", "__init__.py", "bad.pyi", "reused.py", "config
       const findings = name === "configured.py" ? [...expected, "ruff-c901-complex-structure"].sort() : expected;
       expect(await edit(`app/${name}`, source)).toEqual(name.endsWith(".pyi") ? ["ruff-e722-bare-except", "ruff-pyi010-non-empty-stub-body"] : findings);
       await opening;
-      const decisions = reports();
-      // The program's origin is the decision's first words: prepared by this worker, or read from the store.
-      expect(decisions.filter(line => line === "  - prepared" || line.startsWith("  - prepared,"))).toEqual([]);
-      expect(decisions.some(line => line.startsWith("  - read from the store:"))).toBe(true);
+      expectStoredRead(reports());
+      if (name === "configured.py") {
+        const images = join(home, "rr-programs");
+        expect(stored().some(([key]) => ["0", "1"].every(side => existsSync(join(images, key, side, "digest"))))).toBe(true);
+      }
     } finally {
       await runs.close();
       catalogs.close();
@@ -287,7 +292,7 @@ it("finds what a full run without the stored program finds in the reported file,
     await runs.open();
     writeFileSync(join(root, "app", "other.py"), source);
     const checked = await edit("app/bad.py", source);
-    expect(reports().some(line => line.startsWith("  - read from the store:"))).toBe(true);
+    expectStoredRead(reports());
     const rules = catalogs.catalog(root).snapshot().rerailRules.filter(rule => rule.fileLocal && rule.placement.some(entry => entry.mode !== null));
     const { policies, options } = localProgram(rules);
     const full = new RrSession(preparationBudgets());
