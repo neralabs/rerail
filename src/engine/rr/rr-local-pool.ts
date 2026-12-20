@@ -167,7 +167,8 @@ function policySetKey(
   return JSON.stringify([policies, options]);
 }
 
-const MEASURE_UPWARD_STEP_CAP_MS = 250;
+/** The most one slower run raises a policy set's measured wall time before its 30% weight (`#recordMeasured`). */
+export const MEASURE_UPWARD_STEP_CAP_MS = 250;
 
 /** With at least three workers, leave half free for the edit and its hook. */
 function tierLimit(limit: number, priority?: number): number {

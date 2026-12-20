@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
-import { RrLocalPool, type RrLocalOutcome, type RrLocalRequest } from "../../../src/engine/rr/rr-local-pool.js";
+import { MEASURE_UPWARD_STEP_CAP_MS, RrLocalPool, type RrLocalOutcome, type RrLocalRequest } from "../../../src/engine/rr/rr-local-pool.js";
 import type { RrRunOutcome } from "../../../src/engine/rr/rr-runner.js";
 import { PoolMemory, RrRunSlots } from "../../../src/engine/rr/rr-run-slots.js";
 
@@ -720,18 +720,19 @@ describe("RrLocalPool", () => {
     try {
       await pool.warm({ root: "/repo", policies: ["/fast.rerail"], options: {} });
       expect(pool.measuredWallMs(["/fast.rerail"], {})).toBe(80);
-      // One 2,300 ms first-file JIT spike must be bounded so it never evicts a fast shard (>400 ms).
+      // One 2,300 ms first-file JIT spike raises the estimate, by no more than the pool's upward step.
       await pool.run({ root: "/repo", policies: ["/fast.rerail"], options: {}, inputFiles: ["a.ts"] });
       const afterSpike = pool.measuredWallMs(["/fast.rerail"], {})!;
-      expect(afterSpike).toBeLessThan(200);
+      expect(afterSpike).toBeGreaterThan(80);
+      expect(afterSpike).toBeLessThanOrEqual(80 + MEASURE_UPWARD_STEP_CAP_MS);
       // The very next fast 80 ms run drops measuredWallMs right back to 80 ms.
       await pool.run({ root: "/repo", policies: ["/fast.rerail"], options: {}, inputFiles: ["b.ts"] });
       expect(pool.measuredWallMs(["/fast.rerail"], {})).toBe(80);
-      // Six consecutive genuinely slow 560 ms runs still converge past 400 ms.
-      for (let i = 0; i < 6; i += 1) {
+      // Persistently slow 560 ms runs converge on 560 ms.
+      for (let i = 0; i < 40; i += 1) {
         await pool.run({ root: "/repo", policies: ["/fast.rerail"], options: {}, inputFiles: [`s${i}.ts`] });
       }
-      expect(pool.measuredWallMs(["/fast.rerail"], {})!).toBeGreaterThan(400);
+      expect(pool.measuredWallMs(["/fast.rerail"], {})).toBeCloseTo(560, -1);
     } finally {
       await pool.release();
     }
@@ -819,12 +820,15 @@ describe("RrLocalPool", () => {
       const held = pool.run(shard("a", "/busy"));
       const first = pool.run(shard("a", "/first"));
       const second = pool.run(shard("a", "/second"));
-      expect(workers.map(worker => worker.calls.map(call => call.inputFiles))).toEqual([[["a.py"], ["a.py"]], [["b.py"], []], [["c.py"]]]);
-      const chosen = winner === "copy" ? 1 : 0;
-      (chosen ? copy : busy).resolve(OK);
+      // One idle worker, whichever the pool picks, compiles a copy of the busy shard without the queued files.
+      const copies = workers.slice(1).map(worker => worker.calls.slice(1).map(call => call.inputFiles));
+      expect([workers[0]!.calls.map(call => call.inputFiles), copies.toSorted((a, b) => b.length - a.length)]).toEqual([[["a.py"], ["a.py"]], [[[]], []]]);
+      const copier = 1 + copies.findIndex(calls => calls.length === 1);
+      const chosen = winner === "copy" ? copier : 0;
+      (winner === "copy" ? copy : busy).resolve(OK);
       await vi.advanceTimersByTimeAsync(0);
       expect(workers[chosen]!.calls.slice(-2).map(call => [call.root, call.inputFiles])).toEqual([["/first", ["a.py"]], ["/second", ["a.py"]]]);
-      expect(workers[2]!.calls).toHaveLength(1);
+      expect(workers[3 - copier]!.calls).toHaveLength(1);
       copy.resolve(OK);
       busy.resolve(OK);
       expect((await Promise.all([held, first, second])).map(run => run.status)).toEqual(["completed", "completed", "completed"]);

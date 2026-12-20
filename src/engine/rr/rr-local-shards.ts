@@ -111,6 +111,20 @@ function chunkRules(rules: readonly RerailRuleEntry[], maxSize: number): RerailR
   return chunks;
 }
 
+/**
+ * How many Tier 1 shards a language's `groupedRules` rules with `#include` libraries aim for: 10 where they number at
+ * most 128, so each shard holds few groups and compiles fast on its own worker, else 6, so a large pack's shards stay
+ * few.
+ */
+export function tier1ShardTarget(groupedRules: number): number {
+  return groupedRules <= 128 ? 10 : 6;
+}
+
+/** The most of `groups` `#include` groups one Tier 1 shard takes: enough to spread them over the shard target. */
+export function tier1GroupCap(groups: number, groupedRules: number): number {
+  return Math.max(2, Math.min(SHARD_MAX_GROUPS, Math.ceil(groups / tier1ShardTarget(groupedRules))));
+}
+
 function packIncludeGroups(
   languageKey: string,
   scopeFamily: string,
@@ -122,8 +136,7 @@ function packIncludeGroups(
     .filter(([key]) => key !== "")
     .sort((a, b) => b[1].length - a[1].length || compareDeterministicStrings(a[0], b[0]));
   const totalGroupRules = groups.reduce((sum, [, group]) => sum + group.length, 0);
-  const targetShards = totalGroupRules <= 128 ? 10 : 6;
-  const maxGroups = Math.max(2, Math.min(SHARD_MAX_GROUPS, Math.ceil(groups.length / targetShards)));
+  const maxGroups = tier1GroupCap(groups.length, totalGroupRules);
   const packed: ShardBucket[] = [];
   for (const [, group] of groups) {
     const sorted = [...group].sort((a, b) => compareDeterministicStrings(a.id, b.id));
