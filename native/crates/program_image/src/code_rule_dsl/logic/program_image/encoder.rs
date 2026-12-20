@@ -933,9 +933,7 @@ impl<'p> Encoder<'p> {
             l.set(r, n);
         }
         let mut w = l.place();
-        // Strings, and each of this image's atoms' relation.
-        w.u8s(R::StrBytes).copy_from_slice(str_bytes);
-        w.u32s(R::StrEnds).copy_from_slice(str_ends);
+        // The string index, and each of this image's atoms' relation. The typed strings are copied at finish.
         w.buckets(R::StrBuckets).copy_from_slice(&table.buckets);
         w.buckets(R::StrOver).copy_from_slice(&table.over);
         w.u32s(R::Rels).copy_from_slice(&self.rels);
@@ -1072,6 +1070,6 @@ impl<'p> Encoder<'p> {
         m[meta::INPUTS_HASH] = ih;
         m[meta::OUTPUTS_HASH] = oh;
         m[meta::OWN_SUM] = own_sum;
-        w.finish()
+        w.finish_with_strings(Some(&self.strings))
     }
 }
