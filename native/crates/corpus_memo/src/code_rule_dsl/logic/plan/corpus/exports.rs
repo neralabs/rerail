@@ -858,6 +858,7 @@ impl Exports {
 pub mod tests {
     use super::*;
 
+    #[cfg(test)]
     thread_local! {
         /// The rows `Held::holds` compared with the row it was asked for, on this thread.
         pub static COMPARED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
