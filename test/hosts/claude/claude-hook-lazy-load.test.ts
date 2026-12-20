@@ -35,7 +35,8 @@ describe("Claude Code hook lazy handler loading and compile cache", () => {
     await writeFile(join(work, "package.json"), JSON.stringify({ name: "rerail-lazy-test", type: "module" }));
     await symlink(resolve("node_modules"), join(work, "node_modules"), process.platform === "win32" ? "junction" : "dir");
 
-    await build({
+    const { metafile } = await build({
+      metafile: true,
       entryPoints: [
         "src/hosts/claude/claude-hook.ts",
         "src/hosts/claude/claude-warm-hook.ts",
@@ -61,23 +62,30 @@ describe("Claude Code hook lazy handler loading and compile cache", () => {
       logLevel: "silent",
     });
 
-    // Probe script loads hook with registerHooks to record every loaded module and check compile cache status
-    // WITHOUT setting NODE_COMPILE_CACHE in the environment (proving claude-hook.ts itself turned it on).
+    // The entry and runner check process liveness. Only the runner includes the Git starter thread.
+    // Allow each known static import once. A second resolution through import() still counts.
+    const startup = new Set(Object.entries(metafile.outputs).flatMap(([file, output]) => {
+      const allowed = file.endsWith("/claude-hook-runner.js") ? ["child_process", "stream", "worker_threads"]
+        : file.endsWith("/claude-hook.js") ? ["child_process"] : [];
+      return output.imports.filter(edge => edge.kind === "import-statement" && allowed.includes(edge.path.replace(/^node:/u, "")))
+        .map(edge => `${pathToFileURL(file).href}:${edge.path}`);
+    }));
+    // Leave NODE_COMPILE_CACHE unset to prove the entry itself turns it on.
     const probe = String.raw`
       import { registerHooks } from "node:module";
       import * as nodeModule from "node:module";
       const loaded = [];
       const heavy = new Set(["http", "https", "tls", "crypto", "net", "worker_threads", "child_process", "stream"]);
+      const startup = new Set(${JSON.stringify([...startup])});
       const eager = [];
       registerHooks({
         resolve(specifier, context, next) {
           const resolved = next(specifier, context);
           loaded.push(resolved.url);
           const builtin = resolved.url.replace(/^node:/u, "");
-          // The entry and full runner check process liveness. The warm hook needs no child process.
-          const liveness = builtin === "child_process" && /\/claude-hook(?:-runner)?\.js$/u.test(context.parentURL);
+          const known = startup.delete(context.parentURL + ":" + specifier);
           // The local database fallback has its own dependencies, outside hook startup.
-          if (heavy.has(builtin) && !liveness && !context.parentURL?.endsWith("/hook-fallback.js")) {
+          if (heavy.has(builtin) && !known && !context.parentURL?.endsWith("/hook-fallback.js")) {
             eager.push([builtin, context.parentURL]);
           }
           return resolved;
