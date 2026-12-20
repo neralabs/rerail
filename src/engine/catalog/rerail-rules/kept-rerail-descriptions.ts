@@ -4,9 +4,11 @@
  * one engine build and for the bytes of the rule file and of every file it includes: each is hashed again on every
  * read, so an edit to any of them, core's library after an update among them, asks the engine again.
  */
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import type { RrDescription } from "../../rr/rr-runner.js";
 import { ruleFileSha256 } from "../../rr/rr-rule-reads.js";
+import { physicalPath } from "../checkout-control.js";
 import { describeRerailRules, type RerailDescriber, type RerailDescription, type RerailRuleFile } from "./rerail-rule.js";
 import { RULE_MODES } from "../rule-mode.js";
 
@@ -45,19 +47,57 @@ export const keptDescriptionSchema = z.object({
   files: z.array(z.object({ path: z.string(), sha256: z.string() })).min(1),
 }) satisfies z.ZodType<RerailDescription>;
 
-/** Whether a file still has the bytes it was read with, each file hashed once per call however many rules include it. */
-function unchangedFiles(): (file: RerailRuleFile) => boolean {
+/** Cached `ruleFileSha256` lookup so each file is hashed at most once per describe call. */
+function fileDigests(): (path: string) => string | undefined {
   const digests = new Map<string, string | undefined>();
-  return file => {
-    if (!digests.has(file.path)) digests.set(file.path, ruleFileSha256(file.path));
-    return digests.get(file.path) === file.sha256;
+  return path => {
+    if (!digests.has(path)) digests.set(path, ruleFileSha256(path));
+    return digests.get(path);
   };
 }
 
+/** Whether `rel` stays inside its base directory (no `..` escape, not absolute). */
+function isWithin(rel: string): boolean {
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
 /**
- * `describe`, answered from `kept` (a reading by the path asked) where none of the files a reading came from changed,
- * and by the engine for the rest, in one call. `keep` is given each reading answered, kept or new, so the caller can
- * write back what this read used; a rule the engine refuses is not kept, and is asked about again.
+ * Checks whether a kept description from another path (such as a staged tarball or an installed pack) holds for
+ * `targetPath`: its primary rule file and every included file — relocating pack-local includes relative to the rule's
+ * directory and checking external library includes at their own paths — must have the exact same sha256.
+ */
+function relocatedDescription(
+  candidate: RerailDescription,
+  targetPath: string,
+  digestOf: (path: string) => string | undefined,
+): RerailDescription | undefined {
+  const oldDir = dirname(candidate.path);
+  const oldRealDir = physicalPath(oldDir);
+  const newDir = dirname(targetPath);
+  const newRealDir = physicalPath(newDir);
+  const files: RerailRuleFile[] = [];
+  for (const file of candidate.files) {
+    let mappedPath: string;
+    if (file.path === candidate.path) {
+      mappedPath = targetPath;
+    } else {
+      const fromDir = relative(oldDir, file.path);
+      const fromReal = isWithin(fromDir) ? undefined : relative(oldRealDir, file.path);
+      if (isWithin(fromDir)) mappedPath = resolve(newDir, fromDir);
+      else if (fromReal !== undefined && isWithin(fromReal)) mappedPath = resolve(newRealDir, fromReal);
+      else mappedPath = file.path;
+    }
+    if (digestOf(mappedPath) !== file.sha256) return undefined;
+    files.push({ path: mappedPath, sha256: file.sha256 });
+  }
+  return { ...candidate, path: targetPath, files };
+}
+
+/**
+ * `describe`, answered from `kept` (a reading by the path asked, or relocated from another path with identical primary
+ * and included file bytes) where none of the files a reading came from changed, and by the engine for the rest, in one
+ * call. `keep` is given each reading answered, kept or new, so the caller can write back what this read used; a rule
+ * the engine refuses is not kept, and is asked about again.
  */
 export function keptRerailDescriber(
   kept: ReadonlyMap<string, RerailDescription>,
@@ -65,11 +105,40 @@ export function keptRerailDescriber(
   describe: RerailDescriber = describeRerailRules,
 ): RerailDescriber {
   return paths => {
-    const unchanged = unchangedFiles();
-    const found = new Map<string, RrDescription>(paths.flatMap(path => {
-      const description = kept.get(path);
-      return description !== undefined && description.files.every(unchanged) ? [[path, description] as const] : [];
-    }));
+    const digestOf = fileDigests();
+    const unchanged = (file: RerailRuleFile): boolean => digestOf(file.path) === file.sha256;
+    let byPrimarySha: Map<string, RerailDescription[]> | undefined;
+    const candidatesFor = (sha: string): readonly RerailDescription[] => {
+      if (byPrimarySha === undefined) {
+        byPrimarySha = new Map();
+        for (const description of kept.values()) {
+          const primary = description.files[0]?.sha256;
+          if (primary === undefined) continue;
+          const list = byPrimarySha.get(primary);
+          if (list === undefined) byPrimarySha.set(primary, [description]);
+          else list.push(description);
+        }
+      }
+      return byPrimarySha.get(sha) ?? [];
+    };
+    const found = new Map<string, RrDescription>();
+    for (const path of paths) {
+      const direct = kept.get(path);
+      if (direct !== undefined && direct.files.every(unchanged)) {
+        found.set(path, direct);
+        continue;
+      }
+      if (kept.size === 0) continue;
+      const sha = digestOf(path);
+      if (sha === undefined) continue;
+      for (const candidate of candidatesFor(sha)) {
+        const relocated = relocatedDescription(candidate, path, digestOf);
+        if (relocated !== undefined) {
+          found.set(path, relocated);
+          break;
+        }
+      }
+    }
     const missing = paths.filter(path => !found.has(path));
     if (missing.length > 0) describe(missing).forEach((row, at) => found.set(missing[at]!, row));
     return paths.map(path => {

@@ -1331,15 +1331,18 @@ request's code holds a secret: the Rerail check (below) hands the app key only t
 - **The Rerail check holds no key where it reads the pull request.** `reviewer-check.yml` runs on
   `pull_request_target` for every pull request, a fork's included, so the rules and the pass rule come from the base
   branch, and it hands the called workflow the app key without a same-repository gate. Its safety rests on the called
-  workflow, read at `check.yml@1059fb81` (Reviewer v0.3.1 with neralabs/reviewer#31): the `scan` job checks the pull
-  request out as data with `contents: read`, no app key and no Actions cache, after it has uploaded the reviewer's own
-  source. That job installs the core the base branch's `.rerail/rerail.json` `core` range admits (a semver range only,
-  read with no symlink followed) and the packs at `next` from npm, and asks npm from the reviewer's own folder, so a
-  `.npmrc` in the pull request can't change them. The `check` job, with no `GITHUB_TOKEN` scopes, is the only one that
-  names `REVIEWER_APP_PRIVATE_KEY`. It mints a neralabs-reviewer token with `checks: write` only, runs the reviewer
-  source the scan uploaded before checkout, and posts the check from the scan's results, which it validates first. No
-  job asks for more than the caller's `contents: read`. No model runs, and nothing goes to the Rerail remote. Moving
-  the pin means reading `check.yml` again. The check is report-only: main's ruleset does not require it.
+  workflow, read at `check.yml@10f3c4e7` (Reviewer v0.3.1 with neralabs/reviewer#31 and #33): the `scan` job checks the
+  pull request out as data with `contents: read`, no app key, no secret and no Actions cache, after it has uploaded the
+  reviewer's own source. That job installs with `rerail config install` (decision 0807), run with npx from the
+  reviewer module's own folder, never the pull request's checkout, so a `.npmrc` in the pull request can't choose the
+  registry. The installer is npm's `@neralabs/rerail@latest`, or `@canary` while `latest` has no `config install`. It
+  reads the base branch's `.rerail/rerail.json` (no symlink followed) and installs the exact core and packs its channel
+  resolves to, the core checked against the registry signatures. The `check` job, with no `GITHUB_TOKEN` scopes, is
+  the only one that names `REVIEWER_APP_PRIVATE_KEY`. It mints a neralabs-reviewer token with `checks: write` only,
+  runs the reviewer source the scan uploaded before checkout, and posts the check from the scan's results, which it
+  validates first. No job asks for more than the caller's `contents: read`. No model runs, and nothing goes to the
+  Rerail remote. Moving the pin means reading `check.yml` again. The check is report-only: main's ruleset does not
+  require it.
 - **No branch code beside the write token.** `dependabot-pins.yml` runs branch code in a read-only job that uploads a
   patch; a second job applies only pin-file changes, then mints the write token and pushes.
 
@@ -1351,7 +1354,7 @@ request's code holds a secret: the Rerail check (below) hands the app key only t
 - `release.yml` runs on any `v*` tag; the `release` environment approval is the only gate.
 - The core that the review (`reviewer.yml`) and the Rerail check (`reviewer-check.yml`) run is the newest release npm
   has in the `core` range of the base branch's `.rerail/rerail.json`. While that range admits the 0.3.2 canaries and
-  0.3.2 is unreleased, that is a `release-canary.yml` publish: every core-changing merge to main publishes one, through
+  0.3.2 is unreleased, that is a `release-canary.yml` publish: the nightly run after a core-changing merge to main, or a manual run, publishes one, through
   an environment with no required reviewer, so it is as trusted as main itself, not as a `release` approval. The
   scan holds no key and reads the pull request as data; what such a core gets wrong is the check's verdict and the
   findings the review is shown. The range's upper bound keeps a new core line behind an edit to that file.

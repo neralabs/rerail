@@ -61,6 +61,7 @@ import { checkoutChannel, packsUpdateChannelSlot } from "../setup/configuration-
 import { withPacksLock } from "../setup/packs-lock.js";
 import { runPacksCalibrateCommand } from "./packs-calibrate.js";
 import { folderFromAnswer } from "./repository-setup.js";
+import { hasHelpFlag, isHelpAction, writeCommandUsage } from "./usage/usage.js";
 
 /**
  * A version (`0.1.1`, `0.1.2-next.0`), a range (`^0.1.0`) or a dist-tag (`next`): what may follow a pack's name. Not
@@ -320,6 +321,7 @@ function recommendNextSteps(recommended: readonly DiscoveredPack[], here: Worksp
 const HOME_FOLDER_REFUSED = "Run rerail packs recommend inside a repository, or name one with --repo <dir>. It does not read your home folder, so nothing was read.";
 
 async function recommend(args: readonly string[], usage: () => string, store: PackStore): Promise<number> {
+  if (hasHelpFlag(args)) return writeCommandUsage("packs", "recommend");
   const { options } = parseArguments(args, { flags: [], options: ["--repo"] }, argument => `Unknown packs recommend option: ${argument}\n\n${usage()}`);
   // `~` read as set-up reads a folder named to it: Windows PowerShell passes it to `rerail` as it is.
   const repo = options.get("--repo");
@@ -673,6 +675,7 @@ async function prepareAdded(home: string, roots: readonly string[] | undefined):
  * warning of each pack Rerail has not reviewed. It fails, after that list, when the database kept it from adding the packs.
  */
 async function add(args: readonly string[], usage: () => string, store: PackStore): Promise<number> {
+  if (hasHelpFlag(args)) return writeCommandUsage("packs", "add");
   if (args.length === 0) throw new Error(`Name a rule pack to add, for example rerail packs add typescript\n\n${usage()}`);
   const specs = args.map(packAddSpec);
   // Checked as set-up's install is: a pack that installs but is left out is put back, and the command fails.
@@ -717,6 +720,7 @@ function leftOutNamedPacks(specs: readonly string[], catalog: RuleCatalog): stri
 
 /** `rerail packs remove`: uninstalls the packs named under the packs lock, then lists what is installed. */
 async function remove(args: readonly string[], usage: () => string, store: PackStore): Promise<number> {
+  if (hasHelpFlag(args)) return writeCommandUsage("packs", "remove");
   if (args.length === 0 || !args.every(isRemovalTarget)) {
     throw new Error(`Name the rule packs to remove by id or package, for example rerail packs remove typescript\n\n${usage()}`);
   }
@@ -735,6 +739,7 @@ async function remove(args: readonly string[], usage: () => string, store: PackS
 
 /** `rerail packs list`: the packs installed, and the rules of this checkout's own `.rerail/rules`. */
 function list(args: readonly string[], usage: () => string, store: PackStore): number {
+  if (hasHelpFlag(args)) return writeCommandUsage("packs", "list");
   parseArguments(args, { flags: [], options: [] }, argument => `Unknown packs list option: ${argument}\n\n${usage()}`);
   write([...installedLines(store.home), ...worktreeLines(store.home, repositoryIdentityLocation(process.cwd()).workspaceRoot)]);
   return 0;
@@ -788,6 +793,7 @@ function mergedPackLines(merged: readonly MergedPack[]): string[] {
  * could not be installed, or does not load, is put back and fails the command, naming why.
  */
 async function update(args: readonly string[], usage: () => string, store: PackStore, restricted: boolean): Promise<number> {
+  if (hasHelpFlag(args)) return writeCommandUsage("packs", "update");
   parseArguments(args, { flags: [], options: [] }, argument => `Unknown packs update option: ${argument}\n\n${usage()}`);
   if (installedPackDirectories(store.home).length === 0) {
     write(["No rule packs are installed. `rerail packs recommend` suggests them for what a repository is built with."]);
@@ -844,6 +850,7 @@ const PACKS_SUBCOMMANDS: ReadonlyMap<string, PacksSubcommand> = new Map<string, 
  */
 export async function runPacksCommand(args: readonly string[], usage: () => string, store: PackStore = npmPackStore(), restricted = false): Promise<number> {
   const [subcommand = "list", ...rest] = args;
+  if (isHelpAction(subcommand)) return writeCommandUsage("packs");
   const run = PACKS_SUBCOMMANDS.get(subcommand);
   if (run === undefined) throw new Error(`Unknown packs command: ${subcommand}\n\n${usage()}`);
   return await run(rest, usage, store, restricted);

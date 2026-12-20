@@ -11,6 +11,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
 import semver from "semver";
 import { RULE_PACK_LIST } from "../engine/catalog/pack-list.generated.js";
+import { packCompileChecks } from "../engine/catalog/pack-compile-checks.js";
 import { removeScratch } from "../engine/file-replace.js";
 import {
   managedCoreVersion,
@@ -621,7 +622,15 @@ function nothingFits(scan: RepositoryScan | undefined, discovered: readonly Disc
 
 /** The catalog of the fetched packs in `fetched` and the installed ones in `standIns`, checked against the active core and the engine. */
 function checkedCatalog(home: string, fetched: readonly FetchedPack[], standIns: readonly string[]): RuleCatalog {
-  return readRuleCatalog([...fetched.map(pack => pack.directory), ...standIns], { coreVersion: managedCoreVersion(home), compile: true, localSources: localSources(home, standIns) });
+  const compileChecks = packCompileChecks(home);
+  const catalog = readRuleCatalog([...fetched.map(pack => pack.directory), ...standIns], {
+    coreVersion: managedCoreVersion(home),
+    compile: true,
+    compileChecks,
+    localSources: localSources(home, standIns),
+  });
+  compileChecks.save({ merge: true });
+  return catalog;
 }
 
 /**

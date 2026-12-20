@@ -19,6 +19,8 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { physicalPath } from "../../../../src/engine/catalog/checkout-control.js";
 import { CheckoutOwners } from "../../../../src/engine/catalog/checkout-owner.js";
 import { locateAnswer } from "../../../../src/engine/catalog/checkouts/git-locate.js";
+import { submodulesAskedAgain } from "../../../../src/engine/catalog/checkouts/declared-submodules.js";
+import * as engine from "../../../../src/engine/git.js";
 import { placeWithoutBlocking, repositoryIdentityLocation, repositoryIdentityLocationAsync } from "../../../../src/engine/catalog/repository-identity.js";
 import { recordCheckout } from "../../../../src/engine/catalog/repository-registry.js";
 import { openRerailDatabase } from "../../../../src/engine/storage/database.js";
@@ -228,6 +230,34 @@ describe("a read of where a folder's repository is, whose Git gives no answer", 
     next.ending = "never-ran";
     expect(owners.isDeclaredSubmodule(inner)).toBe(false);
     expect(next.ending).toBeUndefined();
+    expect(owners.isDeclaredSubmodule(inner)).toBe(true);
+  });
+
+  it.each([".gitmodules", "ls-files"])("asks again without a file change when Git could not read %s", ask => {
+    const outer = checkout();
+    const inner = checkout(outer);
+    declare(outer, inner);
+    const owners = new CheckoutOwners();
+    const { runGit } = engine;
+    const failed = vi.spyOn(engine, "runGit").mockImplementation((cwd, args, options) => args.includes(ask)
+      ? { status: 127, stdout: "", stderr: "loader failed" } : runGit(cwd, args, options));
+    expect(owners.isDeclaredSubmodule(inner)).toBe(false);
+    failed.mockRestore();
+    expect(owners.isDeclaredSubmodule(inner)).toBe(true);
+  });
+
+  it("uses the background answer after a submodule lookup times out", async () => {
+    const outer = checkout();
+    const inner = checkout(outer);
+    declare(outer, inner);
+    const owners = new CheckoutOwners();
+    const { runGit } = engine;
+    const error = Object.assign(new Error("git timed out"), { code: "ETIMEDOUT" });
+    vi.spyOn(engine, "runGit").mockImplementation((cwd, args, options) => args.includes(".gitmodules")
+      ? { status: null, stdout: "", stderr: "", error } : runGit(cwd, args, options));
+    expect(owners.isDeclaredSubmodule(inner)).toBe(false);
+    expect(owners.isDeclaredSubmodule(inner)).toBe(false);
+    await submodulesAskedAgain(outer);
     expect(owners.isDeclaredSubmodule(inner)).toBe(true);
   });
 

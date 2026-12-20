@@ -213,9 +213,12 @@ impl Facts {
         self.with(|o| o.meta()).unwrap_or_default()
     }
 
-    /// The answers and canonical forms kept at and under `unit`.
+    /// The answers and canonical forms kept at and under `unit`, each under its path's own key (`own_key`).
     pub(super) fn under(&self, unit: &str) -> (Vec<Row>, Vec<Canon>) {
-        self.with(|o| o.under(unit)).unwrap_or_default()
+        let (mut answers, mut forms) = self.with(|o| o.under(unit)).unwrap_or_default();
+        answers.retain(|a| super::own_key(&a.0));
+        forms.retain(|f| super::own_key(&f.0));
+        (answers, forms)
     }
 
     /// Every answer and canonical form kept (`collect`).

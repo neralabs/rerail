@@ -144,7 +144,10 @@ export const GROUPS = {
 
 /** Outputs of the `changes` job this check leaves alone, and why. */
 export const UNGUARDED = {
-  "release-pr": "whether this is the Release pull request, which its branch decides, no file path",
+  "mergify-queue": "whether this pull_request is a genuine Mergify merge-queue draft from this repo, no file path",
+  tier2: "whether Tier-2 CI jobs run on this event (MERGE_QUEUE_TIERED toggle, Mergify queue draft, or ci:full label), no file path",
+  "release-pr": "whether this is the Release pull request (or its solo Mergify queue draft), no file path",
+  "pack-publish": "Tier-1 pull_request override that keeps conformance evidence on pack-data and rule PRs; conformance owns the import closure",
   rust: "the Rust jobs build and test crates; cargo's inputs are no TypeScript import closure",
   fuzz: "the lean parser fuzzing builds crates with cargo-fuzz; cargo's inputs are no TypeScript import closure",
   "rust-all": "scripts/check/ci/rust-selection.mjs selects from cargo's packages and module trees, no import closure",

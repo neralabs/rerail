@@ -357,6 +357,12 @@ describe("rerail packs calibrate", { timeout: 30_000 }, () => {
     expect(() => calibrate(where, ["--nope"])).toThrow("Unknown packs calibrate option: --nope\n\nusage");
   });
 
+  it.each(["--help", "-h"])("prints its usage and exits 0 for %s", flag => {
+    let printed = "";
+    expect(runPacksCalibrateCommand([flag], usage, { stdout: { write: text => (printed += text) } })).toBe(0);
+    expect(printed).toBe("Usage:\n  rerail packs calibrate [--repo <dir>] [--dry-run] [--json]\n");
+  });
+
   it("calibrates the folder it runs in against the default home, which has no database there: not set up", async () => {
     const where = await repository();
     const cwd = process.cwd();

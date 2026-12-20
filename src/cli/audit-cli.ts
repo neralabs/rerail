@@ -11,6 +11,7 @@ import {
   auditSettingsPatchSchema, auditSettingsSchema, type AuditControls, type AuditSettings, type AuditSettingsPatch, type AuditRequest,
 } from "../engine/audit/audit-control-schema.js";
 import { leaveInheritedRepository } from "../engine/git.js";
+import { hasHelpFlag, writeCommandUsage } from "./usage/usage.js";
 
 const WAIT_TIMEOUT_MS = 10_000;
 const WAIT_INTERVAL_MS = 250;
@@ -338,6 +339,7 @@ function scanExitCode(report: ScanReport, flags: ReadonlySet<string>): number {
 }
 
 export async function runAuditCommand(command: "scan" | "settings", args: readonly string[], options: AuditCliOptions): Promise<number> {
+  if (hasHelpFlag(args)) return writeCommandUsage(command, undefined, options.stdout);
   if (command === "scan" && !args.includes("--session")) {
     return await runHeadlessScanCommand(args, options);
   }

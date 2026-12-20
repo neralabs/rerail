@@ -104,7 +104,7 @@ describe("nightly-issue track", () => {
     assert.deepEqual(Object.keys(body).sort(), ["body", "title"]);
     assert.equal(body.title, TITLE);
     assert.equal(body.body, [
-      `The release journeys failed on the latest nightly build of main, \`${BUILD}\` (${COMMIT}).`,
+      `The release journeys failed on the latest nightly canary of main, \`${BUILD}\` (${COMMIT}).`,
       "",
       `**1 passed**, 2 failed. [Run](${RUN_URL})`,
       "",
@@ -127,7 +127,7 @@ describe("nightly-issue track", () => {
     assert.deepEqual(github.requests.map(({ method, path }) => [method, path]), [["PATCH", "issues/41"], ["POST", "issues/41/comments"]]);
     const [described, commented] = github.requests;
     assert.deepEqual(Object.keys(described.body), ["body"]);
-    assert.match(described.body.body, new RegExp(`^The release journeys failed on the latest nightly build of main, \`${BUILD.replaceAll(".", "\\.")}\``, "u"));
+    assert.match(described.body.body, new RegExp(`^The release journeys failed on the latest nightly canary of main, \`${BUILD.replaceAll(".", "\\.")}\``, "u"));
     assert.match(described.body.body, /\[Journey review\]\(https:\/\/github\.com\/neralabs\/rerail\/actions\/runs\/5\/artifacts\/8\): 2 steps need attention on Linux x64\./u);
     assert.ok(described.body.body.endsWith(`\n${MARKER}`), "the next night finds the issue by its marker");
     assert.match(commented.body.body, new RegExp(`^Failed again on \`${BUILD.replaceAll(".", "\\.")}\` \\(${COMMIT}\\)\\.\n\n\\*\\*1 passed\\*\\*, 2 failed\\. \\[Run\\]`, "u"));
@@ -239,7 +239,7 @@ describe("nightly-issue track", () => {
   it("says the build failed, whatever the journeys' folder holds", async () => {
     const github = api([]);
     await track(github, { folder: PASSED(), packageResult: "failure", journeys: "skipped" });
-    assert.equal(github.requests[0].body.body.split("\n")[0], `The nightly build of main at ${COMMIT} failed, so no journey ran. [Run](${RUN_URL})`);
+    assert.equal(github.requests[0].body.body.split("\n")[0], `The nightly canary build of main at ${COMMIT} failed, so no journey ran. [Run](${RUN_URL})`);
     assert.doesNotMatch(github.requests[0].body.body, /passed/u);
   });
 

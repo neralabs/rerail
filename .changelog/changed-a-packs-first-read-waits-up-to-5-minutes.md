@@ -1,1 +1,0 @@
-Rerail now waits up to 5 minutes, not 60 seconds, for its first read of a rule pack's `.rerail` rules, so a large pack such as Python's is no longer left out, or refused by `rerail packs add`, on a small or busy machine. `RERAIL_RR_DESCRIBE_DEADLINE_MS` still sets the limit.

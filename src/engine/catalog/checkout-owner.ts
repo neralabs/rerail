@@ -3,12 +3,14 @@
  * confirms as a checkout's top level, found the same way from the file's lexical and real paths. Whether that
  * checkout judges the file with its own rules, or leaves it to the checkout around it, is the router's decision.
  */
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { lstatSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { physicalPath, storedForm } from "./checkout-control.js";
+import { checkoutGitFolder, runSync } from "../git-guard/git-folder.js";
+import { GUARD_READS } from "../git-guard/submodule-state.js";
 import type { RerailDatabase } from "../storage/database.js";
 import { recordedCheckoutsVersionReader, recordedPlainRoot, recordedPlainRootAt } from "./repository-registry.js";
-import { declaredSubmodulePaths } from "./checkouts/declared-submodules.js";
+import { declaredSubmoduleAnswer } from "./checkouts/declared-submodules.js";
 import { FolderPlaces } from "./checkouts/folder-places.js";
 import { repositoryIdentityLocation } from "./repository-identity.js";
 
@@ -34,76 +36,37 @@ function holdsGitEntry(directory: string): boolean {
 
 /** A `.git` entry as it was on disk when Git was asked about it. */
 interface GitEntry {
-  /** The Git folder a `.git` file names; undefined for a `.git` folder, or a file that names none. */
-  readonly gitFolder: string | undefined;
-  /** {@link gitEntryStamp} read before Git was asked. */
+  /** Changes when Git finishes a checkout by writing HEAD, or renames a new index into the folder. */
   readonly stamp: string;
+  /** A confirmed checkout survives writes inside the Git folder, but not replacement of that folder. */
+  readonly identity: string;
 }
 
 /**
- * The `.git` entry `directory` holds, read before Git is asked about it so that a change Git has not seen shows; undefined
- * when it holds none. Reads a `.git` file for the Git folder it names.
+ * Read before asking Git. Look up the target again at each point: a missing folder can appear, and a link can
+ * change targets without a change to the `.git` file that names it. Keep the file's own stamp in both answers.
  */
 function gitEntryAt(directory: string): GitEntry | undefined {
+  if (!holdsGitEntry(directory)) return undefined;
+  const named = runSync(checkoutGitFolder(directory), GUARD_READS);
   const entry = join(directory, ".git");
-  let file: boolean;
+  if (typeof named !== "object" || named.gitFolder === entry) return stamps(entry);
+  const file = stamps(entry).stamp;
+  const target = stamps(named.gitFolder);
+  return { stamp: `${file} ${target.stamp}`, identity: `${file} ${target.identity}` };
+}
+
+/** Follow a directory link: Git writes HEAD and the index in the target, not in the link. */
+function stamps(path: string, read = statSync): GitEntry {
   try {
-    const stats = lstatSync(entry, { throwIfNoEntry: false });
-    if (stats === undefined) return undefined;
-    file = stats.isFile();
-  } catch {
-    return undefined;
-  }
-  let gitFolder: string | undefined;
-  if (file) {
-    try {
-      // A `.git` file holds `gitdir: <path>`, relative to the folder or absolute.
-      const named = /^gitdir: (.+)/u.exec(readFileSync(entry, "utf8"))?.[1]?.trim();
-      gitFolder = named === undefined ? undefined : resolve(directory, named);
-    } catch {
-      gitFolder = undefined;
-    }
-  }
-  return { gitFolder, stamp: gitEntryStamp(directory, gitFolder) };
-}
-
-/**
- * The lstat of the `.git` entry at `directory` and of the Git folder it names, in one string that changes when either
- * does. Git writes a worktree's `.git` file before the `HEAD` in the Git folder that file names, and `git init` its
- * `.git` folder before the `HEAD` in it; a lookup between the two finds no checkout, and the `HEAD` that completes it
- * changes the folder it lands in.
- */
-function gitEntryStamp(directory: string, gitFolder: string | undefined): string {
-  const entry = lstatStamp(join(directory, ".git"));
-  return gitFolder === undefined ? entry : `${entry} ${lstatStamp(gitFolder)}`;
-}
-
-/**
- * What a confirmed checkout's `.git` entry is, in one string that changes when the entry, or the Git folder a `.git`
- * file names, is moved away, replaced or rewritten: their identity, not their times, so Git writing in the Git folder
- * (an index, a ref) leaves it as it was.
- */
-function gitEntryIdentity(directory: string, gitFolder: string | undefined): string {
-  const entry = join(directory, ".git");
-  // A `.git` file is stamped whole (the Git folder it names is in it), the Git folder it names by its identity.
-  return gitFolder === undefined ? identityStamp(entry) : `${lstatStamp(entry)} ${identityStamp(gitFolder)}`;
-}
-
-function identityStamp(path: string): string {
-  try {
-    const stats = lstatSync(path, { throwIfNoEntry: false });
-    return stats === undefined ? "none" : `${stats.ino}:${stats.birthtimeMs}:${stats.isDirectory() ? "d" : "f"}`;
+    const stats = read(path, { throwIfNoEntry: false });
+    if (stats === undefined) return { stamp: "none", identity: "none" };
+    const stamp = `${stats.ino}:${stats.size}:${stats.mtimeMs}:${stats.ctimeMs}`;
+    const identity = stats.isDirectory() ? `d:${stats.ino}:${stats.birthtimeMs}` : stamp;
+    return { stamp, identity };
   } catch (error) {
-    return error instanceof Error && "code" in error ? String(error.code) : "unreadable";
-  }
-}
-
-function lstatStamp(path: string): string {
-  try {
-    const stats = lstatSync(path, { throwIfNoEntry: false });
-    return stats === undefined ? "none" : `${stats.ino}:${stats.size}:${stats.mtimeMs}:${stats.ctimeMs}`;
-  } catch (error) {
-    return error instanceof Error && "code" in error ? String(error.code) : "unreadable";
+    const stamp = error instanceof Error && "code" in error ? String(error.code) : "unreadable";
+    return { stamp, identity: stamp };
   }
 }
 
@@ -155,8 +118,8 @@ export class CheckoutOwners {
    * Git process, not one per write below it, and a worktree looked up before Git finished making it is found once Git
    * has. `#confirm` keeps it in step for every folder `#confirmed` holds.
    */
-  readonly #unconfirmedGitEntries = new Map<string, GitEntry>();
-  /** The folders Git confirmed as a checkout's top level, each with its `.git` entry's identity (`gitEntryIdentity`). */
+  readonly #unconfirmedGitEntries = new Map<string, string>();
+  /** The folders Git confirmed as a checkout's top level, each with its `.git` entry's identity. */
   readonly #confirmedGitEntries = new Map<string, string>();
   /** Recorded checkouts outside Git this runtime's sessions recorded (`addPlainRoot`), physical. */
   readonly #plainRoots = new Set<string>();
@@ -210,7 +173,7 @@ export class CheckoutOwners {
    * for a top level that changed since (a lookup can land between Git writing the `.git` entry and the `HEAD` that makes
    * it one), and a confirmed checkout whose `.git` entry was moved away or replaced; and each submodule answer whose
    * enclosing `.gitmodules` or Git folder changed (a gitlink staged or removed, the shared index moved). Costs a stat per
-   * folder kept as plain, one to three per `.git` entry kept, and two per submodule answer; Git runs only for what
+   * folder kept as plain and a fresh lookup of each kept `.git` entry and submodule stamp. Git runs only for what
    * changed, at the next lookup. Returns whether it dropped any.
    *
    * With `folders`, the point is theirs alone: each is looked at again (its answers, and those below it, dropped when
@@ -331,7 +294,7 @@ export class CheckoutOwners {
   /**
    * Whether the checkout at `root` (a physical checkout top level) is a submodule the checkout around it declares: a
    * gitlink in that checkout's index and a path in its `.gitmodules`, as they were at the last point (`lookAgain`). Git
-   * runs only in the enclosing checkout, once per root between the points that find them changed.
+   * runs only in the enclosing checkout for the declaration. Only a completed read lasts until the next change.
    */
   isDeclaredSubmodule(root: string): boolean {
     this.#revalidate();
@@ -343,19 +306,25 @@ export class CheckoutOwners {
     // Stamped before Git reads them, so a change Git has not seen shows at the next point.
     const stamp = submoduleStamp(enclosing.checkoutRoot);
     if (this.#confirm(root) === UNANSWERED) return false;
-    const declared = this.declaredSubmodules(enclosing.checkoutRoot).includes(root);
+    const paths = this.#declaredSubmodules(enclosing.checkoutRoot);
+    if (paths === undefined) return false;
+    const declared = paths.includes(root);
     this.#submodules.set(root, { declared, enclosing: enclosing.checkoutRoot, stamp });
     return declared;
   }
 
   /**
    * The submodules the checkout at `root` declares that are checked out: each `.gitmodules` path that its index holds
-   * as a gitlink ({@link declaredSubmodulePaths}, kept while what Git read for it is unchanged, so the recorded
+   * as a gitlink ({@link declaredSubmoduleAnswer}, kept while what Git read for it is unchanged, so the recorded
    * checkouts changing asks Git nothing again) and that Git confirms as a checkout top level now. Physical roots.
    */
   declaredSubmodules(root: string): string[] {
-    return declaredSubmodulePaths(root)
-      .map(path => join(root, path))
+    return this.#declaredSubmodules(root) ?? [];
+  }
+
+  #declaredSubmodules(root: string): string[] | undefined {
+    return declaredSubmoduleAnswer(root)
+      ?.map(path => join(root, path))
       .filter(folder => within(root, folder) && this.#confirm(folder) === this.#places.physical(folder));
   }
 
@@ -429,9 +398,9 @@ export class CheckoutOwners {
   /** Keeps `root` as the answer for `directory`, and its `.git` entry while Git did not take it for a top level. */
   #keep(directory: string, gitEntry: GitEntry | undefined, root: string | undefined): string | undefined {
     this.#confirmed.set(directory, root);
-    if (gitEntry !== undefined && root === undefined) this.#unconfirmedGitEntries.set(directory, gitEntry);
+    if (gitEntry !== undefined && root === undefined) this.#unconfirmedGitEntries.set(directory, gitEntry.stamp);
     else this.#unconfirmedGitEntries.delete(directory);
-    if (gitEntry !== undefined && root !== undefined) this.#confirmedGitEntries.set(directory, gitEntryIdentity(directory, gitEntry.gitFolder));
+    if (gitEntry !== undefined && root !== undefined) this.#confirmedGitEntries.set(directory, gitEntry.identity);
     else this.#confirmedGitEntries.delete(directory);
     return root;
   }
@@ -448,14 +417,13 @@ export class CheckoutOwners {
   /**
    * Whether Git may answer for `folder` differently than when a lookup asked: it held no `.git` entry and holds one now,
    * its `.git` entry Git did not take for a top level, or the Git folder it names, changed, or Git confirmed it and its
-   * `.git` entry, or the Git folder it names, was moved away or replaced. A stat for a folder kept as plain, one to
-   * three for a kept `.git` entry.
+   * `.git` entry, or the Git folder it names, was moved away or replaced. A plain folder costs one stat.
    */
   #outgrown(folder: string): boolean {
     const unconfirmed = this.#unconfirmedGitEntries.get(folder);
-    if (unconfirmed !== undefined) return gitEntryStamp(folder, unconfirmed.gitFolder) !== unconfirmed.stamp;
+    if (unconfirmed !== undefined) return gitEntryAt(folder)?.stamp !== unconfirmed;
     const confirmed = this.#confirmedGitEntries.get(folder);
-    if (confirmed !== undefined) return gitEntryIdentity(folder, gitEntryAt(folder)?.gitFolder) !== confirmed;
+    if (confirmed !== undefined) return gitEntryAt(folder)?.identity !== confirmed;
     return this.#keptAsPlain(folder) && holdsGitEntry(folder);
   }
 
@@ -493,6 +461,5 @@ function topLevelAt(directory: string): string | Unanswered | undefined {
  * and its Git folder, which Git writes a new index into (and a split index's shared one) by renaming it in.
  */
 function submoduleStamp(root: string): string {
-  const gitFolder = gitEntryAt(root)?.gitFolder ?? join(root, ".git");
-  return `${lstatStamp(join(root, ".gitmodules"))} ${lstatStamp(gitFolder)}`;
+  return `${stamps(join(root, ".gitmodules"), lstatSync).stamp} ${gitEntryAt(root)?.stamp ?? "none"}`;
 }

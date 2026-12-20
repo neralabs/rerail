@@ -78,13 +78,6 @@ slow-timeout = { period = "60s", terminate-after = 8 }
 # the tests with libtest, not nextest: its legs (scripts/check/ci/native-test-legs.mjs) read the `test(=...)` names of
 # every override here that sets `retries` above 0, and run a failed one again once. Name each test whole, with
 # `test(=...)`.
-# Issue #1745 (the asked phases' memo counts): remove these with the pull request that fixes it.
-[[profile.default.overrides]]
-filter = """
-    test(=code_rule_dsl::logic::plan::corpus::phases::tests::an_asked_phase_starts_from_its_last_asks)
-  | test(=code_rule_dsl::logic::plan::corpus::phases::tests::an_edit_reruns_the_files_its_asks_reach)
-"""
-retries = 1
 
 [profile.default.junit]
 path = "junit.xml"

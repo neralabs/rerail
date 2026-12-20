@@ -36,11 +36,13 @@ import {
   REPOSITORY_MANIFEST_PACKS_CORE,
   REPOSITORY_MANIFEST_PACKS_FLOOR,
   REPOSITORY_MANIFEST_SIZE_LABEL,
+  type RepositoryManifest,
   type RerailChannel,
 } from "../../engine/catalog/repository-rules/repository-manifest.js";
 import {
   declaredFolderProblems,
   PackConflictError,
+  packsListedTwiceMessage,
   referencedConfigurationProblem,
   resolveRulesRef,
   treeConfiguration,
@@ -50,6 +52,7 @@ import {
   type TreeCore,
 } from "../../engine/catalog/repository-rules/tree-configuration.js";
 import { runningCoreVersion, readRuleCatalog } from "../../engine/catalog/rule-catalog.js";
+import { readRuleFileText } from "../../engine/catalog/rule-documents.js";
 import type { RuleCatalog, RuleConfig } from "../../engine/catalog/repository-model.js";
 import { WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeScanCatalog } from "../../engine/catalog/worktree-pack.js";
 import { replaceFileSync } from "../../engine/file-replace.js";
@@ -59,6 +62,7 @@ import { loadNativeBinding, type NativeBinding } from "../../engine/native/nativ
 import { clean } from "../../harness/setup-screens.js";
 import { rulesAtRef } from "../headless-scan.js";
 import { declaredScanPacks } from "../scan-packs.js";
+import { hasHelpFlag, isHelpAction, writeCommandUsage } from "../usage/usage.js";
 
 /** The schema id of `rerail config check --json`'s document. */
 export const CONFIG_SCHEMA = "rerail.config/1";
@@ -277,6 +281,7 @@ const packCount = (count: number): string => count === 1 ? "1 pack" : `${count} 
  * is not.
  */
 async function runCheck(args: readonly string[], usage: () => string, place: ConfigPlace): Promise<number> {
+  if (hasHelpFlag(args)) return writeCommandUsage("config", "check", place.out);
   const { flags, options } = parseArguments(args, { flags: ["--json", "--no-rules"], options: ["--rules-ref", "--repo"] }, argument => `Unknown config check option: ${argument}\n\n${usage()}`);
   const root = topLevel(resolve(place.cwd, options.get("--repo") ?? "."));
   const ref = options.get("--rules-ref");
@@ -308,9 +313,13 @@ function say(out: ConfigPlace["out"], lines: readonly string[]): void {
  * {@link REPOSITORY_MANIFEST_PACKS_FLOOR} and writes `>=0.3.2-0` without one; stops, naming the `core` to write, rather
  * than rewrite another. Writes nothing unless the result is valid as `rerail config check --no-rules` reads it (the
  * files and the folders they name; it loads no rule file) and fits in 16 KiB. When `.rerail/packs.json` cannot be
- * removed after the manifest was written, says to remove it by hand, and exits 1.
+ * removed after the manifest was written, says to remove it by hand, and exits 1. With nothing to move, a manifest
+ * that names a `channel` or lists a pack without `version` (or references a folder that does) under a `core` that
+ * admits releases before the channel floor gets `core` set to `>=0.3.3-0`, on the same terms: no other value changes,
+ * and the file is written back as indented JSON.
  */
 function runMigrate(args: readonly string[], usage: () => string, place: ConfigPlace): number {
+  if (hasHelpFlag(args)) return writeCommandUsage("config", "migrate", place.out);
   const { options } = parseArguments(args, { flags: [], options: ["--repo"] }, argument => `Unknown config migrate option: ${argument}\n\n${usage()}`);
   const root = topLevel(resolve(place.cwd, options.get("--repo") ?? "."));
   const coreVersion = runningCoreVersion();
@@ -318,19 +327,24 @@ function runMigrate(args: readonly string[], usage: () => string, place: ConfigP
   // A manifest refused only for a core below the channel floor is the one this command rewrites with the floor.
   const floored = read.ok ? undefined : read.floored;
   const configuration = floored === undefined ? treeConfiguration(root, undefined, coreVersion) : undefined;
-  const invalid = configuration?.problem?.message ?? (floored !== undefined && floored.packs === undefined ? packsFileProblem(root) : undefined);
+  const manifest = floored ?? (read.ok ? read.manifest : undefined);
+  // A tree refused only because a folder it references lists a pack that follows the channel, under a `core` below the
+  // floor, is one this command raises `core` for too.
+  const referencedFloored = configuration?.problem !== undefined && manifest !== undefined && referencesBelowChannelFloor(root, manifest);
+  const invalid = referencedFloored ? undefined : configuration?.problem?.message ?? (floored !== undefined && floored.packs === undefined ? packsFileProblem(root) : undefined);
   if (invalid !== undefined) {
     say(place.out, ["Nothing was moved: this repository's Rerail configuration is not valid.", invalid]);
     return 1;
   }
-  const manifest = floored ?? (read.ok ? read.manifest : undefined);
-  const fromPacksFile = configuration === undefined ? manifest?.packs === undefined && readPacksFileText(root) !== undefined : configuration.packs?.file === PACKS_FILE;
+  const usesChannel = floored !== undefined || referencedFloored || manifest?.channel !== undefined;
+  const written = !usesChannel ? undefined : manifest?.core !== undefined && !admitsCoreBeforeChannelFloor(manifest.core) ? manifest.core : REPOSITORY_MANIFEST_CHANNEL_CORE;
+  const fromPacksFile = configuration === undefined || referencedFloored ? manifest?.packs === undefined && readPacksFileText(root) !== undefined : configuration.packs?.file === PACKS_FILE;
   if (!fromPacksFile) {
+    if (manifest !== undefined && written !== undefined && written !== manifest.core) return raiseCore(root, written, coreVersion, place);
     const why = manifest?.packs !== undefined ? `${REPOSITORY_MANIFEST_FILE} already lists this repository's packs` : `this repository has no ${PACKS_FILE}`;
     say(place.out, [`There is nothing to move: ${why}.`]);
     return 0;
   }
-  const written = manifest?.channel === undefined ? undefined : manifest.core !== undefined && !admitsCoreBeforeChannelFloor(manifest.core) ? manifest.core : REPOSITORY_MANIFEST_CHANNEL_CORE;
   const kept = written ?? manifest?.core;
   if (written === undefined && kept !== undefined && admitsCoreBeforePacksFloor(kept)) {
     say(place.out, [
@@ -347,21 +361,7 @@ function runMigrate(args: readonly string[], usage: () => string, place: ConfigP
   const references = manifest?.configs === undefined ? {} : { configs: manifest.configs };
   const text = `${JSON.stringify({ core: kept ?? REPOSITORY_MANIFEST_PACKS_CORE, ...channel, packs: entries, ...references }, null, 2)}\n`;
   const path = join(root, REPOSITORY_MANIFEST_FILE);
-  const problems: string[] = [];
-  if (Buffer.byteLength(text, "utf8") > MAX_REPOSITORY_MANIFEST_BYTES) {
-    problems.push(`${REPOSITORY_MANIFEST_FILE} would be larger than ${REPOSITORY_MANIFEST_SIZE_LABEL} with these packs in it.`);
-  } else {
-    const check = checkRepositoryManifestText(text, path, coreVersion);
-    if (!check.ok) problems.push(check.reason);
-    else {
-      const written = check.manifest!;
-      const declared = { packs: written.packs!, file: REPOSITORY_MANIFEST_FILE, label: REPOSITORY_MANIFEST_FILE, fileOf: new Map(), files: [REPOSITORY_MANIFEST_FILE] };
-      problems.push(...declaredFolderProblems(root, declared).map(problem => problem.message));
-      // The folders it references, read as a scan reads them beside these packs: the check `treeConfiguration` makes.
-      const referenced = referencedConfigurationProblem(root, written.configs ?? [], written.packs!, written.core);
-      if (referenced !== undefined) problems.push(referenced.message);
-    }
-  }
+  const problems = writtenManifestProblems(root, text, coreVersion, false);
   if (problems.length > 0) {
     say(place.out, ["Nothing was moved: the result would not be a valid configuration.", ...problems]);
     return 1;
@@ -378,9 +378,78 @@ function runMigrate(args: readonly string[], usage: () => string, place: ConfigP
     return 1;
   }
   say(place.out, [
-    ...written === undefined || written === manifest?.core ? [] : [`Set "core" to "${written}": the oldest Rerail that reads "channel" is ${REPOSITORY_MANIFEST_CHANNEL_FLOOR}.`],
+    ...written === undefined || written === manifest?.core ? [] : [raisedCoreLine(written)],
     `Moved ${packCount(entries.length)} from ${PACKS_FILE} into ${REPOSITORY_MANIFEST_FILE} and removed ${PACKS_FILE}. Commit both changes.`,
   ]);
+  return 0;
+}
+
+/** What `rerail config migrate` says when it set `core` to `written`, the channel floor. */
+function raisedCoreLine(written: string): string {
+  return `Set "core" to "${written}": the oldest Rerail that reads "channel", or a pack without "version", is ${REPOSITORY_MANIFEST_CHANNEL_FLOOR}.`;
+}
+
+/**
+ * Whether `manifest`'s `core` admits releases before the channel floor and a folder it references lists a pack that
+ * follows the channel: the references are refused under that `core`, and read under the floor.
+ */
+function referencesBelowChannelFloor(root: string, manifest: RepositoryManifest): boolean {
+  if (manifest.configs === undefined || !admitsCoreBeforeChannelFloor(manifest.core)) return false;
+  let packs: readonly DeclaredPack[];
+  try {
+    packs = manifest.packs ?? readPacksFile(root) ?? [];
+  } catch (error) {
+    if (!(error instanceof PacksFileError)) throw error;
+    return false;
+  }
+  return referencedConfigurationProblem(root, manifest.configs, packs, manifest.core) !== undefined
+    && referencedConfigurationProblem(root, manifest.configs, packs, REPOSITORY_MANIFEST_CHANNEL_CORE) === undefined;
+}
+
+/**
+ * Why `text`, written as the top level's `.rerail/rerail.json` at `root`, would not be a valid configuration, as
+ * `rerail config check --no-rules` reads one: its size, the file itself under `coreVersion`, a `.rerail/packs.json`
+ * that stays beside packs it lists (`packsFileStays`), the folders its packs name, and the folders it references.
+ */
+function writtenManifestProblems(root: string, text: string, coreVersion: string, packsFileStays: boolean): string[] {
+  if (Buffer.byteLength(text, "utf8") > MAX_REPOSITORY_MANIFEST_BYTES) return [`${REPOSITORY_MANIFEST_FILE} would be larger than ${REPOSITORY_MANIFEST_SIZE_LABEL}.`];
+  const check = checkRepositoryManifestText(text, join(root, REPOSITORY_MANIFEST_FILE), coreVersion);
+  if (!check.ok) return [check.reason];
+  const written = check.manifest!;
+  if (written.packs !== undefined && packsFileStays) return [packsListedTwiceMessage()];
+  const problems: string[] = [];
+  if (written.packs !== undefined) {
+    const declared = { packs: written.packs, file: REPOSITORY_MANIFEST_FILE, label: REPOSITORY_MANIFEST_FILE, fileOf: new Map(), files: [REPOSITORY_MANIFEST_FILE] };
+    problems.push(...declaredFolderProblems(root, declared).map(problem => problem.message));
+  }
+  // The folders it references, read as a scan reads them beside these packs: the check `treeConfiguration` makes.
+  const referenced = referencedConfigurationProblem(root, written.configs ?? [], written.packs ?? readPacksFile(root) ?? [], written.core);
+  if (referenced !== undefined) problems.push(referenced.message);
+  return problems;
+}
+
+/**
+ * `rerail config migrate` with nothing to move, for a manifest that needs the channel floor: `.rerail/rerail.json`'s
+ * values as written, with `core` set to `written`, written back as indented JSON when the result is valid.
+ */
+function raiseCore(root: string, written: string, coreVersion: string, place: ConfigPlace): number {
+  const path = join(root, REPOSITORY_MANIFEST_FILE);
+  // The file was read and parsed already, so its text is a JSON object; its keys keep their order.
+  const raw = parseJsonWithoutDuplicateKeys(readRuleFileText(path, MAX_REPOSITORY_MANIFEST_BYTES), REPOSITORY_MANIFEST_FILE) as Record<string, unknown>;
+  const text = `${JSON.stringify({ ...raw, core: written }, null, 2)}\n`;
+  let problems: string[];
+  try {
+    problems = writtenManifestProblems(root, text, coreVersion, readPacksFileText(root) !== undefined);
+  } catch (error) {
+    if (!(error instanceof PacksFileError)) throw error;
+    problems = [error.message];
+  }
+  if (problems.length > 0) {
+    say(place.out, ["Nothing was changed: the result would not be a valid configuration.", ...problems]);
+    return 1;
+  }
+  replaceFileSync(path, text, { mode: 0o644 });
+  say(place.out, [raisedCoreLine(written), `No other value in ${REPOSITORY_MANIFEST_FILE} changed; it is written back as indented JSON. Commit the change.`]);
   return 0;
 }
 
@@ -428,6 +497,7 @@ function sayProblems(out: ConfigPlace["out"], problems: readonly ConfigurationPr
  * and packs the configuration's channel gives (`rerail.resolve/1`). Exit 0 when every version resolved, 1 otherwise.
  */
 async function runResolve(args: readonly string[], usage: () => string, place: ConfigPlace): Promise<number> {
+  if (hasHelpFlag(args)) return writeCommandUsage("config", "resolve", place.out);
   const { flags, options } = parseArguments(args, { flags: ["--json"], options: ["--rules-ref", "--repo", "--channel"] }, argument => `Unknown config resolve option: ${argument}\n\n${usage()}`);
   const resolution = await resolvedFor(options, place);
   if (flags.has("--json")) place.out.write(`${JSON.stringify(resolution, null, 2)}\n`);
@@ -449,6 +519,7 @@ async function runResolve(args: readonly string[], usage: () => string, place: C
  * Progress goes to stderr. Exit 0 when everything was installed, 1 otherwise.
  */
 async function runInstall(args: readonly string[], usage: () => string, place: ConfigPlace): Promise<number> {
+  if (hasHelpFlag(args)) return writeCommandUsage("config", "install", place.out);
   const { flags, options } = parseArguments(args, { flags: ["--json"], options: ["--prefix", "--rules-ref", "--repo", "--channel"] }, argument => `Unknown config install option: ${argument}\n\n${usage()}`);
   const resolution = await resolvedFor(options, place);
   const named = options.get("--prefix");
@@ -464,6 +535,7 @@ async function runInstall(args: readonly string[], usage: () => string, place: C
 /** `rerail config check`, `resolve`, `install` or `migrate`. */
 export async function runConfigCommand(args: readonly string[], usage: () => string, place: ConfigPlace = { cwd: process.cwd(), out: process.stdout }): Promise<number> {
   const [subcommand, ...rest] = args;
+  if (isHelpAction(subcommand)) return writeCommandUsage("config", undefined, place.out);
   if (subcommand === "check") return await runCheck(rest, usage, place);
   if (subcommand === "resolve") return await runResolve(rest, usage, place);
   if (subcommand === "install") return await runInstall(rest, usage, place);
