@@ -865,7 +865,9 @@ async function mainCheckout<C extends { readonly checkoutPath: string; readonly 
  * `operation`, which writes a repository's rule settings, preparing once it has answered the programs the target's
  * checkout on disk runs with them (`prepareCheckoutPrograms`), as set-up and `rerail packs calibrate` do: a setting
  * that turns a pack rule off or sets its options makes another program, which the next session's first edit there
- * would otherwise prepare on its deadline. The answer does not wait for it.
+ * would otherwise prepare on its deadline, and so does an edited copy of a By Rerail rule (`library_rules_upsert`),
+ * which switches the original off where the copy is added; an edit that changes no pack's program finds it stored and
+ * costs only its key. The answer does not wait for it.
  */
 function preparingPrograms(operation: Operation): Operation {
   return {
@@ -1316,7 +1318,7 @@ export const repositoryOperations: readonly Operation[] = [
       return { rule: libraryRecord(rule) };
     },
   }),
-  defineOperation({
+  preparingPrograms(defineOperation({
     id: "library_rules_upsert",
     method: "PUT",
     path: "/api/library-rules/{id}",
@@ -1386,7 +1388,7 @@ export const repositoryOperations: readonly Operation[] = [
       if (target === undefined) return { rule: libraryRecord(rule), copiedFromRuleId: null, attached: null, ...note };
       return { rule: libraryRecord(rule), copiedFromRuleId: null, attached: { repositoryKey: target.repository.repositoryKey, folders: [target.folder] }, ...note };
     },
-  }),
+  })),
   defineOperation({
     id: "library_rules_remove",
     method: "DELETE",

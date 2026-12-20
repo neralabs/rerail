@@ -13,6 +13,7 @@ import { operations } from "../../src/api/operations.js";
 import { DatabaseApiStores } from "../../src/api/stores.js";
 import { checkoutRuleCatalog, repositoryRuleCounts, stoppedCheckoutsDigest } from "../../src/api/repository-operations.js";
 import {
+  type CodeRule,
   type RuleCatalog,
   CALLER_CWD_HEADER,
   codeRuleSchema,
@@ -417,12 +418,20 @@ describe("rule settings: suppressions and config", () => {
     });
   });
 
+  const copied = (): CodeRule => {
+    const original = typescriptPack.documents.get(RULE)!.rule as CodeRule;
+    return { ...original, title: "Our copy", revision: original.revision + 1 };
+  };
   it.each([
     { path: "/api/repository/settings", body: () => ({ repository: repositoryKey, owner: "repository", targets: [{ kind: "rule", id: RULE }], mode: "log" }) },
     { path: "/api/repository/attachments", body: () => ({ repository: repositoryKey, settings: [{ targetKind: "rule", targetId: RULE, mode: "log" }] }) },
-  ])("prepares, once $path has answered, the programs the repository's checkout runs with the mode it set", async ({ path, body }) => {
-    prepares.mockClear();
+    { path: `/api/library-rules/${RULE}`, body: () => ({ repository: repositoryKey, kind: "code", rule: copied() }) },
+  ])("prepares, once $path has answered, the programs the repository's checkout runs with what it wrote", async ({ path, body }) => {
+    // Held until the answer is read: a write that waited for its preparation would not answer.
+    const held = Promise.withResolvers<void>();
+    prepares.mockClear().mockImplementationOnce(async () => await held.promise);
     expect(await put(path, body())).toMatchObject({ status: 200 });
+    held.resolve();
     // The preparation starts once the answer is sent; the wait ends inside the case's own timeout, so a write that
     // prepares nothing fails at this assertion.
     await vi.waitFor(() => expect(prepares.mock.calls).toEqual([[join(root, "rerail.sqlite"), checkout, defaultRerailHome()]]), { timeout: 2_000 });

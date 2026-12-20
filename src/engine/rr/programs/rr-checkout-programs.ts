@@ -7,8 +7,9 @@ import { fromPacks, localProgram, prepareLocalProgram, type LocalProgram } from 
 /**
  * The programs the checkout holding `folder` runs, prepared as its sessions' openings would ask for them, in the Rerail
  * home `home` whose database is `databasePath`. A repository whose rule settings move a pack rule off the pack's own
- * (its lint config's, say) runs another program than the one installation stored: set-up, `rerail packs calibrate` and
- * a rule setting changed in the dashboard prepare it here rather than on the repository's first edit. A program stored
+ * (its lint config's, say) runs another program than the one installation stored, and so do its smaller packs together
+ * (`localGroups`): set-up, `rerail packs add`, `rerail packs calibrate`, a rule setting changed in the dashboard and a
+ * By Rerail rule copied to the library prepare it here rather than on the repository's first edit. A program stored
  * already costs only its key.
  */
 export async function prepareCheckoutPrograms(databasePath: string, folder: string, home: string): Promise<void> {
