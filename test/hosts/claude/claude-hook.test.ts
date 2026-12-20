@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { createServer as createHttpServer, type Server } from "node:http";
+import { createServer as createHttpServer, type Server, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -256,6 +256,35 @@ describe("Claude Code hook with a daemon that misses its health probe", () => {
       database.close();
     }
   }
+
+  it.each([
+    { when: "the daemon record has no hookAddress", older: true, first: "GET /api/presentation" },
+    { when: "the start check times out before the 102", older: false, first: "POST /events" },
+  ])("sends the event once through the ordinary lookup when $when", async ({ older, first }) => {
+    const cwd = await temporaryDirectory({ started: false });
+    startTestRepository(cwd);
+    vi.stubEnv("RERAIL_ENGINE_SOCKET", undefined);
+    await startNativeTestDaemon(cwd);
+    const processing = vi.spyOn(ServerResponse.prototype, "writeProcessing");
+    try {
+      if (older) {
+        await rewriteState(({ hookAddress: _address, ...state }) => state);
+      } else {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        processing.mockImplementationOnce(() => {
+          vi.advanceTimersByTime(PROBE_MS);
+          vi.useRealTimers();
+        });
+      }
+      const { requests, eventAnswers } = await daemonRequests(() => runClaudeHook({ cwd, session_id: "s", hook_event_name: "SessionStart", source: "startup" }));
+      expect(requests.filter(read => read !== "POST /proof")).toEqual([first, "GET /healthz", "POST /events"]);
+      expect(eventAnswers).toEqual([200]);
+      expect(eventIds().filter(id => id === "s:SessionStart")).toEqual(["s:SessionStart"]);
+    } finally {
+      vi.useRealTimers();
+      processing.mockRestore();
+    }
+  });
 
   // RERAIL_AUTOSTART=1 is a person's session, where the session-start hook may start a daemon; 0 starts none.
   it.each(["1", "0"])("waits for a busy daemon to answer as itself, then records the session (RERAIL_AUTOSTART=%s)", { timeout: 60_000 }, async autostart => {

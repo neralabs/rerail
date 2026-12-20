@@ -1,13 +1,19 @@
+import { readFile } from "node:fs/promises";
+import { type IncomingMessage, request } from "node:http";
+import { text } from "node:stream/consumers";
+import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runRerailEventStream } from "../../src/harness/event-stream.js";
 import { runClaudeHook } from "../../src/hosts/claude/index.js";
 import { runCodexHook } from "../../src/hosts/codex/index.js";
 import { runCursorHook } from "../../src/hosts/cursor/index.js";
-import { RERAIL_EVENT_PROTOCOL_PREFACE } from "../../src/runtime/index.js";
+import { pendingPath } from "../../src/harness/index.js";
+import * as fallback from "../../src/harness/hook-fallback.js";
+import { DAEMON_ACCESS_HEADER, readDaemonState, RERAIL_EVENT_PROTOCOL_PREFACE } from "../../src/runtime/index.js";
 import { temporaryDirectories } from "../support/hook-events.js";
 import { closeNativeTestDaemons, daemonRequests, eventRequests, startNativeTestDaemon } from "../support/native-daemon.js";
-import { startTestRepository } from "../support/started-repository.js";
+import { startTestRepository, stopTestRepository } from "../support/started-repository.js";
 
 // An installed event stream sends its frames to the daemon. A development checkout runs them in process.
 vi.mock("../../src/engine/native/rerail-build.js", async importOriginal => ({
@@ -55,6 +61,40 @@ it.each([
   } },
 ])("$host sends the start and prompt without separate reads", async ({ run }) => {
   expect((await daemonRequests(run)).requests).toEqual([...eventRequests, ...eventRequests]);
+});
+
+it("leaves Codex's waiting patch alone on a 204 without reading the start state again", async () => {
+  const options = { storageRoot: cwd };
+  const session = { cwd, session_id: "s", turn_id: "t" };
+  const command = "apply_patch <<'PATCH'\n*** Begin Patch\n*** Update File: a.py\n@@\n-a\n+b\n*** End Patch\nPATCH";
+  await runCodexHook({ ...session, hook_event_name: "PreToolUse", tool_name: "Bash", tool_use_id: "patch", tool_input: { command } }, options);
+  const patches = pendingPath(cwd, "codex", "s").replace(/\.json$/, ".patches");
+  const before = await readFile(patches);
+  stopTestRepository(cwd);
+  const local = vi.spyOn(fallback, "isRerailStarted");
+  const { result, requests, eventAnswers } = await daemonRequests(() => runCodexHook({ ...session, hook_event_name: "Stop" }, options));
+  expect(result).toEqual({});
+  expect(requests).toEqual(eventRequests);
+  expect(eventAnswers).toEqual([204]);
+  expect(local).not.toHaveBeenCalled();
+  expect(await readFile(patches)).toEqual(before);
+});
+
+it("refuses a start check for another pid before asking for an event", async () => {
+  const state = await readDaemonState(join(process.env.RERAIL_HOME!, "daemon.json"));
+  if (state?.accessToken === undefined) throw new Error("No daemon record");
+  const fields = new URLSearchParams({ pid: String(process.pid + 1), repository: cwd });
+  const sent = request({
+    socketPath: state.kernelSocketPath, method: "POST", path: "/events", agent: false,
+    headers: { [DAEMON_ACCESS_HEADER]: state.accessToken, "x-rerail-hook-start": fields.toString() },
+  });
+  const statuses: number[] = [];
+  sent.on("information", info => statuses.push(info.statusCode));
+  const response = Promise.withResolvers<IncomingMessage>();
+  sent.on("response", response.resolve).on("error", response.reject).end();
+  const answer = await response.promise;
+  expect([...statuses, answer.statusCode]).toEqual([400]);
+  expect(await text(answer)).toBe("");
 });
 
 it("answers hooks without an agent id without reporting a disconnected hook", async () => {
