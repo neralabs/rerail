@@ -541,6 +541,18 @@ export class OwedEdits {
     return { ...file, base: report.base };
   }
 
+  /**
+   * The session wrote `path`, and that write's check notes it next (`note`): where the runtime dropped or discarded the
+   * file's last steer, its preimage is kept for the write, which reports its lines, so reading the rules at the write's
+   * own event checks none of the file's older text, which the write then supersedes (`#recoverDropped`).
+   */
+  claim(path: string): void {
+    const sent = this.#sent.get(path);
+    if (sent === undefined || !this.#undelivered(path, sent)) return;
+    this.#sent.delete(path);
+    if (!this.#bases.has(path)) this.#bases.set(path, sent.report);
+  }
+
   /** Whether the runtime dropped or discarded `sent` before it reached the agent. */
   #undelivered(path: string, sent: SentSteer): boolean {
     return sent.discarded || this.#dropped(path, sent.file.revision) !== undefined;

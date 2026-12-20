@@ -343,6 +343,14 @@ export class RerailLocalChecks {
     return pending.length ? Promise.all(pending).then(() => undefined) : undefined;
   }
 
+  /** The session wrote `paths`: each session program keeps a dropped steer's preimage of them for that write (`claim`). */
+  writing(paths: readonly string[]): void {
+    for (const { owner, owed } of this.#programs.values()) {
+      if (owner !== "session") continue;
+      for (const path of paths) owed.claim(path);
+    }
+  }
+
   rulesChanged(): void {
     if (this.#closed) return;
     this.#view = undefined;

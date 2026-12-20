@@ -735,6 +735,18 @@ function recordSentPackages(packages: Map<string, string>, edit: CodeRuleEdit, f
     if (loadNativeBinding().readsPackageManifests(file.language)) packages.set(file.path, JSON.stringify(file.package ?? null));
 }
 
+/**
+ * Whose a batch's `.rerail` check is, in the session `sessionId`: the check of the edit runs in the checkout's session,
+ * and its steer rides the edit's answer when it ends within the boundary's wait. A change no agent made (`unattributed`)
+ * is recorded as the repository's, as its JSON audit is, and steers no one; one only other sessions' agents claim is
+ * theirs to check (undefined).
+ */
+function rerailOwner(attributed: AuditAttributed, sessionId: string): AuditOwner | undefined {
+  if (attributed.attribution === "unattributed") return "repository";
+  if (attributed.claimants === undefined || attributed.claimants.some(claimant => claimant.sessionId === sessionId)) return "session";
+  return undefined;
+}
+
 /** Generated snapshots and repository audits have independent native state. */
 export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   readonly #workspaceRoot: string;
@@ -1192,17 +1204,12 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   }
 
   async auditGeneratedEdits(sessionId: string, batch: CodeRuleEditBatch): Promise<CodeRuleResponse> {
-    this.#enterRevision(sessionId, batch);
-    const mode = batch.mode ?? this.#mode;
     const attributed = batch.attributed ?? {};
+    const owner = rerailOwner(attributed, sessionId);
+    this.#enterRevision(sessionId, batch, owner === "session");
+    const mode = batch.mode ?? this.#mode;
     const own = batch.edits.filter(edit => this.#ownsEdit(edit.path));
-    // The `.rerail` check of the edit runs in the checkout's session; its steer rides the edit's answer when it ends
-    // within the boundary's wait. A change no agent made (`unattributed`) is recorded as the repository's, as its JSON
-    // audit is, and steers no one; one only other sessions' agents claim is theirs to check.
-    if (attributed.attribution === "unattributed") this.#checkRerail(own, batch.revision, mode, "repository");
-    else if (attributed.claimants === undefined || attributed.claimants.some(claimant => claimant.sessionId === sessionId)) {
-      this.#checkRerail(own, batch.revision, mode, "session");
-    }
+    if (owner !== undefined) this.#checkRerail(own, batch.revision, mode, owner);
     if (this.#scope === "repository") return this.#auditRepositoryEdits(batch, mode, attributed);
     const scope = this.#scope;
     for (const edit of own.filter(edit => this.#readsPath(edit.path))) {
@@ -1311,13 +1318,18 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     if (check !== undefined) this.#trackAudit(check, owner === "session" && mode !== "log");
   }
 
-  /** Takes `revision` as the session's newest, with the rules as they are now. */
-  #enterRevision(sessionId: string, { revision, edits }: Pick<CodeRuleEditBatch, "revision" | "edits">): void {
+  /**
+   * Takes `revision` as the session's newest, with the rules as they are now. Where the batch is the session's own
+   * write (`written`), its `.rerail` checks are told first (`CheckoutRerailRuns.writing`), so reading the rules here
+   * starts no check of a file's older text that the write's own check then supersedes.
+   */
+  #enterRevision(sessionId: string, { revision, edits }: Pick<CodeRuleEditBatch, "revision" | "edits">, written = false): void {
     if (this.#sessionId !== sessionId || this.#closing) throw new Error("Executable policy enforcer session mismatch");
     if (revision <= this.#revision) throw new Error("Executable policy revisions must increase");
     this.#revision = revision;
     // A new write or a tie owns its file before the event can release an older attempt.
     for (const edit of edits) this.#owed.supersede(edit.path);
+    if (written) this.#rerail?.writing(edits.map(edit => edit.path));
     this.refreshCodeRules();
   }
 

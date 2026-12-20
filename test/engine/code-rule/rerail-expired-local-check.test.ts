@@ -2,13 +2,14 @@ import { mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import type { AuditInput, AuditRecorder, AuditResult } from "../../../src/engine/audit/audit.js";
-import type { SteerMetadata } from "../../../src/engine/code-rule/code-rule.js";
+import type { AuditAttributed, AuditInput, AuditRecorder, AuditResult } from "../../../src/engine/audit/audit.js";
+import type { RuleSteerDelivery, SteerMetadata } from "../../../src/engine/code-rule/code-rule.js";
 import type { CodeRuleDslCatalog, RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { bundledCodeRuleDslDirectory } from "../../../src/engine/code-rule/code-rule-compile.js";
 import { NativeCodeRuleEnforcer } from "../../../src/engine/code-rule/code-rule-enforcer.js";
 import { testCodeRuleCatalog } from "../../support/repository-rules.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+import { droppedSteers } from "../../support/steers.js";
 
 /**
  * The checkout's only file-local worker: each run it is given waits until the case lets it end, then finds `assert` on
@@ -43,7 +44,11 @@ afterEach(async () => {
   while (roots.length > 0) await removeFolder(roots.pop()!);
 });
 
-it("steers a .rerail finding of an edit whose file-local check outwaited the busy worker, with no other write of the file", async () => {
+/**
+ * An enforcer of session `sessionId` in ai-output scope over a new checkout whose one `.rerail` rule is file-local, its
+ * audits and steers recorded, and its writes of a file: each puts `generatedText` on disk, then reports the edit.
+ */
+async function rerailEnforcer(sessionId: string, delivery: Omit<RuleSteerDelivery, "requestSteer"> = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "rerail-expired-local-")));
   roots.push(root);
   const capabilitiesPath = join(root, "capabilities.json");
@@ -71,23 +76,52 @@ it("steers a .rerail finding of an edit whose file-local check outwaited the bus
   const steers: (SteerMetadata | undefined)[] = [];
   const enforcer = new NativeCodeRuleEnforcer(catalog, {
     workspaceRoot: root, audits: recorder, scope: "ai-output", mode: "steer",
-    steerDelivery: { requestSteer: async (_sessionId, _delivery, _content, metadata) => { steers.push(metadata); } },
+    steerDelivery: { ...delivery, requestSteer: async (_sessionId, _delivery, _content, metadata) => { steers.push(metadata); } },
   });
+  await enforcer.openWorkspace(sessionId);
+  const write = async (path: string, revision: number, generatedText: string, previousText = "", attributed?: AuditAttributed) => {
+    await writeFile(join(root, path), generatedText);
+    await enforcer.auditGeneratedEdits(sessionId, { revision, checkpoints: ["edit"], edits: [{ path, language: "python", generatedText, previousText }], ...(attributed === undefined ? {} : { attributed }) });
+  };
+  return { enforcer, audits, steers, write };
+}
+
+it("steers a .rerail finding of an edit whose file-local check outwaited the busy worker, with no other write of the file", async () => {
+  const { enforcer, audits, steers, write } = await rerailEnforcer("expired-local");
   try {
-    await enforcer.openWorkspace("expired-local");
-    const write = async (path: string, revision: number) => {
-      await writeFile(join(root, path), "assert x\n");
-      await enforcer.auditGeneratedEdits("expired-local", { revision, checkpoints: ["edit"], edits: [{ path, language: "python", generatedText: "assert x\n", previousText: "" }] });
-    };
     // b.py's check takes the worker; a.py's waits behind it past its deadline and its audit ends with that gap.
-    await write("b.py", 1);
-    await write("a.py", 2);
+    await write("b.py", 1, "assert x\n");
+    await write("a.py", 2, "assert x\n");
     await vi.waitFor(() => expect(audits.map(audit => [audit.paths, audit.result?.status])).toEqual([[["b.py"], undefined], [["a.py"], "completed"]]));
     worker.gate.resolve();
     await vi.waitFor(() => expect(steers.map(steer => [steer?.revision, steer?.scope, steer?.ruleIds])).toEqual([[1, ["b.py"], ["no-assert"]], [2, ["a.py"], ["no-assert"]]]));
     expect(worker.runs).toEqual([["b.py"], ["a.py"]]);
   } finally {
     worker.gate.resolve();
+    await enforcer.close();
+  }
+});
+
+// The agent's write of a.py steers; another agent's session writes the file, and the runtime drops that steer. Each
+// event reads the rules before its own check. At the agent's next write of a.py that reading checks nothing: the write's
+// own check reports the line and steers at its revision. A change no agent made leaves the dropped steer to that
+// reading, which checks the line again and steers it at the file's revision then, beside the change's own check.
+it.each([
+  { writer: "the agent", attributed: undefined, steered: [1, 3], runs: 2 },
+  { writer: "no agent", attributed: { attribution: "unattributed" }, steered: [1, 2], runs: 3 },
+] as const)("checks a.py once per check owed when $writer writes it after its steer was dropped", async ({ attributed, steered, runs }) => {
+  worker.gate.resolve();
+  worker.runs.length = 0;
+  const drops = droppedSteers();
+  const { enforcer, steers, write } = await rerailEnforcer("written-again", drops);
+  try {
+    await write("a.py", 1, "assert x\n");
+    await vi.waitFor(() => expect(steers).toHaveLength(1));
+    drops.drop(steers[0], 2);
+    await write("a.py", 3, "assert x\ny = 2\n", "assert x\n", attributed);
+    const checked = Array.from({ length: runs }, () => ["a.py"]);
+    await vi.waitFor(() => expect([steers.map(steer => steer?.revision), worker.runs]).toEqual([steered, checked]));
+  } finally {
     await enforcer.close();
   }
 });

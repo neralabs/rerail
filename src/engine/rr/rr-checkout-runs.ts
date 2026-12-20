@@ -193,6 +193,16 @@ export class CheckoutRerailRuns {
     return waited.length ? Promise.all(waited).then(() => undefined) : undefined;
   }
 
+  /**
+   * The session wrote `paths`, which `gather` checks next: each record of its checks keeps a dropped steer's preimage
+   * of them for those writes (`OwedEdits.claim`), so the rules read before then (`rulesChanged`) check none of their
+   * older text.
+   */
+  writing(paths: readonly string[]): void {
+    this.#local.writing(paths);
+    for (const path of paths) this.#edits.owed.claim(path);
+  }
+
   #trackLocal(split: ReturnType<RerailLocalChecks["checkSplit"]>, owner: AuditOwner, mode: AuditMode): void {
     if (split.waited !== split.all) this.#leaveUnwaited(split.all, owner === "session" && mode !== "log");
   }
