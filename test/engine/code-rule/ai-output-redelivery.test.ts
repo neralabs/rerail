@@ -112,7 +112,10 @@ it.each([
   });
   const write = async (revision: number, previousText: string, generatedText: string, mode: "log" | "steer" = "steer") => {
     await writeFile(join(root, "a.py"), generatedText);
-    await enforcer.auditGeneratedEdits("other-writer", { revision, mode, checkpoints: ["edit"], edits: [{ path: "a.py", language: "python", previousText, generatedText }] });
+    await enforcer.auditGeneratedEdits("other-writer", {
+      revision, mode, checkpoints: ["edit"], edits: [{ path: "a.py", language: "python", previousText, generatedText }],
+      ...(mode === "log" ? { attributed: { attribution: "unattributed", logReason: "unattributed" } } : {}),
+    });
     await enforcer.settleGeneratedEdits();
   };
   try {
@@ -128,8 +131,10 @@ it.each([
     const other = `e = NEEDLE\n${text}`;
     if (log) await write(2, text, other, "log");
     else await writeFile(join(root, "a.py"), other);
+    const logged = log ? enforcer.snapshotStatus().violations.map(violation => violation.span?.startLine) : [];
     await write(3, other, `${other}z = 3\n`);
     expect(queued.map(steer => [steer.revision, steer.generatedEdit?.violations.map(violation => violation.span?.startLine)])).toEqual([[1, [1]], [3, lines]]);
+    if (log) expect(logged).toEqual([0]);
   } finally {
     vi.restoreAllMocks();
     await enforcer.close();
