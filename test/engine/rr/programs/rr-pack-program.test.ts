@@ -154,18 +154,19 @@ it("prepares under the full run's deadline, neither the description's nor the fi
   }
 });
 
-it("holds the program a session's warm-up asks for until the session closes", async () => {
+it("holds the program of the rules on in some folder that a session's warm-up asks for until the session closes", async () => {
   const home = mkdtempSync(join(tmpdir(), "rr-used-"));
   vi.stubEnv("RERAIL_HOME", home);
   vi.spyOn(checks, "engineBuild").mockReturnValue("engine");
   vi.spyOn(fileLock, "withHomeLock").mockImplementation(async (_home, request) => {
     throw preparedElsewhere(request);
   });
-  const entries = large.policies.map(path => ({
-    id: path, documents: [{ path }], files: [], config: null, placement: [{ folder: "", mode: "steer" }],
+  const entry = (path: string, mode: string | null) => ({
+    id: path, documents: [{ path }], files: [], config: null, fileLocal: true, placement: [{ folder: "", mode }],
     provenance: { source: { kind: "pack", id: "sample", packId: "sample" } },
-  }) as unknown as RerailRuleEntry);
-  const host = { workspaceRoot: home, rules: () => entries, pool: { warm: async () => undefined } };
+  }) as unknown as RerailRuleEntry;
+  const entries = large.policies.map(path => entry(path, "steer"));
+  const host = { workspaceRoot: home, rules: () => [...entries, entry("off.rerail", null)], pool: { warm: async () => undefined } };
   const local = new RerailLocalChecks(host as unknown as RerailLocalChecksHost);
   try {
     await local.warm();

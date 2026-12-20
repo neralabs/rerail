@@ -1,9 +1,8 @@
 /** Prepare, from a command, the stored programs a checkout's sessions will ask for, before any session opens it. */
 import { CheckoutOwners } from "../../catalog/checkout-owner.js";
 import { CheckoutCatalogs, startingCheckout } from "../../code-rule/code-rule-dsl-catalog.js";
-import { isOn } from "../rr-local-checks.js";
-import { unchangedRules } from "../rr-rule-files.js";
-import { fromPacks, localGroups, localProgram, prepareLocalProgram } from "./rr-pack-program.js";
+import { activeLocalGroups } from "../rr-local-checks.js";
+import { fromPacks, localProgram, prepareLocalProgram } from "./rr-pack-program.js";
 
 /**
  * The programs the checkout holding `folder` runs, prepared as its sessions' openings would ask for them, in the Rerail
@@ -16,8 +15,7 @@ export async function prepareCheckoutPrograms(databasePath: string, folder: stri
   try {
     const root = startingCheckout(new CheckoutOwners(catalogs.database), folder).checkoutRoot;
     await catalogs.prepare(root);
-    const active = catalogs.catalog(root).snapshot().rerailRules.filter(rule => rule.fileLocal === true && isOn(rule));
-    for (const group of localGroups(unchangedRules(active).rules).filter(fromPacks)) {
+    for (const group of activeLocalGroups(catalogs.catalog(root).snapshot().rerailRules).filter(fromPacks)) {
       await prepareLocalProgram(home, localProgram(group), {});
     }
   } finally {

@@ -53,8 +53,17 @@ interface LocalCheck {
 const QUICK_MARGIN_MS = 150;
 
 /** Whether `rule` is active in at least one folder of the checkout. */
-export function isOn(rule: RerailRuleEntry): boolean {
+function isOn(rule: RerailRuleEntry): boolean {
   return rule.placement.some(entry => entry.mode !== null);
+}
+
+/**
+ * The programs a checkout's sessions run its file-local rules in (`localGroups`), of those of `rules` on in some folder
+ * whose files are unchanged: a session's opening asks the store for each one's key, so set-up and calibration prepare
+ * the packs' ones from this too (`prepareCheckoutPrograms`), and the two cannot ask for different keys.
+ */
+export function activeLocalGroups(rules: readonly RerailRuleEntry[]): RerailRuleEntry[][] {
+  return localGroups(unchangedRules(rules.filter(rule => rule.fileLocal === true && isOn(rule))).rules);
 }
 
 /**
@@ -169,8 +178,7 @@ export class RerailLocalChecks {
    */
   warm(): Promise<void> {
     if (this.#closed || checkoutRemoved(this.#host.workspaceRoot)) return Promise.resolve();
-    const { rules } = unchangedRules(this.#host.rules().filter(isOn));
-    const groups = localGroups(rules);
+    const groups = activeLocalGroups(this.#host.rules());
     this.#releasePrograms();
     this.#programs = groups.map(group => useProgram(defaultRerailHome(), localProgram(group)));
     return Promise.all(groups.map(group => this.#warmGroup(group))).then(() => undefined);
