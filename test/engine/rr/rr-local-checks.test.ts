@@ -244,7 +244,7 @@ describe("RerailLocalChecks", () => {
     const worker: ResidentRrSession = {
       lost: undefined,
       async run(_root, run) {
-        const wallMs = run.policies.length === 1 ? 400 : 300;
+        const wallMs = run.policies.length === 1 ? 4_000 : 3_000;
         return { status: "completed", files: 1, wallMs, peakRssBytes: 1024, failures: [], findings: [] };
       },
       forget: () => undefined,
@@ -265,8 +265,8 @@ describe("RerailLocalChecks", () => {
       });
       const edit: CodeRuleEdit = { path: "a.ts", language: "typescript", generatedText: "const x = 1;\n", previousText: "" };
       await checks.check([edit], 1, "ai-output", "steer", "session");
-      // 300 and 400 ms, and the 150 ms margin: 850 ms.
-      expect([checks.quickWithin(1_000, [edit]), checks.quickWithin(800, [edit])]).toEqual([true, false]);
+      // 3 and 4 s: their sum and a margin under 1 s fit in 8 s, and no margin fits it in 6 s, where either one alone would.
+      expect([checks.quickWithin(8_000, [edit]), checks.quickWithin(6_000, [edit])]).toEqual([true, false]);
     } finally {
       await pool.release();
     }

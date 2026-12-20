@@ -199,9 +199,17 @@ it("stores a program without removing the one an open session uses", async () =>
   });
   const held = { ...large, policies: [...large.policies, "held.rerail"] };
   const release = useProgram(home, held);
+  // Seven programs used since the held one: the next one stored leaves room for seven unused ones, so only its use keeps it.
+  const others = Array.from({ length: 7 }, (_, index) => index.toString(16).repeat(64));
   try {
-    expect([await prepareLocalProgram(home, held), await prepareLocalProgram(home, large)]).toEqual([true, true]);
-    expect(readdirSync(join(home, "rr-programs")).sort()).toEqual([programKey(held), programKey(large)].sort());
+    expect(await prepareLocalProgram(home, held)).toBe(true);
+    utimesSync(join(home, "rr-programs", programKey(held)!), 0, 0);
+    for (const [index, key] of others.entries()) {
+      await publish(home, key, { used: new Set() });
+      utimesSync(join(home, "rr-programs", key), index + 1, index + 1);
+    }
+    expect(await prepareLocalProgram(home, large)).toBe(true);
+    expect(readdirSync(join(home, "rr-programs")).sort()).toEqual([programKey(held), programKey(large), ...others].sort());
   } finally {
     release();
     vi.restoreAllMocks();

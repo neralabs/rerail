@@ -126,6 +126,7 @@ it("adds the Python pack while another process prepares, and a repository's open
   const root = mkdtempSync(join(home, "checkout-"));
   mkdirSync(join(root, "app"));
   setUpTestRepository(root, { packs: ["python"] });
+  const before = stored();
   const catalogs = new CheckoutCatalogs();
   const { pool, reports } = workers(root);
   const { runs, edit } = checkout(root, catalogs, pool, true);
@@ -133,8 +134,8 @@ it("adds the Python pack while another process prepares, and a repository's open
     await runs.open();
     expect(await edit("app/first.py", source)).toEqual(expected);
     expect(reports().some(line => line.startsWith("  - read from the store:"))).toBe(true);
-    // Installation's one program, and no other: the opening asked for its key and started no build of its own.
-    expect([storedAtInstall.map(([, pack]) => pack), stored()]).toEqual([["python"], storedAtInstall]);
+    // Installation stored one program, and the opening stored none: it asked for installation's key and built nothing.
+    expect([storedAtInstall.map(([, pack]) => pack), stored()]).toEqual([["python"], before]);
   } finally {
     await runs.close();
     catalogs.close();
