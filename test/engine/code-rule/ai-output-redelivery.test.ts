@@ -95,11 +95,59 @@ it.each([
   }
 });
 
+it.each([
+  { failure: "check", scope: "ai-output", lines: [2] },
+  { failure: "send", scope: "ai-output", lines: [2] },
+  { failure: "check", scope: "touched-files", lines: [0, 2] },
+  { failure: "send", scope: "touched-files", lines: [0, 2] },
+] as const)("retries a failed $failure on the current $scope lines without another write", async ({ failure, scope, lines }) => {
+  const root = await realpath(await temporaryDirectory());
+  const edit = { path: "a.py", language: "python", previousText: "a = 1\n", generatedText: "a = 1\nx = NEEDLE\n" } as const;
+  const queued: SteerMetadata[] = [];
+  let revision = 1;
+  const enforcer = new NativeCodeRuleEnforcer(needleCatalog(), {
+    workspaceRoot: root, scope, mode: "steer",
+    steerDelivery: {
+      sourceRevision: () => revision,
+      async requestSteer(_session, _delivery, _content, metadata) {
+        if (failure === "send" && revision === 1) throw new Error("send failed");
+        queued.push(metadata!);
+      },
+    },
+  });
+  try {
+    await enforcer.openWorkspace("failure");
+    await writeFile(join(root, edit.path), edit.generatedText);
+    // Let a different file finish the batch so only the failed send can bring a.py back.
+    const edits = failure === "send" ? [edit, { ...edit, path: "b.py", generatedText: "b = 2\n" }] : [edit];
+    if (failure === "check") vi.spyOn(loadNativeBinding().CodeRuleDslWorkspace.prototype, "tryApply").mockImplementationOnce(() => { throw new Error("check failed"); });
+    await enforcer.auditGeneratedEdits("failure", { revision, checkpoints: ["edit"], edits });
+    await enforcer.settleGeneratedEdits();
+    expect(queued).toEqual([]);
+
+    revision = 2;
+    const generatedText = `e = NEEDLE\n${edit.generatedText}`;
+    await writeFile(join(root, edit.path), generatedText);
+    if (scope === "touched-files") await enforcer.auditGeneratedEdits("failure", {
+      revision, mode: "log", checkpoints: ["edit"], edits: [{ ...edit, previousText: edit.generatedText, generatedText }],
+    });
+    enforcer.turnEnded();
+    await enforcer.settleGeneratedEdits();
+    expect(queued).toMatchObject([{ revision, generatedEdit: { violations: lines.map(startLine => ({
+      ruleId: "test:needle", path: edit.path, span: { startLine },
+    })) } }]);
+  } finally {
+    vi.restoreAllMocks();
+    await enforcer.close();
+  }
+});
+
 // A second writer inserts `e = NEEDLE` above the agent's lines. The first reading of the rules after the drop
 // owes the agent its surviving line, even when the reading comes from a log audit rather than the next write.
 it.each([
   { next: "only the revision moved", revision: 2, line: 2, log: [] },
   { next: "a log audit followed its dropped steer", revision: 2, line: 2, log: [0] },
+  { next: "a log audit arrived during the read", revision: 3, line: 2, log: [0] },
   { next: "the drop followed a log audit", revision: 3, line: 2, log: [0] },
   { next: "its next write failed its check", revision: 3, line: 3, log: [] },
 ] as const)("reports only the agent's lines after another writer's change when $next", async ({ next, revision, line, log }) => {
@@ -111,7 +159,7 @@ it.each([
     workspaceRoot: root, scope: "ai-output", mode: "steer",
     audits: {
       start: input => `${input.mode}:${input.revision}`,
-      finish(id, result) { if (id === "log:2") logged.push(...(result.violations ?? []).map(item => item.span?.startLine)); },
+      finish(id, result) { if (id.startsWith("log:")) logged.push(...(result.violations ?? []).map(item => item.span?.startLine)); },
       progress() {}, interrupt() {},
     },
     steerDelivery: { ...drops, requestSteer: async (_session, _delivery, _content, metadata) => { queued.push(metadata!); } },
@@ -135,9 +183,18 @@ it.each([
     const other = `e = NEEDLE\n${text}`;
     if (next === "the drop followed a log audit") await write(2, text, other, "log");
     if (next !== "its next write failed its check") drops.drop(queued[0], 2);
-    if (next === "only the revision moved") {
+    if (next === "only the revision moved" || next === "a log audit arrived during the read") {
       await writeFile(join(root, "a.py"), other);
       enforcer.refreshCodeRules();
+      if (next === "a log audit arrived during the read") {
+        // Advance the revision before yielding to the disk read started by the refresh.
+        await enforcer.auditGeneratedEdits("other-writer", {
+          revision, mode: "log", checkpoints: ["edit"], edits: [{ path: "a.py", language: "python", previousText: text, generatedText: other }],
+        });
+        await enforcer.settleGeneratedEdits();
+        expect(queued).toHaveLength(1);
+        enforcer.turnEnded();
+      }
     } else if (next === "a log audit followed its dropped steer") await write(2, text, other, "log");
     else await write(3, other, `${other}z = 3\n`);
     await enforcer.settleGeneratedEdits();
