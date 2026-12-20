@@ -9,6 +9,7 @@ import type { ResidentRrSession } from "../../../src/engine/rr/rr-checkout-sessi
 import { QUICK_MARGIN_MS, RerailLocalChecks, SHARD_QUICK_ADMIT_MS, SHARD_QUICK_CAP_MS } from "../../../src/engine/rr/rr-local-checks.js";
 import type { RrRunOutcome } from "../../../src/engine/rr/rr-runner.js";
 import { RrLocalPool, type RrLocalOutcome, type RrLocalRequest } from "../../../src/engine/rr/rr-local-pool.js";
+import { SHARD_MAX_RULES } from "../../../src/engine/rr/rr-local-shards.js";
 import { PoolMemory } from "../../../src/engine/rr/rr-run-slots.js";
 import { ruleFileSha256 } from "../../../src/engine/rr/rr-rule-reads.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
@@ -178,33 +179,48 @@ describe("RerailLocalChecks", () => {
     return { checks, edit, busy: checks.warm(), release: held.resolve, failWarm: held.reject, results, steers, runs, pool, start, worker, drops, rules, catalog, delivery };
   }
 
-  // Rule 48's steer of the session's `assert x` fails. Once the catalog puts both rules in one program, its check of the
-  // session's next write reports that line for rule 48 alone. The runtime drops that steer and another program puts
-  // `assert e` above the line: at the session's next write, a run that finds each assert line reports the session's
-  // `assert x`, now line 1, for rule 48 alone, since each rule's kept text is moved onto the text that program left.
+  function twoShards() {
+    const width = String(SHARD_MAX_RULES).length;
+    return Array.from({ length: SHARD_MAX_RULES + 1 }, (_, i) => `rule-${String(i).padStart(width, "0")}`);
+  }
+
+  function refuseOnce(delivery: RuleSteerDelivery, id: string) {
+    const send = delivery.requestSteer;
+    delivery.requestSteer = async (session, mode, content, metadata) => {
+      if (metadata?.ruleIds?.includes(id)) {
+        delivery.requestSteer = send;
+        throw new Error("delivery failed");
+      }
+      return send(session, mode, content, metadata);
+    };
+  }
+
+  // Only the last rule's steer fails. Keep its starting text separate when the catalog merges the shards
+  // and when another program puts `assert e` above the agent's `assert x`.
   it("reports only the undelivered rule when two shards merge before the next edit, and after another program's change", async () => {
-    const ids = Array.from({ length: 49 }, (_, i) => `rule-${String(i).padStart(2, "0")}`);
+    const ids = twoShards();
+    const last = ids.at(-1)!;
     const { worker, checks, edit, busy, release, delivery, steers, rules, catalog, drops, results } = busyChecks(ids);
     release();
     await busy;
-    vi.spyOn(delivery, "requestSteer").mockRejectedValueOnce(new Error("delivery failed"));
+    refuseOnce(delivery, last);
     await checks.check([edit("a.py")], 1, "ai-output", "steer");
-    expect(steers.flatMap(s => s?.ruleIds ?? []).sort()).toEqual(ids.slice(0, 48));
+    expect(steers.flatMap(s => s?.ruleIds ?? []).sort()).toEqual(ids.slice(0, -1));
 
-    rules.splice(1, 47);
+    rules.splice(1, ids.length - 2);
     catalog.version = "v2";
     checks.rulesChanged();
     await checks.check([edit("a.py", "assert x\n", "assert x\ny = 1\n")], 2, "ai-output", "steer");
     await checks.turnEnded();
-    expect(steers.slice(1).map(s => s?.ruleIds)).toEqual([["rule-48"]]);
+    expect(steers.slice(1).map(s => s?.ruleIds)).toEqual([[last]]);
 
     const text = "assert e\nassert x\ny = 1\n";
     await checks.check([edit("a.py", "assert x\ny = 1\n", text)], 3, "ai-output", "log", "repository");
     drops.drop(steers[1]);
     const next = `${text}z = 2\n`;
-    vi.spyOn(worker, "run").mockResolvedValueOnce(assertLines("a.py", next, ["rule-00", "rule-48"]));
+    vi.spyOn(worker, "run").mockResolvedValueOnce(assertLines("a.py", next, [ids[0]!, last]));
     await checks.check([edit("a.py", text, next)], 4, "ai-output", "steer");
-    expect(results.at(-1)!.violations?.map(violation => [violation.ruleId, violation.span?.startLine])).toEqual([["rule-48", 1]]);
+    expect(results.at(-1)!.violations?.map(violation => [violation.ruleId, violation.span?.startLine])).toEqual([[last, 1]]);
   });
 
   it("steers an edit that outwaited the worker, before later work and without another write to that file", async () => {
@@ -776,19 +792,20 @@ describe("RerailLocalChecks", () => {
   });
 
   it("retries a failed shard's steer without repeating its sibling's delivered warning", async () => {
-    const ids = Array.from({ length: 49 }, (_, i) => `rule-${String(i).padStart(2, "0")}`);
+    const ids = twoShards();
+    const last = ids.at(-1)!;
     const { checks, edit, busy, release, delivery, steers } = busyChecks(ids);
     release();
     await busy;
-    vi.spyOn(delivery, "requestSteer").mockRejectedValueOnce(new Error("delivery failed"));
+    refuseOnce(delivery, last);
     await checks.check([edit("a.py")], 1, "ai-output", "steer");
-    expect(steers.flatMap(s => s?.ruleIds ?? []).sort()).toEqual(ids.slice(0, 48));
+    expect(steers.flatMap(s => s?.ruleIds ?? []).sort()).toEqual(ids.slice(0, -1));
     await checks.turnEnded();
     expect(steers.flatMap(s => s?.ruleIds ?? []).sort()).toEqual(ids);
   });
 
   it("keeps both shards of an expired edit in the queue and delivers each once", async () => {
-    const ids = Array.from({ length: 49 }, (_, i) => `r${i}`);
+    const ids = twoShards();
     const { checks, edit, busy, release, results, steers, pool } = busyChecks(ids);
     const pending = checks.check([edit("a.py")], 1, "ai-output", "steer");
     await vi.advanceTimersByTimeAsync(1_000);

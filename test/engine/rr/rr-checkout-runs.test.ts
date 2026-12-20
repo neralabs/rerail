@@ -14,6 +14,7 @@ import { RerailEditChecks } from "../../../src/engine/rr/rr-edit-checks.js";
 import { RerailEditRuns } from "../../../src/engine/rr/rr-edit-runs.js";
 import { RerailLocalChecks } from "../../../src/engine/rr/rr-local-checks.js";
 import { RrLocalPool } from "../../../src/engine/rr/rr-local-pool.js";
+import { SHARD_MAX_RULES } from "../../../src/engine/rr/rr-local-shards.js";
 import { PoolMemory, PROCESS_SLOTS } from "../../../src/engine/rr/rr-run-slots.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
@@ -341,7 +342,7 @@ describe("a session's .rerail runs of one checkout", () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "rr-checkout-split-")));
     tempDirs.push(root);
     writeFileSync(join(root, "a.ts"), "x\n");
-    const rules = Array.from({ length: 49 }, (_, n): RerailRuleEntry => ({
+    const rules = Array.from({ length: SHARD_MAX_RULES + 1 }, (_, n): RerailRuleEntry => ({
       id: `rule-${n}`, fileLocal: true, files: [], config: null, placement: [{ folder: "", mode: "steer" }],
       documents: [{ path: `/rules/${n}.rerail`, scope: { include: [], exclude: [], text: [] }, language: "typescript" }],
       provenance: { ruleId: `rule-${n}`, revision: 1, payloadHash: "h", source: { kind: "pack", id: "sample", packId: "sample" }, repositoryKey: "repo", checkoutPath: root, placement: [] },

@@ -556,9 +556,10 @@ describe("RrLocalPool", () => {
 
   it("remembers multiple warm policy sets per worker and spreads distinct shards across workers", async () => {
     const workers: FakeWorker[] = [];
+    const held = Promise.withResolvers<RrRunOutcome>();
     const pool = new RrLocalPool(
       () => {
-        const worker = makeWorker(async () => OK);
+        const worker = makeWorker(async (_root, policies) => policies[0] === "/b.rerail" ? held.promise : OK);
         workers.push(worker);
         return worker.session;
       },
@@ -570,14 +571,17 @@ describe("RrLocalPool", () => {
     try {
       // Shard A warms on worker 0; Shard B spawns worker 1 instead of piling onto worker 0.
       await pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["a.py"] });
-      await pool.run({ root: "/repo", policies: ["/b.rerail"], options: {}, inputFiles: ["a.py"] });
+      const busy = pool.run({ root: "/repo", policies: ["/b.rerail"], options: {}, inputFiles: ["a.py"] });
       expect(workers).toHaveLength(2);
-      // Shard C spills onto worker 0 (tied at 1 warm policy); later Shard A still prefers worker 0 even after C ran there.
+      // Only A's worker can run C. Free both workers before asking for A again.
       await pool.run({ root: "/repo", policies: ["/c.rerail"], options: {}, inputFiles: ["a.py"] });
+      held.resolve(OK);
+      await busy;
       await pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["b.py"] });
       expect(workers[0]!.calls.map(c => c.policies[0])).toEqual(["/a.rerail", "/c.rerail", "/a.rerail"]);
       expect(workers[1]!.calls.map(c => c.policies[0])).toEqual(["/b.rerail"]);
     } finally {
+      held.resolve(OK);
       await pool.release();
     }
   });
