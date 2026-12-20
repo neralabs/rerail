@@ -35,7 +35,8 @@ function makeRule(
     includes?: string[];
   } = {},
 ): RerailRuleEntry {
-  const policyPath = join(dir, `${id}.rerail`);
+  // An include named after a rule must not overwrite the policy or count as its own source.
+  const policyPath = join(dir, `rule-${id}.rerail`);
   writeFileSync(policyPath, `.policy "${id}" revision 1\n`);
   const includeFiles = (options.includes ?? []).map(name => {
     const filePath = join(dir, name);
