@@ -16,11 +16,12 @@ import { startTestRepository } from "../../support/started-repository.js";
 
 // Track real clients from open, including readers that never start a transaction.
 const clients = vi.hoisted(() => new Set<Database.Database>());
+const trace = vi.hoisted((): Database.Options => ({}));
 vi.mock("better-sqlite3", async importOriginal => {
   const actual = await importOriginal<{ default: typeof Database }>();
   return { ...actual, default: new Proxy(actual.default, {
     construct(target, args) {
-      const client = Reflect.construct(target, args);
+      const client = Reflect.construct(target, [args[0], { ...args[1], ...trace }]);
       clients.add(client);
       return client;
     },
@@ -30,6 +31,7 @@ vi.mock("better-sqlite3", async importOriginal => {
 const temporaryDirectory = temporaryDirectories("rerail-runtime-db-");
 
 afterEach(() => {
+  delete trace.verbose;
   vi.restoreAllMocks();
   for (const client of clients) if (client.open) client.close();
   clients.clear();
@@ -181,6 +183,27 @@ it("opens the API's handle, session store and audit controls on the record write
     stores.close();
   }
   expect(live(path)).toBe(0);
+});
+
+it("reads the session detail HUD with two rule queries and no recording pass", async () => {
+  const cwd = realpathSync(await temporaryDirectory({ started: false }));
+  const path = join(cwd, "rerail.sqlite");
+  const repositoryId = startTestRepository(cwd, path);
+  const session = { host: "claude-code" as const, sessionId: "s", cwd };
+  const statements: string[] = [];
+  trace.verbose = sql => statements.push(String(sql));
+  const stores = apiStores(path);
+  try {
+    const store = stores.sessionStore();
+    store.openSession(session, 1_000, repositoryId);
+    store.recordRuleCoverage(session, { repositoryId, ownerCheckoutPaths: [cwd], activeRuleCount: 1, ruleSignature: "old" });
+    statements.length = 0;
+    stores.reader.hud(session.sessionId);
+    // Count direct reads of the checkouts and their recorded rules, not subqueries of the coverage signature.
+    expect(statements.filter(sql => /^select [^(]*\bfrom "?(checkouts|checkout_rule_files|checkout_manifests)\b/iu.test(sql))).toHaveLength(2);
+  } finally {
+    stores.close();
+  }
 });
 
 it("makes a record asked inside a transaction on the shared connection once that transaction ends", async () => {
