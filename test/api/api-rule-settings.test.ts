@@ -27,6 +27,7 @@ import {
 } from "../../src/engine/index.js";
 import { installPackDirectory, withJsonRules } from "../support/installed-packs.js";
 import { expectStoredProgram } from "../engine/rr/support/stored-program.js";
+import { setUpTestRepository } from "../support/repository-rules.js";
 import { fixturesPath } from "../support/oracles.js";
 import { BLOCK_STEERS_NOTE, createdRulesDirectory, readCreatedRerailRule, storeLibraryRule } from "../../src/engine/index.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
@@ -430,7 +431,7 @@ describe("rule settings: suppressions and config", () => {
   ])("prepares, once $path has answered, the programs the repository's checkout runs with what it wrote", async ({ path, body }) => {
     vi.stubEnv("RERAIL_HOME", root);
     installPackDirectory(fixturesPath("packs", "rr-sample"), "rr-sample");
-    setUpRepository(stores.database(), repositoryKey, { packs: ["typescript", "rr-sample"].map(packId => ({ packId, folder: "" })) });
+    setUpTestRepository(checkout, { packs: ["rr-sample"] });
     const real = await vi.importActual<typeof import("../../src/engine/rr/programs/rr-checkout-programs.js")>("../../src/engine/rr/programs/rr-checkout-programs.js");
     // A write that waited for its preparation would not answer.
     const held = Promise.withResolvers<void>();

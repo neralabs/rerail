@@ -184,8 +184,12 @@ it("reads the four JavaScript packs at their defaults without preparing a progra
   const catalogs = new CheckoutCatalogs();
   const { pool, reports } = workers(root);
   const { runs, edit } = checkout(root, catalogs, pool, true, ["eslint-no-debugger"]);
+  const warming = vi.spyOn(pool, "warm");
   try {
     await runs.open();
+    // Opening can answer before a worker finishes warming. Discard those reports before the first edit.
+    await Promise.all(warming.mock.results.map(result => result.value));
+    if (readdirSync(join(root, "reports"), { recursive: true, encoding: "utf8" }).some(name => name.endsWith("profile.txt"))) reports();
     expect(await edit("bad.js", "debugger;\n")).toContain("eslint-no-debugger");
     const decisions = reports();
     expect(decisions.filter(line => line === "  - prepared" || line.startsWith("  - prepared,"))).toEqual([]);

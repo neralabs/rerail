@@ -52,6 +52,33 @@ function worker() {
   return { paths, retired, release, closed, exit, start: () => ({ child, directory: join("scratch", "worker"), removed: Promise.resolve() }) };
 }
 
+it("gives a missing image's empty run the preparation budget before timing the file check", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const fake = worker();
+  const { child } = fake.start();
+  const send = child.send;
+  const inputs: unknown[] = [];
+  child.send = message => {
+    if (typeof message === "object" && message !== null && "id" in message && "openProgram" in message) {
+      return child.emit("message", { id: message.id, ok: true, value: false });
+    }
+    if (typeof message === "object" && message !== null && "run" in message) {
+      const run = outputOf(message);
+      if ("inputFiles" in run) inputs.push(run.inputFiles);
+      if (inputs.length === 1) vi.advanceTimersByTime(61_000);
+    }
+    return send(message);
+  };
+  const session = new RrSession(rrBudgets(), undefined, { start: fake.start, removeOutput: async () => undefined });
+  try {
+    const answer = await session.run("repo", { policies: ["rule"], programKey: "a".repeat(64), inputFiles: ["edit.py"] }, 60_000);
+    expect([inputs, answer.status]).toEqual([[[], ["edit.py"]], "completed"]);
+  } finally {
+    vi.useRealTimers();
+    await session.close();
+  }
+});
+
 it("uses at most two output paths over file-local checks in four checkouts and retires the last on forget", async () => {
   const child = worker();
   const removals: string[] = [];
