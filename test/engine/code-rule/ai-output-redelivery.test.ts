@@ -95,26 +95,31 @@ it.each([
   }
 });
 
-// The agent writes `x = NEEDLE` below `a = 1`. Its steer is dropped, or reaches the agent and the agent's next write,
-// `y = NEEDLE`, fails its check. Another writer puts `e = NEEDLE` above. Whether the agent hears of that change as
-// a new revision or a log audit, its next write reports the lines it still owes, not the other writer's line 0.
+// A second writer inserts `e = NEEDLE` above the agent's lines. The first reading of the rules after the drop
+// owes the agent its surviving line, even when the reading comes from a log audit rather than the next write.
 it.each([
-  { owed: "its steer was dropped", failed: undefined, log: false, lines: [2] },
-  { owed: "a log audit followed its dropped steer", failed: undefined, log: true, lines: [2] },
-  { owed: "its next write failed its check", failed: "y = NEEDLE\n", log: false, lines: [3] },
-] as const)("reports only the agent's lines at its next write after another writer's change, when $owed", async ({ failed, log, lines }) => {
+  { next: "only the revision moved", revision: 2, line: 2 },
+  { next: "a log audit followed its dropped steer", revision: 2, line: 2 },
+  { next: "the agent wrote again before the next reading", revision: 3, line: 2 },
+  { next: "its next write failed its check", revision: 3, line: 3 },
+] as const)("reports only the agent's lines after another writer's change when $next", async ({ next, revision, line }) => {
   const root = await realpath(await temporaryDirectory());
   const drops = droppedSteers();
   const queued: SteerMetadata[] = [];
+  const logged: (number | undefined)[] = [];
   const enforcer = new NativeCodeRuleEnforcer(needleCatalog(), {
     workspaceRoot: root, scope: "ai-output", mode: "steer",
+    audits: {
+      start: input => `${input.mode}:${input.revision}`,
+      finish(id, result) { if (id === "log:2") logged.push(...(result.violations ?? []).map(item => item.span?.startLine)); },
+      progress() {}, interrupt() {},
+    },
     steerDelivery: { ...drops, requestSteer: async (_session, _delivery, _content, metadata) => { queued.push(metadata!); } },
   });
   const write = async (revision: number, previousText: string, generatedText: string, mode: "log" | "steer" = "steer") => {
     await writeFile(join(root, "a.py"), generatedText);
     await enforcer.auditGeneratedEdits("other-writer", {
       revision, mode, checkpoints: ["edit"], edits: [{ path: "a.py", language: "python", previousText, generatedText }],
-      ...(mode === "log" ? { attributed: { attribution: "unattributed", logReason: "unattributed" } } : {}),
     });
     await enforcer.settleGeneratedEdits();
   };
@@ -122,19 +127,21 @@ it.each([
     await enforcer.openWorkspace("other-writer");
     let text = "a = 1\nx = NEEDLE\n";
     await write(1, "a = 1\n", text);
-    if (failed === undefined) drops.drop(queued[0], 2);
-    else {
+    if (next === "its next write failed its check") {
       vi.spyOn(loadNativeBinding().CodeRuleDslWorkspace.prototype, "tryApply").mockImplementationOnce(() => { throw new Error("evaluation failed"); });
-      await write(2, text, text + failed);
-      text += failed;
-    }
+      await write(2, text, text + "y = NEEDLE\n");
+      text += "y = NEEDLE\n";
+    } else drops.drop(queued[0], 2);
     const other = `e = NEEDLE\n${text}`;
-    if (log) await write(2, text, other, "log");
-    else await writeFile(join(root, "a.py"), other);
-    const logged = log ? enforcer.snapshotStatus().violations.map(violation => violation.span?.startLine) : [];
-    await write(3, other, `${other}z = 3\n`);
-    expect(queued.map(steer => [steer.revision, steer.generatedEdit?.violations.map(violation => violation.span?.startLine)])).toEqual([[1, [1]], [3, lines]]);
-    if (log) expect(logged).toEqual([0]);
+    if (next === "a log audit followed its dropped steer") await write(2, text, other, "log");
+    else {
+      await writeFile(join(root, "a.py"), other);
+      if (next === "only the revision moved") enforcer.refreshCodeRules();
+      else await write(3, other, `${other}z = 3\n`);
+    }
+    await enforcer.settleGeneratedEdits();
+    expect(queued.map(steer => [steer.revision, steer.generatedEdit?.violations.map(violation => violation.span?.startLine)])).toEqual([[1, [1]], [revision, [line]]]);
+    if (next === "a log audit followed its dropped steer") expect(logged).toEqual([0]);
   } finally {
     vi.restoreAllMocks();
     await enforcer.close();
