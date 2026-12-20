@@ -423,7 +423,9 @@ describe("rule settings: suppressions and config", () => {
   ])("prepares, once $path has answered, the programs the repository's checkout runs with the mode it set", async ({ path, body }) => {
     prepares.mockClear();
     expect(await put(path, body())).toMatchObject({ status: 200 });
-    await vi.waitFor(() => expect(prepares.mock.calls).toEqual([[join(root, "rerail.sqlite"), checkout, defaultRerailHome()]]), { timeout: 10_000 });
+    // The preparation starts once the answer is sent; the wait ends inside the case's own timeout, so a write that
+    // prepares nothing fails at this assertion.
+    await vi.waitFor(() => expect(prepares.mock.calls).toEqual([[join(root, "rerail.sqlite"), checkout, defaultRerailHome()]]), { timeout: 2_000 });
   });
 
   it("checks config in an attachments call before anything is written", async () => {
