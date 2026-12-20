@@ -95,10 +95,13 @@ it.each([
   }
 });
 
-// The agent writes `x = NEEDLE` below `a = 1`; another session puts `e = NEEDLE` above both before that steer reaches the
-// agent, and only the file's new revision reaches this session, which drops the steer. The agent's next write reports
-// its own line, now line 2, and not the other session's.
-it("reports only the agent's lines at its next write after another session's change dropped its steer", async () => {
+// The agent writes `x = NEEDLE` below `a = 1`. Its steer is dropped, or reaches the agent and the agent's next write,
+// `y = NEEDLE`, fails its check. Another session then puts `e = NEEDLE` above, and only the file's new revision reaches
+// this session. The agent's next write reports the lines it still owes, and not the other session's line 0.
+it.each([
+  { owed: "its steer was dropped", failed: undefined, lines: [2] },
+  { owed: "its next write failed its check", failed: "y = NEEDLE\n", lines: [3] },
+] as const)("reports only the agent's lines at its next write after another session's change, when $owed", async ({ failed, lines }) => {
   const root = await realpath(await temporaryDirectory());
   const drops = droppedSteers();
   const queued: SteerMetadata[] = [];
@@ -113,13 +116,20 @@ it("reports only the agent's lines at its next write after another session's cha
   };
   try {
     await enforcer.openWorkspace("other-writer");
-    await write(1, "a = 1\n", "a = 1\nx = NEEDLE\n");
-    const other = "e = NEEDLE\na = 1\nx = NEEDLE\n";
+    let text = "a = 1\nx = NEEDLE\n";
+    await write(1, "a = 1\n", text);
+    if (failed === undefined) drops.drop(queued[0], 2);
+    else {
+      vi.spyOn(loadNativeBinding().CodeRuleDslWorkspace.prototype, "tryApply").mockImplementationOnce(() => { throw new Error("evaluation failed"); });
+      await write(2, text, text + failed);
+      text += failed;
+    }
+    const other = `e = NEEDLE\n${text}`;
     await writeFile(join(root, "a.py"), other);
-    drops.drop(queued[0], 2);
-    await write(3, other, `${other}y = 2\n`);
-    expect(queued.map(steer => [steer.revision, steer.generatedEdit?.violations.map(violation => violation.span?.startLine)])).toEqual([[1, [1]], [3, [2]]]);
+    await write(3, other, `${other}z = 3\n`);
+    expect(queued.map(steer => [steer.revision, steer.generatedEdit?.violations.map(violation => violation.span?.startLine)])).toEqual([[1, [1]], [3, lines]]);
   } finally {
+    vi.restoreAllMocks();
     await enforcer.close();
   }
 });
