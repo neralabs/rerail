@@ -131,8 +131,7 @@ describe("canonicalLocalShards", () => {
 
   it("caps distinct #include groups per shard to keep medium packs fast across workers without exploding large packs", () => {
     const dir = tempDir("rr-shards-groups-");
-    // Medium 65-rule pack with 25 distinct #include groups in 60 rules (like TypeScript): each shard takes at most the
-    // module's cap of groups, and the pack spreads over no more shards than the module's target.
+    // The medium pack spreads its 25 groups over more workers than filling each shard to the large-pack limit.
     const mediumRules: RerailRuleEntry[] = [
       ...Array.from({ length: 5 }, (_, i) => makeRule(dir, `t0-${i}`, { language: "typescript" })),
       ...Array.from({ length: 13 }, (_, i) => makeRule(dir, `g0-${i}`, { language: "typescript", includes: ["lib-0.rerail"] })),
@@ -144,7 +143,7 @@ describe("canonicalLocalShards", () => {
     const groupsOf = (shard: { readonly rules: readonly RerailRuleEntry[] }) =>
       new Set(shard.rules.map(r => r.files.slice(r.documents.length).map(f => f.path).sort().join("\0"))).size;
     const medTier1 = canonicalLocalShards(mediumRules)!.filter(s => s.tier === 1);
-    expect(medTier1.map(groupsOf).filter(groups => groups > tier1GroupCap(25, 60))).toEqual([]);
+    expect(medTier1.length).toBeGreaterThan(Math.ceil(25 / SHARD_MAX_GROUPS));
     expect(medTier1.length).toBeLessThanOrEqual(tier1ShardTarget(60));
 
     // Large 220-rule pack with 50 distinct #include groups in 217 rules (like Python): each shard takes at most the

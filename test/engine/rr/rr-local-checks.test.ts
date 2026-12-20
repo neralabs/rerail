@@ -274,6 +274,7 @@ describe("RerailLocalChecks", () => {
     { steer: "dropped", told: "a change" },
     { steer: "not sent", told: "a change" },
     { steer: "dropped", told: "a new revision" },
+    { steer: "dropped", told: "a log audit" },
   ])("reports only the session's line at its next write of a file another program wrote an assert into, told as $told, its steer $steer", async ({ steer, told }) => {
     const { worker, checks, edit, busy, release, results, steers, drops, delivery } = busyChecks();
     release();
@@ -282,7 +283,7 @@ describe("RerailLocalChecks", () => {
     await checks.check([edit("a.py")], 1, "ai-output", "steer");
     const text = "assert e\nassert x\n";
     const other = edit("a.py", "assert x\n", text);
-    if (told === "a change") await checks.check([other], 2, "ai-output", "log", "repository");
+    if (told !== "a new revision") await checks.check([other], 2, "ai-output", "log", told === "a change" ? "repository" : "session");
     if (steer === "dropped") drops.drop(steers[0]);
     const next = `${text}y = 2\n`;
     vi.spyOn(worker, "run").mockResolvedValueOnce(assertLines("a.py", next));

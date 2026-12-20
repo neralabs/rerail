@@ -1,7 +1,8 @@
 import { existsSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
-import { MEASURE_UPWARD_STEP_CAP_MS, RrLocalPool, type RrLocalOutcome, type RrLocalRequest } from "../../../src/engine/rr/rr-local-pool.js";
+import { QUICK_MARGIN_MS, SHARD_QUICK_ADMIT_MS } from "../../../src/engine/rr/rr-local-checks.js";
+import { RrLocalPool, type RrLocalOutcome, type RrLocalRequest } from "../../../src/engine/rr/rr-local-pool.js";
 import type { RrRunOutcome } from "../../../src/engine/rr/rr-runner.js";
 import { PoolMemory, RrRunSlots } from "../../../src/engine/rr/rr-run-slots.js";
 
@@ -720,11 +721,11 @@ describe("RrLocalPool", () => {
     try {
       await pool.warm({ root: "/repo", policies: ["/fast.rerail"], options: {} });
       expect(pool.measuredWallMs(["/fast.rerail"], {})).toBe(80);
-      // One 2,300 ms first-file JIT spike raises the estimate, by no more than the pool's upward step.
+      // One 2,300 ms first-file spike raises the estimate but the hook can still wait for this shard on an idle worker.
       await pool.run({ root: "/repo", policies: ["/fast.rerail"], options: {}, inputFiles: ["a.ts"] });
       const afterSpike = pool.measuredWallMs(["/fast.rerail"], {})!;
       expect(afterSpike).toBeGreaterThan(80);
-      expect(afterSpike).toBeLessThanOrEqual(80 + MEASURE_UPWARD_STEP_CAP_MS);
+      expect(afterSpike + QUICK_MARGIN_MS).toBeLessThanOrEqual(SHARD_QUICK_ADMIT_MS);
       // The very next fast 80 ms run drops measuredWallMs right back to 80 ms.
       await pool.run({ root: "/repo", policies: ["/fast.rerail"], options: {}, inputFiles: ["b.ts"] });
       expect(pool.measuredWallMs(["/fast.rerail"], {})).toBe(80);

@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuditRecorder, AuditResult } from "../../../src/engine/audit/audit.js";
 import { ruleFileSha256 } from "../../../src/engine/rr/rr-rule-reads.js";
-import type { RuleSteerDelivery } from "../../../src/engine/code-rule/code-rule.js";
+import type { RuleSteerDelivery, SteerMetadata } from "../../../src/engine/code-rule/code-rule.js";
+import { droppedSteers } from "../../support/steers.js";
 import type { CodeRuleDslCatalog, RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { CheckoutRerailRuns } from "../../../src/engine/rr/rr-checkout-runs.js";
 import { CheckoutRrSession, type ResidentRrSession, type RrSessionCheck } from "../../../src/engine/rr/rr-checkout-session.js";
@@ -27,10 +28,10 @@ afterEach(async () => {
 /** A session's `.rerail` runs of a checkout whose catalog's version stays `v1`, its edits waited for 1 s. */
 function checkoutRuns(
   rerailRules: readonly RerailRuleEntry[] = [], localPool?: RrLocalPool, root = "/rr-checkout-runs", notes: string[] = [], results: AuditResult[] = [],
+  delivery: RuleSteerDelivery = { requestSteer: async () => undefined, requestNote: (_sessionId, content) => void notes.push(content) },
 ): CheckoutRerailRuns {
   const catalog = { status: { version: "v1" }, snapshot: () => ({ rerailRules }) } as unknown as CodeRuleDslCatalog;
   const audits: AuditRecorder = { start: () => "audit", finish: (_id, result) => void results.push(result), progress: () => undefined, interrupt: () => undefined };
-  const delivery: RuleSteerDelivery = { requestSteer: async () => undefined, requestNote: (_sessionId, content) => void notes.push(content) };
   return new CheckoutRerailRuns({
     sessionId: "session", workspaceRoot: root, catalog, audits, nestedCheckouts: () => [], editCheckWaitMs: 1_000,
     steerTarget: { sessionId: "session", delivery, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
@@ -88,13 +89,11 @@ describe("a session's .rerail runs of one checkout", () => {
     } finally { await runs.close(); }
   });
 
-  it("checks a change no session made again at the turn's end in the checkout's session, after its run there failed twice", async () => {
+  function residentCheckout(delivery?: RuleSteerDelivery) {
     vi.spyOn(CheckoutRrSession.prototype, "warm").mockResolvedValue(undefined);
     vi.spyOn(CheckoutRrSession.prototype, "takesChecks", "get").mockReturnValue(true);
     vi.spyOn(CheckoutRrSession.prototype, "quickWithin").mockReturnValue(true);
-    const failed: RrSessionCheck = { outcome: { status: "failed", message: "the session's process ended" }, before: undefined };
-    const completed: RrSessionCheck = { outcome: { status: "completed", findings: [], failures: [], files: 1, wallMs: 1, peakRssBytes: 1 }, before: undefined };
-    const check = vi.spyOn(CheckoutRrSession.prototype, "check").mockResolvedValueOnce(failed).mockResolvedValueOnce(failed).mockResolvedValue(completed);
+    const check = vi.spyOn(CheckoutRrSession.prototype, "check");
     const root = realpathSync(mkdtempSync(join(tmpdir(), "rr-checkout-turn-")));
     tempDirs.push(root);
     const crossRule: RerailRuleEntry = {
@@ -103,7 +102,37 @@ describe("a session's .rerail runs of one checkout", () => {
       provenance: { ruleId: "cross-ts", revision: 1, payloadHash: "h", source: { kind: "pack", id: "sample", packId: "sample" }, repositoryKey: "repo", checkoutPath: root, placement: [] },
     };
     const results: AuditResult[] = [];
-    const runs = checkoutRuns([crossRule], undefined, root, [], results);
+    return { root, check, results, runs: checkoutRuns([crossRule], undefined, root, [], results, delivery) };
+  }
+
+  it("checks a dropped cross-file warning once at the next write, not also when that write reads the rules", async () => {
+    const drops = droppedSteers();
+    const sent: SteerMetadata[] = [];
+    const { root, runs, check } = residentCheckout({ ...drops, requestSteer: async (_id, _delivery, _content, metadata) => { sent.push(metadata!); } });
+    const findings = [{
+      policy: "cross-ts", clause: "Found", code: "F001", message: "avoid x", path: "a.ts", line: 1, tag: null, parameters: {}, fix: null,
+      span: { startByte: 0, endByte: 1, startLine: 0, startColumn: 0, endLine: 0, endColumn: 1 },
+    }];
+    check.mockResolvedValue({ outcome: { status: "completed", findings, failures: [], files: 1, wallMs: 1, peakRssBytes: 1 }, before: undefined });
+    const write = async (revision: number, previousText: string, generatedText: string) => {
+      writeFileSync(join(root, "a.ts"), generatedText);
+      runs.writing(["a.ts"]);
+      runs.rulesChanged();
+      await runs.gather([{ path: "a.ts", language: "typescript", previousText, generatedText }], revision, "ai-output", "steer", "session");
+    };
+    try {
+      await write(1, "", "x\n");
+      drops.drop(sent[0], 2);
+      await write(3, "x\n", "x\ny\n");
+      expect([check.mock.calls.length, sent.map(steer => steer.revision)]).toEqual([2, [1, 3]]);
+    } finally { await runs.close(); }
+  });
+
+  it("checks a change no session made again at the turn's end in the checkout's session, after its run there failed twice", async () => {
+    const { runs, check, results } = residentCheckout();
+    const failed: RrSessionCheck = { outcome: { status: "failed", message: "the session's process ended" }, before: undefined };
+    const completed: RrSessionCheck = { outcome: { status: "completed", findings: [], failures: [], files: 1, wallMs: 1, peakRssBytes: 1 }, before: undefined };
+    check.mockResolvedValueOnce(failed).mockResolvedValueOnce(failed).mockResolvedValue(completed);
     try {
       await runs.gather([{ path: "a.ts", language: "typescript", generatedText: "x\n" }], 1, "touched-files", "log", "repository");
       // A first failure runs again at once, a second waits for the turn's end: once both are recorded, no third ran.

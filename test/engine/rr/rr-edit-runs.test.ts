@@ -271,6 +271,18 @@ describe("a session's .rerail runs after its edits", () => {
     expect(finished[1]!.violations?.map(violation => violation.span?.startLine)).toEqual(lines);
   });
 
+  it("keeps a gathered write when a log check of the same file joins its run", async () => {
+    const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
+    const { runs, steers, write, edits } = session([assert], "ai-output");
+    const text = "assert a\nassert b\n";
+    onDisk("a.py", text);
+    write(1, written("a.py", text, "assert a\n"));
+    edits.gather([written("a.py", text, "assert b\n")], 2, "ai-output", "log");
+    await vi.waitFor(() => expect(runs).toHaveLength(1));
+    runs[0]!.end(completed([finding(assert.id, "a.py", 0, 0, 8), finding(assert.id, "a.py", 1, 9, 17)]));
+    await vi.waitFor(() => expect(steers.map(s => [s.metadata?.revision, s.metadata?.generatedEdit?.violations.map(v => v.span?.startLine)])).toEqual([[1, [1]]]));
+  });
+
   it("steers files of one run written at different revisions as one steer per revision", async () => {
     const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
     const { runs, steers, write } = session([assert], "ai-output");
