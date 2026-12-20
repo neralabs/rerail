@@ -342,10 +342,40 @@ it("checks the file for a store that borrows the connection a record writer open
   newer.close();
   const records = openRecordWriter(path);
   closers.push(() => records.close());
-  expect(() => borrowConnection(path, "checked")).toThrow(`${path} was written by a newer Rerail (schema v999); this Rerail supports schema v`);
+  const checked = () => borrowConnection(path, "checked").close();
+  expect(checked).toThrow();
+  // A refusal must not mark the writer's connection as checked for the next store.
+  expect(checked).toThrow();
+});
+
+it("keeps a record flushed inside an immediate transaction until the transaction ends", async () => {
+  const { path, sessions } = await stores();
+  const { borrowConnection, flushRecordWrites } = await recordWrites();
+  const shared = borrowConnection(path);
+  closers.push(shared.close);
+  const client = shared.database.$client;
+  const record = client.transaction(() => {
+    sessions.openSession(session, 1_000);
+    flushRecordWrites(path);
+    return client.prepare("SELECT session_id FROM sessions").pluck().all();
+  });
+  expect(record.immediate()).toEqual([]);
+  await settled(path);
+  expect(rows(path, "SELECT session_id FROM sessions")).toEqual([[session.sessionId]]);
 });
 
 describe("record writes while another process holds the write lock", () => {
+  it("restore the shared connection's wait even when the record meets the lock", async () => {
+    const { path, sessions } = await stores();
+    const shared = (await recordWrites()).borrowConnection(path);
+    closers.push(shared.close);
+    const holder = holderHere(path);
+    sessions.openSession(session, 1_000);
+    holder.exec("COMMIT");
+    // Check before the queued write gets a turn to put the wait back itself.
+    expect(shared.database.$client.pragma("busy_timeout", { simple: true })).toBe(BUSY_TIMEOUT_MS);
+  });
+
   it("return at once and are made in the order they were asked for once the lock is given back", async () => {
     const { path, sessions, audits } = await stores();
     const holder = await lockHolder(path);

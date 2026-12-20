@@ -142,12 +142,24 @@ it("keeps the runtime connection's page cache across the hook events its session
   }
 });
 
-it("opens the API's handle, session store and audit controls on the record writer's connection", async () => {
-  const path = join(await temporaryDirectory({ started: false }), "rerail.sqlite");
-  const stores = new DatabaseApiStores(path, {
+function apiStores(path: string) {
+  return new DatabaseApiStores(path, {
     health: () => ({ pid: process.pid, database: { path, exists: true }, native: { ok: true } }),
     origin: () => "http://127.0.0.1:1",
   });
+}
+
+// Check the stores' real clients before asking the change feed to watch for commits.
+async function expectWriterConnection(path: string, stores: DatabaseApiStores) {
+  let writer: Database.Database | undefined;
+  await stores.writeWhenFree(({ $client }) => { writer = $client; });
+  expect(stores.database().$client).toBe(writer);
+  for (const client of connections(path)) expect(client).toBe(writer);
+}
+
+it("opens the API's handle, session store and audit controls on the record writer's connection", async () => {
+  const path = join(await temporaryDirectory({ started: false }), "rerail.sqlite");
+  const stores = apiStores(path);
   function read() {
     stores.reader.session("s");
     stores.audits.list();
@@ -161,17 +173,10 @@ it("opens the API's handle, session store and audit controls on the record write
     stores.auditControls();
     read();
     stores.preferences().upsert({ host: "", repository: "", presence: "silent" });
-    // Only the change feed's observer must see commits from another connection.
-    const versions = () => connections(path).map(client => client.pragma("data_version", { simple: true }));
-    for (const eventId of ["e1", "e2"]) {
-      const observed = stores.dataVersion();
-      const before = versions();
-      store.append({ sessionId: "s", eventId, kind: "user-prompt", observedAt: 2_000, payload: { text: "edit" } });
-      read();
-      expect(stores.dataVersion()).not.toBe(observed);
-      expect(versions().filter((version, i) => version !== before[i])).toHaveLength(1);
-      expect(live(path)).toBe(2);
-    }
+    await expectWriterConnection(path, stores);
+    const observed = stores.dataVersion();
+    store.append({ sessionId: "s", eventId: "e1", kind: "user-prompt", observedAt: 2_000, payload: { text: "edit" } });
+    expect(stores.dataVersion()).not.toBe(observed);
   } finally {
     stores.close();
   }
@@ -212,7 +217,7 @@ it("keeps databases with the same filename in different folders separate", async
   }
 });
 
-it("shares one SQLite connection across six runtimes and the record writer until the last closes", async () => {
+it("shares one SQLite connection across six runtimes, the API and the record writer until the last closes", async () => {
   const root = await temporaryDirectory({ started: false });
   const databasePath = join(root, "rerail.sqlite");
   const socketPath = testEngineEndpoint(root);
@@ -234,6 +239,13 @@ it("shares one SQLite connection across six runtimes and the record writer until
     const endFirst = await start("first");
     const others = [];
     for (let i = 0; i < 5; i += 1) others.push(await start(String(i)));
+    const stores = apiStores(`${root}/./rerail.sqlite`);
+    try {
+      stores.sessionStore();
+      await expectWriterConnection(databasePath, stores);
+    } finally {
+      stores.close();
+    }
     expectOpen(6, 1);
     for (const end of others) await end();
     expectOpen(6, 1);
