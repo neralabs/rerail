@@ -96,12 +96,13 @@ it.each([
 });
 
 // The agent writes `x = NEEDLE` below `a = 1`. Its steer is dropped, or reaches the agent and the agent's next write,
-// `y = NEEDLE`, fails its check. Another session then puts `e = NEEDLE` above, and only the file's new revision reaches
-// this session. The agent's next write reports the lines it still owes, and not the other session's line 0.
+// `y = NEEDLE`, fails its check. Another writer puts `e = NEEDLE` above. Whether the agent hears of that change as
+// a new revision or a log audit, its next write reports the lines it still owes, not the other writer's line 0.
 it.each([
-  { owed: "its steer was dropped", failed: undefined, lines: [2] },
-  { owed: "its next write failed its check", failed: "y = NEEDLE\n", lines: [3] },
-] as const)("reports only the agent's lines at its next write after another session's change, when $owed", async ({ failed, lines }) => {
+  { owed: "its steer was dropped", failed: undefined, log: false, lines: [2] },
+  { owed: "a log audit followed its dropped steer", failed: undefined, log: true, lines: [2] },
+  { owed: "its next write failed its check", failed: "y = NEEDLE\n", log: false, lines: [3] },
+] as const)("reports only the agent's lines at its next write after another writer's change, when $owed", async ({ failed, log, lines }) => {
   const root = await realpath(await temporaryDirectory());
   const drops = droppedSteers();
   const queued: SteerMetadata[] = [];
@@ -109,9 +110,9 @@ it.each([
     workspaceRoot: root, scope: "ai-output", mode: "steer",
     steerDelivery: { ...drops, requestSteer: async (_session, _delivery, _content, metadata) => { queued.push(metadata!); } },
   });
-  const write = async (revision: number, previousText: string, generatedText: string) => {
+  const write = async (revision: number, previousText: string, generatedText: string, mode: "log" | "steer" = "steer") => {
     await writeFile(join(root, "a.py"), generatedText);
-    await enforcer.auditGeneratedEdits("other-writer", { revision, checkpoints: ["edit"], edits: [{ path: "a.py", language: "python", previousText, generatedText }] });
+    await enforcer.auditGeneratedEdits("other-writer", { revision, mode, checkpoints: ["edit"], edits: [{ path: "a.py", language: "python", previousText, generatedText }] });
     await enforcer.settleGeneratedEdits();
   };
   try {
@@ -125,7 +126,8 @@ it.each([
       text += failed;
     }
     const other = `e = NEEDLE\n${text}`;
-    await writeFile(join(root, "a.py"), other);
+    if (log) await write(2, text, other, "log");
+    else await writeFile(join(root, "a.py"), other);
     await write(3, other, `${other}z = 3\n`);
     expect(queued.map(steer => [steer.revision, steer.generatedEdit?.violations.map(violation => violation.span?.startLine)])).toEqual([[1, [1]], [3, lines]]);
   } finally {

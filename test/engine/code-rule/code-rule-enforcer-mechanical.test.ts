@@ -2121,16 +2121,18 @@ describe("mechanical code rule regressions", () => {
     }
   }, 60_000);
 
-  it("reports the whole file when the edit it overtook had no known earlier text", async () => {
+  it.each(["earlier text", "stored edit"])("reports the whole file when the superseded edit's %s could not be read", async missing => {
     const { recorder, audits } = recordingAudits();
     const { enforcer } = await fixture({ scope: "ai-output", audits: recorder });
     try {
       await enforcer.openWorkspace("unknown-overtaken");
-      // A shell write whose earlier text is unknown, superseded before it was checked by an edit that knows its own.
+      // A large preimage puts the first edit on disk. Fail its read when the next write overtakes it.
+      const before = missing === "stored edit" ? { previousText: "x".repeat(9 * 1024 * 1024) } : { previousReadError: "Source changed outside a tool" };
       const written = "NEEDLE\nsafe()\n";
       await enforcer.auditGeneratedEdits("unknown-overtaken", {
-        revision: 1, checkpoints: ["edit"], edits: [{ path: "api/shell.py", language: "python", previousReadError: "Source changed outside a tool", generatedText: written }],
+        revision: 1, checkpoints: ["edit"], edits: [{ path: "api/shell.py", language: "python", ...before, generatedText: written }],
       });
+      if (missing === "stored edit") vi.mocked(readFile).mockRejectedValueOnce(new Error("Retained source is unavailable"));
       await enforcer.auditGeneratedEdits("unknown-overtaken", {
         revision: 2, checkpoints: ["edit"], edits: [{ path: "api/shell.py", language: "python", previousText: written, generatedText: `${written}ok()\n` }],
       });

@@ -41,11 +41,14 @@ vi.mock("../../../src/engine/rr/rr-local-pool.js", async importOriginal => {
 
 const roots: string[] = [];
 afterEach(async () => {
+  worker.gate = Promise.withResolvers<void>();
+  worker.runs.length = 0;
   while (roots.length > 0) await removeFolder(roots.pop()!);
 });
 
 /** Who a write's change is attributed to, and why its text could not be read after it, where it could not. */
 interface WriteBatch {
+  readonly mode?: "log";
   readonly attributed?: AuditAttributed;
   readonly readError?: string;
 }
@@ -90,6 +93,7 @@ async function rerailEnforcer(sessionId: string, delivery: Omit<RuleSteerDeliver
     const edit = batch.readError === undefined ? { generatedText } : { readError: batch.readError };
     await enforcer.auditGeneratedEdits(sessionId, {
       revision, checkpoints: ["edit"], edits: [{ path, language: "python", previousText, ...edit }],
+      ...(batch.mode === undefined ? {} : { mode: batch.mode }),
       ...(batch.attributed === undefined ? {} : { attributed: batch.attributed }),
     });
   };
@@ -121,9 +125,9 @@ it.each([
   { write: "the agent's write", batch: {}, steered: [1, 3], runs: 2 },
   { write: "the agent's write it could not read back", batch: { readError: "a.py is locked" }, steered: [1, 2], runs: 2 },
   { write: "a change no agent made", batch: { attributed: { attribution: "unattributed" } }, steered: [1, 2], runs: 3 },
+  { write: "a log check without attribution", batch: { mode: "log" }, steered: [1, 2], runs: 3 },
 ] as const)("checks a.py once per check owed at $write after its steer was dropped", async ({ batch, steered, runs }) => {
   worker.gate.resolve();
-  worker.runs.length = 0;
   const drops = droppedSteers();
   const { enforcer, steers, write } = await rerailEnforcer("written-again", drops);
   try {

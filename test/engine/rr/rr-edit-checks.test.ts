@@ -663,7 +663,7 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     expect(fake.steers.map(s => [s.metadata?.revision, s.metadata?.generatedEdit?.violations.map(v => v.span?.startLine)])).toEqual([[3, [0]]]);
   });
 
-  it("checks a session edit owed at the turn's end then, though another program changed its file first, and again once that steer is dropped", async () => {
+  it.each(["repository", "session"] as const)("retries a failed send at turn end after a %s log check and again if the runtime drops the steer", async owner => {
     const fake = checks([rule("assert")]);
     await warmed(fake);
     onDisk("a.py", "assert a\n");
@@ -674,7 +674,7 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
     fake.runs[1]!(completed([finding("assert", "a.py", 0, 0, 8)]));
     await checked;
     onDisk("a.py", "assert a\nassert b\n");
-    const repository = fake.edits.check([written("a.py", "assert a\nassert b\n", "assert a\n")], 2, "touched-files", "log", "repository");
+    const repository = fake.edits.check([written("a.py", "assert a\nassert b\n", "assert a\n")], 2, "touched-files", "log", owner);
     const found = completed([finding("assert", "a.py", 0, 0, 8), finding("assert", "a.py", 1, 9, 17)]);
     await settled(() => expect(fake.runs).toHaveLength(3));
     fake.runs[2]!(found);
