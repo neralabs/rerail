@@ -399,6 +399,7 @@ describe("a checkout's resident .rerail session", () => {
 
   it("closes its process and starts another, reading cold, where the checkout's folder was replaced at its path by one made while it was moved aside", async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "rr-checkout-replaced-")));
+    const gone = `${root}-gone`;
     const fake = fakeSession();
     let starts = 0;
     const shared = new CheckoutRrSession(root, () => {
@@ -418,7 +419,6 @@ describe("a checkout's resident .rerail session", () => {
       // it could take that number and, within one tick of the file clock, its birth too, and then nothing tells it from
       // the old one. A folder with the old number born later, as a clone removed and cloned again can be on ext4, is
       // the next case.
-      const gone = `${root}-gone`;
       renameSync(root, gone);
       mkdirSync(root);
       await removeFolder(gone);
@@ -430,6 +430,7 @@ describe("a checkout's resident .rerail session", () => {
       expect((await checked).before).toBeUndefined();
     } finally {
       await removeFolder(root);
+      await removeFolder(gone);
     }
   });
 
