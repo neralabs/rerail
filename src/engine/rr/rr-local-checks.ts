@@ -13,7 +13,7 @@ import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js"
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import { editViolations, type ReportBase } from "../code-rule/edit-findings/generated-lines.js";
 import { steerByRevision, steerDropped, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
-import { asWritten, type OwedAttempt, OwedEdits, type PerRuleBase, reportScope, steeringFiles, type Gathered } from "./rr-edit-runs.js";
+import { asWritten, checkKey, type OwedAttempt, OwedEdits, type PerRuleBase, reportScope, steeringFiles, type Gathered } from "./rr-edit-runs.js";
 import type { RrLocalEdit, RrLocalOutcome, RrLocalPool } from "./rr-local-pool.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
 import { unchangedRules } from "./rr-rule-files.js";
@@ -280,15 +280,16 @@ export class RerailLocalChecks {
 
   /** On a catalog reshuffle transfer an unreported base to the new programs that inherited the rule. */
   #move(file: Gathered, owner: AuditOwner, programs: Program[]): Gathered {
-    const previous = this.#previous[owner].get(file.edit.path) ?? [];
+    const key = checkKey(file.edit.path, file.mode);
+    const previous = this.#previous[owner].get(key) ?? [];
     let moved = file;
     for (const prior of previous) {
       if (programs.includes(prior)) continue;
       const noted = prior.owed.note(file, owner);
-      prior.owed.supersede(file.edit.path);
+      prior.owed.supersede(file.edit.path, file.mode);
       if (noted.base !== file.base) moved = inherit(moved, prior, noted.base);
     }
-    this.#previous[owner].set(file.edit.path, programs);
+    this.#previous[owner].set(key, programs);
     return moved;
   }
 

@@ -215,7 +215,8 @@ function projectedBase(base: ReportBase, written: string | undefined, left: stri
 /** A preimage kept for a file's next write, and the text the session's last write of the file left. */
 export interface KeptBase {
   readonly base: ReportBase;
-  readonly written: string | undefined;
+  /** An unreadable stored edit (null) tells us nothing about the file, unlike a deletion (undefined). */
+  readonly written: string | undefined | null;
 }
 
 /**
@@ -225,7 +226,7 @@ export interface KeptBase {
  * left (`projectedBase`). A preimage that could not be read tells nothing, so `kept.base` stays.
  */
 export function measuredBase(kept: KeptBase, edit: ReportBase): ReportBase {
-  if (edit.previousReadError !== undefined || edit.previousText === kept.written) return kept.base;
+  if (kept.written === null || edit.previousReadError !== undefined || edit.previousText === kept.written) return kept.base;
   return projectedBase(kept.base, kept.written, edit.previousText);
 }
 
@@ -451,7 +452,17 @@ interface SentSteer {
 interface CheckoutReport {
   readonly steering: Gathered[];
   readonly violations: CodeRuleViolation[];
+  readonly sending: CodeRuleViolation[];
   readonly elsewhere: Set<string>;
+}
+
+/** A log audit can retry, but cannot take a write's place. A file path never contains a NUL. */
+export function checkKey(path: string, mode: AuditMode): string {
+  return mode === "log" ? `\0${path}` : path;
+}
+
+function fileKey(file: Gathered): string {
+  return checkKey(file.edit.path, file.mode);
 }
 
 /** A session's newest write owns all its unreported lines, even across a handoff to a run after edits.
@@ -500,25 +511,30 @@ export class OwedEdits {
     }
   }
 
-  /** A new write takes over the file. The native evaluator keeps the preimage across supersessions and ties. */
-  supersede(path: string): void {
-    this.#pending.get(path)?.cancel?.();
-    this.#pending.delete(path);
-    this.#sent.delete(path);
-    this.#latest.delete(path);
-    this.#bases.delete(path);
+  /** A program change replaces only its own check. The native evaluator replaces the stored file itself. */
+  supersede(path: string, mode?: AuditMode): void {
+    if (mode !== "log") this.#clear(path);
+    if (mode !== "steer") this.#clear(checkKey(path, "log"));
+  }
+
+  #clear(key: string): void {
+    this.#pending.get(key)?.cancel?.();
+    this.#pending.delete(key);
+    this.#sent.delete(key);
+    this.#latest.delete(key);
+    this.#bases.delete(key);
   }
 
   /** Wait for the next event rather than retry inside the failing evaluator's own pump. */
   defer(file: Gathered, run: Retry, cancel: () => void): void {
-    this.supersede(file.edit.path);
-    this.#pending.set(file.edit.path, { file: this.note(file), run, rulesRead: undefined, cancel });
+    this.supersede(file.edit.path, file.mode);
+    this.#pending.set(fileKey(file), { file: this.note(file), run, rulesRead: undefined, cancel });
   }
 
   /** Keep edits whose disk text currently differs (`!asWritten`) in the single owed queue until `turnEnded()`. */
   deferUnwritten(files: readonly Gathered[], run: Retry): void {
     for (const file of this.current(files)) {
-      this.#pending.set(file.edit.path, { ...this.#pending.get(file.edit.path), file, run, rulesRead: undefined });
+      this.#pending.set(fileKey(file), { ...this.#pending.get(fileKey(file)), file, run, rulesRead: undefined });
     }
   }
 
@@ -528,10 +544,10 @@ export class OwedEdits {
    * dropped or discarded it, else its own.
    */
   note(file: Gathered, owner: AuditOwner = "session"): Gathered {
-    const path = file.edit.path;
+    const path = fileKey(file);
     this.#latest.set(path, file.revision);
     this.#pending.delete(path);
-    if (owner !== "session") return file;
+    if (owner !== "session" || file.mode === "log") return file;
     const sent = this.#sent.get(path);
     this.#sent.delete(path);
     const kept = this.#bases.get(path) ?? (sent !== undefined && this.#undelivered(path, sent) ? sent.report : undefined);
@@ -583,12 +599,18 @@ export class OwedEdits {
   /** The resident run identifies new findings elsewhere. Both it and its fallback can confirm an old one by its rule
    * and lines' text in the fresh result, even when the resident session already knows that finding. */
   checkoutReport(files: Gathered[], found: CodeRuleViolation[], caused: CodeRuleViolation[] = []): CheckoutReport {
-    const own = files.flatMap(file => editViolations(reportScope(file), file.edit, found, file.base, file.diskText));
-    const other = new Set([...caused, ...this.#owedElsewhere(files, found)]);
-    const sending = [...other].filter(item => steers(item.mode));
-    const steering = steeringFiles(files, own);
-    if (sending.length > 0) this.#keepSources(files, steering, this.#keep(sending));
-    return { steering, violations: [...own, ...other], elsewhere: new Set(sending.map(item => item.id)) };
+    // One queued run can check the same path for a write and a log audit with different starting texts.
+    const sources = files.filter(file => file.mode === "steer");
+    const findings = (file: Gathered) => editViolations(reportScope(file), file.edit, found, file.base, file.diskText);
+    const own = sources.flatMap(findings);
+    const other = new Set([...caused, ...this.#owedElsewhere(sources, found)]);
+    const elsewhere = [...other].filter(item => steers(item.mode));
+    const steering = steeringFiles(sources, own);
+    if (elsewhere.length > 0) this.#keepSources(sources, steering, this.#keep(elsewhere));
+    const sending = [...own, ...other];
+    const logged = files.filter(file => file.mode === "log").flatMap(findings);
+    const violations = logged.length === 0 ? sending : [...new Set([...sending, ...logged])];
+    return { steering, violations, sending, elsewhere: new Set(elsewhere.map(item => item.id)) };
   }
 
   /**
@@ -634,7 +656,7 @@ export class OwedEdits {
   /** Each revision owns its own delivery outcome. Findings caused elsewhere travel once, with the
    * newest sources, so a failed send cannot repeat a warning already queued at an older revision. */
   async steerCheckout(target: SteerTarget, rules: readonly RerailRuleEntry[], report: CheckoutReport, run: Retry): Promise<void> {
-    const { steering, violations, elsewhere } = report;
+    const { steering, sending: violations, elsewhere } = report;
     if (steering.length === 0) return;
     const request = { sourceOf: steerSourceOf(rules.map(rule => rule.provenance)), lane: CHECKOUT_LANE };
     const revision = newest(steering);
@@ -648,13 +670,13 @@ export class OwedEdits {
   }
 
   current(files: readonly Gathered[]): Gathered[] {
-    return files.filter(file => this.#latest.get(file.edit.path) === file.revision);
+    return files.filter(file => this.#latest.get(fileKey(file)) === file.revision);
   }
 
   forget(files: readonly Gathered[]): void {
     for (const file of files) {
-      this.#bases.delete(file.edit.path);
-      this.#pending.delete(file.edit.path);
+      this.#bases.delete(fileKey(file));
+      this.#pending.delete(fileKey(file));
     }
   }
 
@@ -675,11 +697,11 @@ export class OwedEdits {
     for (const file of this.current(files)) {
       const candidate = this.#retryFile(file, reason);
       if (candidate === undefined) {
-        this.#pending.set(file.edit.path, { ...this.#pending.get(file.edit.path), file, run, rulesRead: undefined });
+        this.#pending.set(fileKey(file), { ...this.#pending.get(fileKey(file)), file, run, rulesRead: undefined });
       } else {
         this.#recovering.add(file);
         this.#recovering.add(candidate);
-        this.#pending.delete(file.edit.path);
+        this.#pending.delete(fileKey(file));
         ready.push(candidate);
       }
     }
@@ -713,7 +735,7 @@ export class OwedEdits {
 
   /** `files`, whose check `holds` kept from running while the catalog's reading of the rules was `version`. */
   awaitRules(files: readonly Gathered[], version: string, run: Retry): void {
-    for (const file of this.current(files)) this.#pending.set(file.edit.path, { file, run, rulesRead: version });
+    for (const file of this.current(files)) this.#pending.set(fileKey(file), { file, run, rulesRead: version });
   }
 
   /**
@@ -799,7 +821,7 @@ export class RerailEditRuns implements RrRunOwner {
   }
 
   readonly #retry = async (files: Gathered[]): Promise<void> => {
-    for (const file of files) this.#gathered.set(file.edit.path, file);
+    for (const file of files) this.#gathered.set(fileKey(file), file);
     // The queue clears its waiting owners after notifying them of a missed turn.
     await Promise.resolve();
     if (!this.#closed) this.#host.queue.want(this);
@@ -817,7 +839,7 @@ export class RerailEditRuns implements RrRunOwner {
   gather(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode): void {
     if (this.#closed) return;
     const taken = edits.filter(edit => this.takes(edit.path));
-    for (const edit of taken) this.#gathered.set(edit.path, this.owed.note({ edit, base: edit, revision, scope, mode }));
+    for (const edit of taken) this.#gathered.set(checkKey(edit.path, mode), this.owed.note({ edit, base: edit, revision, scope, mode }));
     if (taken.length > 0) this.#host.queue.want(this);
   }
 
@@ -827,7 +849,7 @@ export class RerailEditRuns implements RrRunOwner {
    */
   fallBack(files: readonly Gathered[]): void {
     if (this.#closed || files.length === 0) return;
-    for (const file of files) this.#gathered.set(file.edit.path, file);
+    for (const file of files) this.#gathered.set(fileKey(file), file);
     this.#host.queue.want(this);
   }
 
@@ -844,7 +866,7 @@ export class RerailEditRuns implements RrRunOwner {
     if (flight === undefined) return;
     if (rulesKey(this.#takenBy(flight.files)) === rulesKey(flight.taken)) return;
     flight.requeued = true;
-    for (const file of this.owed.current(flight.files)) this.#gathered.set(file.edit.path, file);
+    for (const file of this.owed.current(flight.files)) this.#gathered.set(fileKey(file), file);
     this.#host.queue.leave(this);
     this.#host.queue.want(this);
     // Its files had their quiet period: the run with the new rules starts without another.
@@ -945,7 +967,7 @@ export class RerailEditRuns implements RrRunOwner {
 
   #asWritten(current: readonly Gathered[]): Gathered[] {
     const files = current.filter(file => asWritten(this.#host.workspaceRoot, file));
-    for (const file of current) if (!files.includes(file)) this.#gathered.set(file.edit.path, file);
+    for (const file of current) if (!files.includes(file)) this.#gathered.set(fileKey(file), file);
     return files;
   }
 
@@ -999,7 +1021,7 @@ export class RerailEditRuns implements RrRunOwner {
       revision: newest(files),
       catalogRevision: this.#host.catalogRevision(),
       ruleRevisions: rules.map(rule => ({ ruleId: rule.id, revision: rule.provenance.revision })),
-      paths: files.map(file => file.edit.path),
+      paths: [...new Set(files.map(file => file.edit.path))],
       ruleProvenance: rules.map(rule => rule.provenance),
     }));
   }
