@@ -311,7 +311,7 @@ impl Stored {
                 let w = AtomsW::create(&made, id, tag, cap, bytes, rerail_store_base::content_store::flush_of(connection)).map_err(io)?;
                 let dest = dir.join(&name);
                 clear_readonly(&dest);
-                std::fs::rename(&made, &dest).map_err(io)?;
+                rerail_store_base::content_store::private_files::retry_held_file_io(|| std::fs::rename(&made, &dest)).map_err(io)?;
                 sync_dir(&dir, rerail_store_base::content_store::flush_of(connection)).map_err(io)?;
                 connection
                     .prepare_cached("INSERT INTO main.atom_blocks(seq, name, first, upto, tag, bytes) VALUES (?1, ?2, ?3, ?3, ?4, ?5)")?
@@ -361,7 +361,7 @@ impl Stored {
         w.freeze().map_err(io)?;
         let dest = dir.join(&name);
         clear_readonly(&dest);
-        std::fs::rename(&made, &dest).map_err(io)?;
+        rerail_store_base::content_store::private_files::retry_held_file_io(|| std::fs::rename(&made, &dest)).map_err(io)?;
         sync_dir(&dir, rerail_store_base::content_store::flush_of(connection)).map_err(io)?;
         connection.prepare_cached("DELETE FROM main.atom_blocks")?.execute([])?;
         connection

@@ -65,8 +65,25 @@ afterEach(() => {
   for (const folder of folders.splice(0)) removeFolderSync(folder);
 });
 
+const TRANSIENT_WINDOWS_GIT = /Permission denied|Unable to create.*\.lock|unable to (?:index|write|stat)|sharing violation|Resource temporarily unavailable|EBUSY|EPERM|EACCES/iu;
+
 function git(cwd: string, args: readonly string[]): void {
-  childProcess.execFileSync("git", ["-c", "user.name=Rerail", "-c", "user.email=rerail@local", "-c", "protocol.file.allow=always", ...args], { cwd, stdio: "ignore" });
+  const fullArgs = ["-c", "user.name=Rerail", "-c", "user.email=rerail@local", "-c", "protocol.file.allow=always", ...args];
+  const attempts = process.platform === "win32" ? 3 : 1;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      childProcess.execFileSync("git", fullArgs, { cwd, stdio: ["ignore", "ignore", "pipe"], encoding: "utf8" });
+      return;
+    } catch (error) {
+      const stderr = error instanceof Error && "stderr" in error ? String((error as { stderr?: unknown }).stderr ?? "") : "";
+      if (attempt < attempts && TRANSIENT_WINDOWS_GIT.test(`${error instanceof Error ? error.message : String(error)}\n${stderr}`)) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100 * attempt);
+        continue;
+      }
+      if (stderr.trim().length > 0 && error instanceof Error) error.message = `${error.message}\n${stderr.trim()}`;
+      throw error;
+    }
+  }
 }
 
 function repository(path: string): void {
