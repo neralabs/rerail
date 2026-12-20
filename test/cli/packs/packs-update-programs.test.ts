@@ -1,16 +1,8 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, it, vi } from "vitest";
-// The calibrated repository's preparation, passed through and watched.
-const prepares = vi.hoisted(() => vi.fn<(databasePath: string, folder: string, home: string) => void>());
-vi.mock("../../../src/engine/rr/programs/rr-checkout-programs.js", async (importOriginal) => {
-  const actual = await importOriginal<{ prepareCheckoutPrograms: (databasePath: string, folder: string, home: string) => Promise<void> }>();
-  return { ...actual, prepareCheckoutPrograms: async (databasePath: string, folder: string, home: string) => {
-    prepares(databasePath, folder, home);
-    await actual.prepareCheckoutPrograms(databasePath, folder, home);
-  } };
-});
+import { openRerailDatabase, ruleSettings } from "../../../src/engine/index.js";
 import { runPacksCommand } from "../../../src/cli/packs-cli.js";
 import { PACK_RULE_TIMEOUT } from "../../support/engine/pack-rerail-rule.js";
 import { installPackDirectory, linkingPackStore, pythonPackOf } from "../../support/installed-packs.js";
@@ -24,14 +16,25 @@ it("prepares the programs of the repository `rerail packs calibrate` changed, an
   vi.stubEnv("RERAIL_HOME", home);
   const repo = join(home, "calibrated");
   mkdirSync(repo);
+  const id = "ruff-f822-undefined-export";
+  installPackDirectory(pythonPackOf(join(home, "ruff"), [id]), "python");
+  writeFileSync(join(repo, "ruff.toml"), '[lint]\nselect = ["ALL"]\nignore = ["F822"]\n');
   setUpTestRepository(repo, { packs: ["python"] });
-  const printed = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  const printed = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  const database = openRerailDatabase(join(home, "rerail.sqlite"), { readonly: true });
+  const starts: (boolean | null | undefined)[] = [];
+  const progress = vi.spyOn(process.stderr, "write").mockImplementation(line => {
+    if (line === `Preparing pack rules for ${repo}…\n`) starts.push(database.select().from(ruleSettings).all().find(row => row.targetId === id)?.on);
+    return true;
+  });
   try {
     const store = linkingPackStore(home, {});
     expect(await runPacksCommand(["calibrate", "--repo", repo, "--dry-run"], () => "", store)).toBe(0);
     expect(await runPacksCommand(["calibrate", "--repo", repo], () => "", store)).toBe(0);
-    expect(prepares.mock.calls).toEqual([[join(home, "rerail.sqlite"), repo, home]]);
+    expect(starts).toEqual([false]);
   } finally {
+    database.$client.close();
+    progress.mockRestore();
     printed.mockRestore();
   }
 });
@@ -44,7 +47,13 @@ it("prepares an installed pack with no program stored for this engine, as `rerai
   const images = join(home, "rr-programs");
   expect(existsSync(images)).toBe(false);
   const store = linkingPackStore(home, {});
-  expect(await runPacksCommand(["update"], () => "", store)).toBe(0);
+  const progress = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  try {
+    expect(await runPacksCommand(["update"], () => "", store)).toBe(0);
+    expect(progress).toHaveBeenCalledWith("Preparing the python pack's rules…\n");
+  } finally {
+    progress.mockRestore();
+  }
   expect(readdirSync(images)).toHaveLength(1);
   expect(await runPacksCommand(["remove", "python"], () => "", store)).toBe(0);
   expect(readdirSync(images)).toEqual([]);
@@ -55,15 +64,16 @@ it("prepares the programs of the repository `rerail packs add` adds a pack to", 
   const repo = join(home, "added");
   mkdirSync(repo);
   setUpTestRepository(repo);
-  prepares.mockClear();
+  const progress = vi.spyOn(process.stderr, "write").mockReturnValue(true);
   // Run in the repository's checkout, as a person adds a pack there.
   const cwd = vi.spyOn(process, "cwd").mockReturnValue(repo);
   const printed = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
   try {
     const pack = pythonPackOf(join(home, "python-added"), ["bandit-b307-eval"]);
     expect(await runPacksCommand(["add", pack], () => "", linkingPackStore(home, {}))).toBe(0);
-    expect(prepares.mock.calls).toEqual([[join(home, "rerail.sqlite"), repo, home]]);
+    expect(progress).toHaveBeenCalledWith(`Preparing pack rules for ${repo}…\n`);
   } finally {
+    progress.mockRestore();
     printed.mockRestore();
     cwd.mockRestore();
   }

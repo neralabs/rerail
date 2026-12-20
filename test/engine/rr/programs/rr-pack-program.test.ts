@@ -164,18 +164,22 @@ it("holds the program of the rules on in some folder that a session's warm-up as
   const home = mkdtempSync(join(tmpdir(), "rr-used-"));
   vi.stubEnv("RERAIL_HOME", home);
   vi.spyOn(checks, "engineBuild").mockReturnValue("engine");
-  vi.spyOn(fileLock, "withHomeLock").mockImplementation(async (_home, request) => {
+  const lock = vi.spyOn(fileLock, "withHomeLock").mockImplementation(async (_home, request) => {
     throw preparedElsewhere(request);
   });
-  const entry = (path: string, mode: string | null) => ({
+  const entry = (path: string, mode: string | null, packId = "sample") => ({
     id: path, documents: [{ path }], files: [], config: null, fileLocal: true, placement: [{ folder: "", mode }],
-    provenance: { source: { kind: "pack", id: "sample", packId: "sample" } },
+    provenance: { source: { kind: "pack", id: packId, packId } },
   }) as unknown as RerailRuleEntry;
   const entries = large.policies.map(path => entry(path, "steer"));
-  const host = { workspaceRoot: home, rules: () => [...entries, entry("off.rerail", null)], pool: { warm: async () => undefined } };
+  // At their defaults these four packs reach 128 only with the checkout's own rules. An edit runs just its matches.
+  const counts = { javascript: 36, typescript: 23, react: 32, node: 11, worktree: 26 };
+  const rest = Object.entries(counts).flatMap(([id, count]) => rules(id, count).map(rule => entry(rule.id, "steer", id)));
+  const host = { workspaceRoot: home, rules: () => [...entries, entry("off.rerail", null), ...rest], pool: { warm: async () => undefined } };
   const local = new RerailLocalChecks(host as unknown as RerailLocalChecksHost);
   try {
     await local.warm();
+    expect(lock).toHaveBeenCalledTimes(1);
     expect(usedPrograms(home)).toEqual(new Set([programKey(localProgram(entries))]));
     local.close();
     expect(usedPrograms(home)).toEqual(new Set());

@@ -4,8 +4,8 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { AuditResult } from "../../../src/engine/audit/audit.js";
 import * as checks from "../../../src/engine/catalog/pack-compile-checks.js";
-import { readRepositoryLintConfig } from "../../../src/engine/catalog/lint-config/repository-lint-config.js";
-import { loadRuleCatalog } from "../../../src/engine/catalog/rule-catalog.js";
+import { runRulesCommand } from "../../../src/cli/index.js";
+import { exportRulesDump } from "../../../src/engine/catalog/rule-bootstrap.js";
 import { setRuleSetting } from "../../../src/engine/catalog/rule-configuration.js";
 import { CheckoutCatalogs } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import * as fileLock from "../../../src/engine/native/file-lock.js";
@@ -13,7 +13,6 @@ import { loadNativeBinding } from "../../../src/engine/native/native.js";
 import { localWorkerBudgets, preparationBudgets } from "../../../src/engine/rr/rr-budgets.js";
 import { CheckoutRerailRuns } from "../../../src/engine/rr/rr-checkout-runs.js";
 import { RrLocalPool } from "../../../src/engine/rr/rr-local-pool.js";
-import { prepareCheckoutPrograms } from "../../../src/engine/rr/programs/rr-checkout-programs.js";
 import { localProgram } from "../../../src/engine/rr/programs/rr-pack-program.js";
 import { RrSession } from "../../../src/engine/rr/rr-session.js";
 import { addPackSpecs } from "../../../src/setup/index.js";
@@ -142,18 +141,19 @@ it("adds the Python pack while another process prepares, and a repository's open
   }
 });
 
-it("prepares the program of a repository whose Ruff configuration turns a pack rule off, as set-up does, and its opening builds none", { timeout: PACK_RULE_TIMEOUT }, async () => {
+it("prepares the program when rules import turns a Ruff rule off, and the first edit's opening builds none", { timeout: PACK_RULE_TIMEOUT }, async () => {
   const root = mkdtempSync(join(home, "checkout-"));
   mkdirSync(join(root, "app"));
   const repositoryKey = setUpTestRepository(root, { packs: ["python"] });
-  writeFileSync(join(root, "ruff.toml"), "[lint]\nselect = [\"ALL\"]\nignore = [\"F822\"]\n");
   const before = stored();
   const catalogs = new CheckoutCatalogs();
-  // The settings set-up and calibration write from the repository's lint config, then their preparation.
-  for (const { ruleId, folder, on, config } of readRepositoryLintConfig(root, loadRuleCatalog(), ["python"]).settings) {
-    setRuleSetting(catalogs.database, { owner: { kind: "repository", repositoryKey }, folder, targetKind: "rule", targetId: ruleId, on, mode: null, config, origin: "lint-config" });
-  }
-  await prepareCheckoutPrograms(catalogs.databasePath, root, home);
+  const dump = exportRulesDump(catalogs.database);
+  const repository = dump.repositories.find(row => row.repositoryKey === repositoryKey)!;
+  repository.settings.push({ folder: "", targetKind: "rule", targetId: "ruff-f822-undefined-export", on: false, mode: null, origin: "lint-config" });
+  const file = join(root, "rules.json");
+  writeFileSync(file, JSON.stringify({ ...dump, repositories: [repository] }));
+  const progress = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  expect(await runRulesCommand(["import", file], () => "usage", { stdout: { write: () => true } }, {})).toBe(0);
   const calibrated = stored();
   const { pool, reports } = workers(root);
   const { runs, edit } = checkout(root, catalogs, pool, true);
@@ -163,6 +163,7 @@ it("prepares the program of a repository whose Ruff configuration turns a pack r
     expect(reports().some(line => line.startsWith("  - read from the store:"))).toBe(true);
     // The repository's own program, stored by that preparation, is the one its opening asked for.
     expect([calibrated.filter(image => !before.some(([key]) => key === image[0])).map(([, pack]) => pack), stored()]).toEqual([[undefined], calibrated]);
+    expect(progress.mock.calls.filter(([line]) => String(line).startsWith("Preparing pack rules for "))).toEqual([[`Preparing pack rules for ${root}…\n`]]);
   } finally {
     await runs.close();
     catalogs.close();

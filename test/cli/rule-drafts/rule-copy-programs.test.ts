@@ -3,9 +3,6 @@ import { cpSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, it, vi } from "vitest";
-// The preparation `rules add` asks for, watched and not run: what it stores is set-up's and the opening's to show.
-const prepares = vi.hoisted(() => vi.fn<(databasePath: string, folder: string, home: string) => Promise<void>>(async () => undefined));
-vi.mock("../../../src/engine/rr/programs/rr-checkout-programs.js", () => ({ prepareCheckoutPrograms: prepares }));
 import { runRuleDraftCommand } from "../../../src/cli/rule-draft.js";
 import { installPackDirectory } from "../../support/installed-packs.js";
 import { fixturesPath } from "../../support/oracles.js";
@@ -15,10 +12,11 @@ import { setUpTestRepository } from "../../support/repository-rules.js";
 const home = realpathSync(mkdtempSync(join(tmpdir(), "rerail-rr-copy-")));
 afterAll(() => removeFolder(home));
 
-async function run(action: "show" | "add", args: string[]): Promise<{ exit: number; stdout: string }> {
+async function run(action: "show" | "add", args: string[]) {
   let stdout = "";
-  const exit = await runRuleDraftCommand(action, args, () => "usage", { stdout: { write: text => (stdout += text) }, stderr: { write: () => true } });
-  return { exit, stdout };
+  let stderr = "";
+  const exit = await runRuleDraftCommand(action, args, () => "usage", { stdout: { write: text => (stdout += text) }, stderr: { write: text => (stderr += text) } });
+  return { exit, stdout, stderr };
 }
 
 // Reading a `.rerail` rule starts the runner's child, which takes seconds on a loaded machine.
@@ -34,10 +32,13 @@ it("prepares the programs of the repository a copy of a pack's rule is added to,
   const file = join(home, "print-call.rerail");
   try {
     writeFileSync(file, (await run("show", ["rr-sample-print-call", "--repo", repo])).stdout.replace("Use logging instead of print.", "Log it instead."));
-    expect((await run("add", [file, "--repo", repo])).exit).toBe(0);
+    const copy = await run("add", [file, "--repo", repo]);
+    expect(copy.exit).toBe(0);
+    expect(copy.stderr.split("\n")).toEqual([
+      `Preparing pack rules for ${repo}…`, expect.stringMatching(/^Pack rule preparation took (?:\d+ min(?: \d+ s)?|\d+ s)\.$/u), "",
+    ]);
     writeFileSync(file, (await run("show", ["rr-sample-print-call-copy", "--repo", repo])).stdout.replace("Log it instead.", "Log it, never print."));
-    expect((await run("add", [file, "--repo", repo])).exit).toBe(0);
-    expect(prepares.mock.calls).toEqual([[join(home, "rerail.sqlite"), repo, home]]);
+    expect(await run("add", [file, "--repo", repo])).toMatchObject({ exit: 0, stderr: "" });
   } finally {
     vi.unstubAllEnvs();
   }

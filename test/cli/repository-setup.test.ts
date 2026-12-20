@@ -10,15 +10,6 @@ vi.mock("../../src/engine/catalog/rule-pack-matcher.js", async (importOriginal) 
   const actual = await importOriginal<{ scanRepository: (root: string) => unknown }>();
   return { ...actual, scanRepository: (root: string) => (readsRepository(root), actual.scanRepository(root)) };
 });
-// Set-up's preparation of the repository's programs, passed through and watched.
-const prepares = vi.hoisted(() => vi.fn<(databasePath: string, folder: string, home: string) => void>());
-vi.mock("../../src/engine/rr/programs/rr-checkout-programs.js", async (importOriginal) => {
-  const actual = await importOriginal<{ prepareCheckoutPrograms: (databasePath: string, folder: string, home: string) => Promise<void> }>();
-  return { ...actual, prepareCheckoutPrograms: async (databasePath: string, folder: string, home: string) => {
-    prepares(databasePath, folder, home);
-    await actual.prepareCheckoutPrograms(databasePath, folder, home);
-  } };
-});
 import { openRerailDatabase } from "../../src/engine/index.js";
 import { listRepositoryRules, loadRuleCatalog, lookupCheckout, recordCheckout, ruleSettings } from "../../src/engine/index.js";
 import { folderFromAnswer, runSetup, setupPacks, startRerail, startRerailStep } from "../../src/cli/repository-setup.js";
@@ -77,15 +68,22 @@ describe("set-up and the repository's own lint config", { timeout: SETUP_TIMEOUT
     // The pack starts ban-tslint-comment off already: the config's off changes nothing, so it is not named.
     expect(asked.text()).not.toContain(TSLINT_COMMENT);
 
-    prepares.mockClear();
-    await runSetup(agentIo(), request(setup, environment, { answer: "start", repo: setup.repo, packs: TYPESCRIPT }));
-    // Set-up prepares the program the repository's settings make, as its sessions will ask for it.
-    expect(prepares.mock.calls).toEqual([[setup.databasePath, setup.repo, environment.packs.home]]);
-    expect(rulesOf(setup, [TYPE_DEFINITIONS, TSLINT_COMMENT, TS_COMMENT])).toEqual({
+    const starts: ReturnType<typeof rulesOf>[] = [];
+    const progress = vi.spyOn(process.stderr, "write").mockImplementation(line => {
+      if (line === `Preparing pack rules for ${setup.repo}…\n`) starts.push(rulesOf(setup, [TYPE_DEFINITIONS, TSLINT_COMMENT, TS_COMMENT]));
+      return true;
+    });
+    try {
+      await runSetup(agentIo(), request(setup, environment, { answer: "start", repo: setup.repo, packs: TYPESCRIPT }));
+    } finally {
+      progress.mockRestore();
+    }
+    // The program must see the lint settings when preparation starts.
+    expect(starts).toEqual([{
       [TYPE_DEFINITIONS]: { on: true, config: { option: "type" } },
       [TSLINT_COMMENT]: { on: false, config: null },
       [TS_COMMENT]: { on: false, config: null },
-    });
+    }]);
   });
 
   it("keeps the pack's values for the ESLint ports when it cannot read eslint.config.ts statically, and takes an .oxlintrc.json off", async () => {

@@ -429,12 +429,17 @@ describe("rule settings: suppressions and config", () => {
   ])("prepares, once $path has answered, the programs the repository's checkout runs with what it wrote", async ({ path, body }) => {
     // Held until the answer is read: a write that waited for its preparation would not answer.
     const held = Promise.withResolvers<void>();
-    prepares.mockClear().mockImplementationOnce(async () => await held.promise);
+    let settingAtStart;
+    prepares.mockClear().mockImplementationOnce(async () => {
+      settingAtStart = stores.database().select().from(ruleSettings).all().find(row => row.targetId === RULE);
+      await held.promise;
+    });
     expect(await put(path, body())).toMatchObject({ status: 200 });
     held.resolve();
     // The preparation starts once the answer is sent; the wait ends inside the case's own timeout, so a write that
     // prepares nothing fails at this assertion.
     await vi.waitFor(() => expect(prepares.mock.calls).toEqual([[join(root, "rerail.sqlite"), checkout, defaultRerailHome()]]), { timeout: 2_000 });
+    expect(settingAtStart).toMatchObject(path.startsWith("/api/library-rules/") ? { on: false } : { mode: "log" });
   });
 
   it("checks config in an attachments call before anything is written", async () => {
