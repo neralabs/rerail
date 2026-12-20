@@ -66,17 +66,23 @@ it("keeps each pack's latest installation beside other programs, gives workers p
   }
 });
 
-it("keeps the programs of repositories opened in turn: the 8 stored last, and any an open session uses", async () => {
+it("keeps the programs of repositories opened in turn: the 8 used last, and any an open session uses", async () => {
   const home = mkdtempSync(join(tmpdir(), "rr-kept-programs-"));
-  // The oldest is in use; each other is a repository of its own, stored a second after the one before.
-  const [inUse, ...opened] = Array.from({ length: 10 }, (_, index) => index.toString(16).repeat(64));
+  vi.spyOn(checks, "engineBuild").mockReturnValue("engine");
+  // The oldest is in use; each other is a repository of its own, stored a second after the one before. The first of
+  // those is opened again before the last is stored.
+  const reopened = programKey(large)!;
+  const [inUse, , ...others] = Array.from({ length: 10 }, (_, index) => index.toString(16).repeat(64));
+  const opened = [reopened, ...others];
   try {
     for (const [index, key] of [inUse!, ...opened].entries()) {
+      if (key === opened.at(-1)) expect(await prepareLocalProgram(home, large)).toBe(true);
       await publish(home, key, { used: new Set([inUse!]) });
       utimesSync(join(home, "rr-programs", key), index, index);
     }
-    expect(readdirSync(join(home, "rr-programs")).sort()).toEqual([inUse, ...opened.slice(1)]);
+    expect(readdirSync(join(home, "rr-programs")).sort()).toEqual([inUse, reopened, ...others.slice(1)].sort());
   } finally {
+    vi.restoreAllMocks();
     await removeFolder(home);
   }
 });

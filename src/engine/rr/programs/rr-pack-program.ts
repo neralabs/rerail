@@ -10,7 +10,7 @@ import { withHomeLock, type LockRequest } from "../../native/file-lock.js";
 import { compareDeterministicStrings } from "../../stable-json.js";
 import { preparationBudgets } from "../rr-budgets.js";
 import { runChild, type RrChildOutcome } from "../rr-child-process.js";
-import { endInstalledImages, hasImage, publishImage } from "./rr-program-image.js";
+import { endInstalledImages, hasImage, publishImage, usedImage } from "./rr-program-image.js";
 import { unchangedRules } from "../rr-rule-files.js";
 import { rrRunOptions, rrRunPolicies } from "../rr-runner.js";
 
@@ -172,9 +172,12 @@ class PreparingElsewhere extends Error {}
 // is another key, prepared again, and the old key is not asked for again in this process.
 const failures = new Map<string, Set<string>>();
 
-/** Stored, failed in this process, or neither. A failure is not tried again on an opening's or an edit's path. */
+/**
+ * Stored (and marked used now: `usedImage`), failed in this process, or neither. A failure is not tried again on an
+ * opening's or an edit's path.
+ */
 function knownOutcome(home: string, key: string): boolean | undefined {
-  if (hasImage(home, key)) return true;
+  if (usedImage(home, key)) return true;
   return failures.get(home)?.has(key) === true ? false : undefined;
 }
 
