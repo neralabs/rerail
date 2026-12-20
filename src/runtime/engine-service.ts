@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, unlink } from "node:fs/promises";
 import { Server, type IncomingMessage, type ServerResponse } from "node:http";
@@ -1330,6 +1331,15 @@ function awaitsEvent(incoming: IncomingMessage, response: ServerResponse, servic
   return true;
 }
 
+/** A hook may finish after the 102 without producing an event. Only an event has an answer to time or give up on. */
+async function preparedEvent(incoming: IncomingMessage, response: ServerResponse): Promise<boolean> {
+  await once(incoming, "readable");
+  if (incoming.readableLength !== 0) return true;
+  incoming.resume();
+  response.writeHead(204).end();
+  return false;
+}
+
 /**
  * Runs the event a hook posted and answers with its deliveries, and the facts beside them for a hook that reads them.
  * The hook's request is watched from before its body is read, so the hook giving up at any point before its answer is
@@ -1340,6 +1350,7 @@ function awaitsEvent(incoming: IncomingMessage, response: ServerResponse, servic
  */
 async function answerEvent(incoming: IncomingMessage, response: ServerResponse, service: EngineAnswers): Promise<void> {
   if (!awaitsEvent(incoming, response, service)) return;
+  if (incoming.headers[HOOK_START_HEADER] !== undefined && !await preparedEvent(incoming, response)) return;
   const signal = hookRequestSignal(response);
   const timing = service.timeHookEvent?.();
   if (timing !== undefined) signal.addEventListener("abort", () => timing.gaveUp(), { once: true });

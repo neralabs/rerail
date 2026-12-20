@@ -140,6 +140,19 @@ export async function openHookRequest(state: DaemonState, workspace: string): Pr
   return status === 204 ? false : undefined;
 }
 
+/** Finish an empty admission without losing the adapter's answer if the daemon went away. */
+export async function finishUnusedRequest({ sent, answer, agent }: HookRequest): Promise<void> {
+  if (sent.writableEnded) return;
+  const timer = setTimeout(() => sent.destroy(new Error("Hook start check timed out")), PROBE_TIMEOUT_MS);
+  try {
+    sent.end();
+    await answer.catch(() => undefined);
+  } finally {
+    clearTimeout(timer);
+    agent.destroy();
+  }
+}
+
 /** A post to the engine socket on the link's connection. */
 type EnginePost = (path: string, body: string) => ReturnType<typeof postEngine>;
 

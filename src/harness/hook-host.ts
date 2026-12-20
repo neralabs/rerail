@@ -8,6 +8,7 @@ import { readRepositoryState } from "../presentation/session-presentation.js";
 import {
   engineLink,
   engineRequestBody,
+  finishUnusedRequest,
   openHookRequest,
   type EngineLink,
   type EngineRuntimeConfiguration,
@@ -167,7 +168,7 @@ export async function withHookStart<T>(
   try {
     return await run(true, { ...options, link: engineLink(start.endpoint, start) });
   } finally {
-    if (!start.sent.writableEnded) start.sent.destroy();
+    await finishUnusedRequest(start);
   }
 }
 
