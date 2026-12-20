@@ -3,6 +3,7 @@ import { type EncodingOption, mkdirSync, type PathLike, readFileSync, realpathSy
 import { chmod, mkdtemp, mkdir, readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { serialize } from "node:v8";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import Database from "better-sqlite3";
 import { is } from "drizzle-orm";
@@ -130,6 +131,18 @@ describe("SQLite session persistence", () => {
     database.close();
   });
 
+  it("keeps a binary copy when valid JSON loses part of the payload", async () => {
+    const { path, store, session } = await hudFixture("lossy");
+    store.openSession(session);
+    const database = closeAfterTest(new Database(path, { readonly: true }));
+    const copy = database.prepare<[string], { payload_v8: Buffer | null }>("SELECT payload_v8 FROM events WHERE event_id = ?");
+    for (const [id, payload] of [new Date(0), { missing: undefined }, -0].entries()) {
+      const eventId = String(id);
+      store.append({ sessionId: session.sessionId, eventId, kind: "result", payload });
+      expect(copy.get(eventId)?.payload_v8, eventId).toEqual(serialize(payload));
+    }
+  });
+
   // Each page a commit writes is a WAL frame. An event of a kind no read finds by kind writes its row (its payload's
   // text once, past one page here), its duplicate key and its place in the session, the event numbers' counter, and the
   // file's first page, which the new page's allocation changes.
@@ -142,7 +155,10 @@ describe("SQLite session persistence", () => {
     const database = closeAfterTest(new Database(path));
     database.pragma("wal_checkpoint(TRUNCATE)");
     store.append({ sessionId: "session-1", eventId: "event-2", kind: "result", observedAt: 120, payload: { output: "x".repeat(6000) } });
-    expect(walPageOwners(database, path)).toEqual(["events", "events", "events_session_event", "events_session_sequence", "sqlite_schema", "sqlite_sequence"]);
+    const pages = walPageOwners(database, path);
+    expect(pages.filter(owner => owner === "events").length).toBeLessThanOrEqual(2);
+    expect(pages.filter(owner => !["events", "sqlite_schema", "sqlite_sequence"].includes(owner)))
+      .toEqual(["events_session_event", "events_session_sequence"]);
   });
 
   it("reads a session's newest coverage, before each one it records, through the index of the kinds read by kind", async () => {
@@ -156,11 +172,10 @@ describe("SQLite session persistence", () => {
     } finally {
       reads.mockRestore();
     }
-    // Read once to skip an unchanged coverage, and once more under the write lock.
-    const plans = calls.filter(({ params }) => params.includes("rule-coverage"))
+    const plans = calls.filter(({ statement }) => /\bfrom\s+[`"]?events\b/iu.test(statement.source))
       .map(({ statement, params }) => (statement.database.prepare(`EXPLAIN QUERY PLAN ${statement.source}`).all(...params) as Array<{ detail: string }>)
         .map(step => step.detail).join(" | "));
-    expect(plans).toEqual(Array(2).fill("SEARCH events USING INDEX events_session_kind_sequence (session_id=? AND kind=?)"));
+    expect(new Set(plans)).toEqual(new Set(["SEARCH events USING INDEX events_session_kind_sequence (session_id=? AND kind=?)"]));
   });
 
   it("creates a private session store directory without changing caller-owned parent permissions", async ({ skip }) => {

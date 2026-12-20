@@ -2,8 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { isDeepStrictEqual } from "node:util";
-import { deserialize, serialize } from "node:v8";
+import { deserialize } from "node:v8";
 import { and, asc, count, desc, eq, gt, gte, inArray, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import type { AdapterSession, AgentRef, RerailHost } from "../engine/adapter-contract.js";
@@ -27,7 +26,7 @@ import { scrubSecrets } from "../engine/secret-scrub.js";
 import type { DroppedEvents, LostEvent, LostEvents } from "./session-state.js";
 import { eventNumbersBehindRemotes, keepEventNumbersPastRemotes } from "./remote-cursors.js";
 import { SteerReceiptSchema, type SteerReceipt } from "./event-protocol.js";
-import { payloadText, V8_ONLY_PAYLOAD } from "../engine/storage/damage/event-payload.js";
+import { binaryCopy, payloadText } from "../engine/storage/damage/event-payload.js";
 import { conflictFooter, type ConflictFooter } from "./merge-assist/notes.js";
 import { mergeAssistExperimentEnabled } from "../engine/experimental-features.js";
 import { physicalPath, withinCheckout } from "../engine/catalog/checkout-control.js";
@@ -1263,15 +1262,6 @@ function eventRow(event: SessionEvent, happenedAt?: number): EventRow {
     payloadJson,
     payloadV8: binaryCopy(event.payload, payloadJson),
   };
-}
-
-/**
- * The payload's `node:v8` copy, only where its text does not read back as the whole payload (a BigInt, a circular
- * value, a Date, a member set to undefined): a text that does holds all of it, and a second copy would double the row
- * and the pages each event writes.
- */
-function binaryCopy(payload: unknown, payloadJson: string): Buffer | null {
-  return payloadJson !== V8_ONLY_PAYLOAD && isDeepStrictEqual(JSON.parse(payloadJson), payload) ? null : serialize(payload);
 }
 
 /**

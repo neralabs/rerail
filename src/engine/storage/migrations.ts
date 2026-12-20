@@ -482,16 +482,6 @@ export const RERAIL_MIGRATIONS: readonly Migration[] = [
       addColumn(database, "sessions", "canonical_cwd", "text");
     },
   },
-  {
-    // `events_session_kind_sequence` keeps only the kinds read by kind (`EVENT_KINDS_READ_BY_KIND`), so an event of
-    // another kind writes no page of it. The DDL after the steps builds it again under the same name, which an older
-    // build finds by that name, so it never adds the whole index back. No floor: an older build reads the same rows,
-    // its reads by kind through the session's other indexes.
-    id: "events-kind-index-read-kinds",
-    up(database) {
-      database.run(sql.raw("DROP INDEX IF EXISTS `events_session_kind_sequence`"));
-    },
-  },
 ];
 
 /**

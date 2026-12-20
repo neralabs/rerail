@@ -461,6 +461,16 @@ describe("the migration path", () => {
     expect(stampOf(baseline)).toEqual(stampOf(fresh));
   });
 
+  it("rebuilds the event kind index when a kind joins the list after the file ran every step", async () => {
+    const path = await temporaryDatabase();
+    const index = RERAIL_SCHEMA_STATEMENTS.find(statement => statement.includes("`events_session_kind_sequence`"))!;
+    const beforeCoverage = index.replace("'rule-coverage', ", "");
+    expect(beforeCoverage).not.toBe(index);
+    stampedFile(path, `DROP INDEX events_session_kind_sequence; ${beforeCoverage}`);
+    openRerailDatabase(path).$client.close();
+    expect(shapeOf(path).events?.indexes).toContain(index.replace(" IF NOT EXISTS", ""));
+  });
+
   // `audits-repository-owner` drops `audits.session_id`'s NOT NULL in place: rebuilding `audits` would cascade its
   // children away, and copying its rows held the open's write lock for 18 s on a 1.5 GB history.
   it("keeps a baseline file's audits and their result pages, and takes an audit with no session after it", async () => {
@@ -588,7 +598,7 @@ describe("the migration path", () => {
       // Twice: the first refusal must not change the file's mode so that the next reader upgrades it after all.
       for (let attempt = 0; attempt < 2; attempt += 1) {
         expect(() => listRepositoryRules(openRerailDatabase(path, { readonly: true }), loadRuleCatalog(), "repo"))
-          .toThrow(/needs this Rerail's schema steps \(rule-settings-suppressions-config, audit-history-derived-tables, repositories-follow-gitignore, rule-approvals, audit-violations-logged-by-audit-mode, audit-rule-provenance-once, repositories-merge-assist, rule-settings-origin, audits-origin, rules-title, audits-repository-owner, analysis-scope-release-retry, analysis-scope-probe-failures, rule-approvals-retired, audit-attribution, library-rules-changed-by-agent, checkouts-accepted, audit-violations-checkout, checkouts-main, sessions-checkout-path, checkouts-bare-main, sessions-canonical-cwd, events-kind-index-read-kinds\) before it can be read, and this process cannot write it: .+\. Run a rerail command as the file's owner, or make it writable for this user\.$/u);
+          .toThrow(/needs this Rerail's schema steps \(rule-settings-suppressions-config, audit-history-derived-tables, repositories-follow-gitignore, rule-approvals, audit-violations-logged-by-audit-mode, audit-rule-provenance-once, repositories-merge-assist, rule-settings-origin, audits-origin, rules-title, audits-repository-owner, analysis-scope-release-retry, analysis-scope-probe-failures, rule-approvals-retired, audit-attribution, library-rules-changed-by-agent, checkouts-accepted, audit-violations-checkout, checkouts-main, sessions-checkout-path, checkouts-bare-main, sessions-canonical-cwd\) before it can be read, and this process cannot write it: .+\. Run a rerail command as the file's owner, or make it writable for this user\.$/u);
         expect(statSync(path).mode).toBe(mode);
       }
     } finally {

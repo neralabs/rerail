@@ -431,7 +431,7 @@ export const sessions = sqliteTable(
 /**
  * The event kinds a read finds by session and kind. `events_session_kind_sequence` holds only these, so the other
  * events, nearly every one a session records, write no page of it. SQLite takes a partial index only for a query that
- * holds the index's condition as written, so a read by kind goes through `eventOfKind`.
+ * holds the index's condition as written, so a read by kind goes through `eventsOfKind`.
  */
 export const EVENT_KINDS_READ_BY_KIND = [
   "code-rules-pending", "events-dropped", "events-lost", "ignore-rules-changed", "ignored-edit", "rule-coverage",
