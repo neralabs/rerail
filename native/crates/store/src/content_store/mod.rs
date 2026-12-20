@@ -137,23 +137,36 @@ struct OwnFolder {
 }
 
 impl OwnFolder {
-    /// The first free `rerail-memory-store-<pid>-<n>`, made private: the file system's `create_dir` is what makes it
-    /// this store's alone.
+    /// A unique `rerail-memory-store-<pid>-<nonce>` made private: a fresh random nonce avoids reusing a folder name
+    /// that Windows still holds in `DELETE_PENDING` right after a prior store's `Drop` (where `create` returns
+    /// `ERROR_ACCESS_DENIED` rather than `AlreadyExists`).
     fn make() -> StoreResult<Self> {
+        use std::hash::{BuildHasher, Hasher};
         let parent = std::env::temp_dir();
         #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        for n in 0u64.. {
-            let path = parent.join(format!("rerail-memory-store-{}-{n}", std::process::id()));
+        let mut nonce = std::collections::hash_map::RandomState::new()
+            .build_hasher()
+            .finish();
+        let mut denied = 0u32;
+        loop {
+            let path = parent.join(format!(
+                "rerail-memory-store-{}-{nonce:016x}",
+                std::process::id()
+            ));
+            nonce = nonce.wrapping_add(1);
             match builder.create(&path) {
                 Ok(()) => return Ok(Self { path }),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) if cfg!(windows) && e.raw_os_error() == Some(5) && denied < 64 => {
+                    denied += 1;
+                    continue;
+                }
                 Err(e) => return Err(StoreError::Io(e)),
             }
         }
-        unreachable!("a free name below u64::MAX")
     }
 }
 
@@ -432,4 +445,18 @@ pub struct WorkspaceRegistration<'a> {
     /// How long the lease lasts, measured from the registration itself: publication before it
     /// may take any time.
     pub lease_seconds: i64,
+}
+
+#[cfg(test)]
+mod own_folder_tests {
+    use super::OwnFolder;
+
+    #[test]
+    fn sequential_in_memory_stores_do_not_reuse_dropped_folder_name() {
+        let first = OwnFolder::make().expect("first own folder");
+        let first_path = first.path.clone();
+        drop(first);
+        let second = OwnFolder::make().expect("second own folder");
+        assert_ne!(first_path, second.path);
+    }
 }
