@@ -1275,6 +1275,18 @@ function presentsAccess(incoming: IncomingMessage, accessToken: string | undefin
   return sameSecret(typeof presented === "string" ? presented : undefined, accessToken);
 }
 
+const REQUEST_READ_MS = 30_000;
+
+/** Limit the upload, including a body the service refused on its headers, never the time spent answering it. */
+function limitRequestRead(incoming: IncomingMessage): () => void {
+  const timer = setTimeout(() => {
+    if (!incoming.complete) incoming.destroy();
+  }, REQUEST_READ_MS);
+  const cancel = (): void => clearTimeout(timer);
+  incoming.once("close", cancel);
+  return cancel;
+}
+
 /** The body of `incoming`, read as JSON; refused as soon as it passes the event frame limit. */
 async function requestBody(incoming: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
@@ -1332,9 +1344,14 @@ function awaitsEvent(incoming: IncomingMessage, response: ServerResponse, servic
 }
 
 /** A hook may finish after the 102 without producing an event. Only an event has an answer to time or give up on. */
-async function preparedEvent(incoming: IncomingMessage, response: ServerResponse): Promise<boolean> {
+async function preparedEvent(incoming: IncomingMessage, response: ServerResponse, cancelRead: () => void): Promise<boolean> {
+  // Only an admitted hook can wait here for its session lock. A close still cuts a stalled connection.
+  cancelRead();
   await once(incoming, "readable");
-  if (incoming.readableLength !== 0) return true;
+  if (incoming.readableLength !== 0) {
+    limitRequestRead(incoming);
+    return true;
+  }
   incoming.resume();
   response.writeHead(204).end();
   return false;
@@ -1348,9 +1365,9 @@ async function preparedEvent(incoming: IncomingMessage, response: ServerResponse
  * The event is timed from then too (`HookEventTiming`): one that takes long, or whose hook gives up, leaves a line in
  * the service's timing log saying what it waited for.
  */
-async function answerEvent(incoming: IncomingMessage, response: ServerResponse, service: EngineAnswers): Promise<void> {
+async function answerEvent(incoming: IncomingMessage, response: ServerResponse, service: EngineAnswers, cancelRead: () => void): Promise<void> {
   if (!awaitsEvent(incoming, response, service)) return;
-  if (incoming.headers[HOOK_START_HEADER] !== undefined && !await preparedEvent(incoming, response)) return;
+  if (incoming.headers[HOOK_START_HEADER] !== undefined && !await preparedEvent(incoming, response, cancelRead)) return;
   const signal = hookRequestSignal(response);
   const timing = service.timeHookEvent?.();
   if (timing !== undefined) signal.addEventListener("abort", () => timing.gaveUp(), { once: true });
@@ -1396,6 +1413,7 @@ async function answerEngineRequest(
   service: EngineAnswers,
   accessToken: string | undefined,
 ): Promise<void> {
+  const cancelRead = limitRequestRead(incoming);
   response.setHeader("Content-Type", "application/json");
   const route = engineRoute(incoming, accessToken);
   if (route === "proof") {
@@ -1413,7 +1431,7 @@ async function answerEngineRequest(
   }
   const answer = route === "event" ? answerEvent : answerReceipt;
   try {
-    await answer(incoming, response, service);
+    await answer(incoming, response, service, cancelRead);
   } catch (error) {
     response.writeHead(400).end(encodeEngineRefusal(error));
   }
@@ -1649,7 +1667,9 @@ export async function startEngineService(options: EngineServiceOptions): Promise
       }
     },
   };
-  server.requestTimeout = 30_000;
+  // Node's single deadline includes the gap after a 102. Limit headers here and the body in limitRequestRead.
+  server.headersTimeout = REQUEST_READ_MS;
+  server.requestTimeout = 0;
   // Never keeps the process alive. Each step of a sweep reports its own failures; a rejection that still came out of one
   // would reach Node unhandled from this timer and end the daemon, so it goes to the daemon's log.
   const idleSweep = setInterval(() => void sweepIdleSessions().catch(reportIdleSweepFailure), IDLE_SWEEP_MS);
