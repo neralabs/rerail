@@ -8,21 +8,19 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { serveRerailDaemon } from "../../src/daemon/daemon.js";
 import type { TrayDaemon } from "../../src/daemon/tray.js";
-import type { RuleCatalog } from "../../src/engine/index.js";
+import { expectStoredProgram } from "../engine/rr/support/stored-program.js";
+import { setUpTestRepository } from "../support/repository-rules.js";
 import { DAEMON_STATE_FILE } from "../../src/runtime/index.js";
 import { installPackDirectory, pythonPackOf } from "../support/installed-packs.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { until } from "../support/processes/daemon-home.js";
 
-// The daemon's preparation of its installed packs, passed through and watched: the home, the packs its catalog holds,
-// and the packs it prepares.
-const prepares = vi.hoisted(() => vi.fn<(home: string, packs: string[], installed: string[]) => void>());
-type Prepare = (home: string, catalog: RuleCatalog, installed: readonly { id: string }[]) => Promise<void>;
-vi.mock("../../src/engine/rr/programs/rr-pack-program.js", async importOriginal => {
-  const actual = await importOriginal<{ prepareInstalledPacks: Prepare }>();
-  return { ...actual, prepareInstalledPacks: async (...[home, catalog, installed]: Parameters<Prepare>) => {
-    prepares(home, [...catalog.packs.keys()], installed.map(pack => pack.id));
-    await actual.prepareInstalledPacks(home, catalog, installed);
+const prepared = vi.hoisted(() => vi.fn<() => void>());
+vi.mock("../../src/engine/rr/programs/rr-pack-program.js", async () => {
+  const actual = await vi.importActual<typeof import("../../src/engine/rr/programs/rr-pack-program.js")>("../../src/engine/rr/programs/rr-pack-program.js");
+  return { ...actual, prepareInstalledPacks: async (...args: Parameters<typeof actual.prepareInstalledPacks>) => {
+    await actual.prepareInstalledPacks(...args);
+    prepared();
   } };
 });
 
@@ -44,7 +42,10 @@ it("prepares each installed pack's program at its start, once it has said which 
       },
     });
     await until(() => said.mock.calls.some(([chunk]) => String(chunk).startsWith("rule packs: ")), 30_000, "the daemon's line of its packs");
-    expect(prepares.mock.calls).toEqual([[home, ["python"], ["python"]]]);
+    await until(() => prepared.mock.calls.length === 1, 30_000, "the daemon's preparation");
+    const checkout = realpathSync(mkdtempSync(join(home, "checkout-")));
+    setUpTestRepository(checkout, { packs: ["python"] });
+    await expectStoredProgram(checkout);
   } finally {
     const { daemon } = tray;
     if (daemon !== undefined) {

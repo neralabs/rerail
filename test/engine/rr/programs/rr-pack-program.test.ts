@@ -61,6 +61,7 @@ it("keeps each pack's latest installation beside other programs, gives workers p
     expect(readFileSync(join(second, store), "utf8")).toBe(open);
     truncateSync(join(home, "rr-programs", opened!, "store", store));
     expect(await worker("damaged", opened!)).toBeUndefined();
+    expect(kept()).toEqual([open, reinstalled]);
   } finally {
     await removeFolder(home);
   }
@@ -81,6 +82,28 @@ it("keeps the programs of repositories opened in turn: the 8 used last, and any 
       utimesSync(join(home, "rr-programs", key), index, index);
     }
     expect(readdirSync(join(home, "rr-programs")).sort()).toEqual([inUse, reopened, ...others.slice(1)].sort());
+  } finally {
+    vi.restoreAllMocks();
+    await removeFolder(home);
+  }
+});
+
+it("keeps an open session's image when a separate installer replaces its pack, until the last session closes", async () => {
+  const home = mkdtempSync(join(tmpdir(), "rr-other-process-"));
+  vi.spyOn(checks, "engineBuild").mockReturnValue("engine");
+  const key = programKey(large)!;
+  // The installer's process knows none of the daemon's sessions.
+  const installer = { pack: "python", used: new Set<string>() };
+  try {
+    await publish(home, key, installer);
+    const close = useProgram(home, large);
+    const closeOther = useProgram(home, large);
+    closeOther();
+    await publish(home, "a".repeat(64), installer);
+    expect(await restoreImage(home, key, join(home, "worker"))).toBeDefined();
+    close();
+    await publish(home, "b".repeat(64), installer);
+    expect(await restoreImage(home, key, join(home, "later"))).toBeUndefined();
   } finally {
     vi.restoreAllMocks();
     await removeFolder(home);
@@ -172,7 +195,7 @@ it("holds the program of the rules on in some folder that a session's warm-up as
     provenance: { source: { kind: "pack", id: packId, packId } },
   }) as unknown as RerailRuleEntry;
   const entries = large.policies.map(path => entry(path, "steer"));
-  // At their defaults these four packs reach 128 only with the checkout's own rules. An edit runs just its matches.
+  // Each installed pack has its own stable selection. Worktree rules never enter a stored program.
   const counts = { javascript: 36, typescript: 23, react: 32, node: 11, worktree: 26 };
   const rest = Object.entries(counts).flatMap(([id, count]) => rules(id, count).map(rule => entry(rule.id, "steer", id)));
   const host = { workspaceRoot: home, rules: () => [...entries, entry("off.rerail", null), ...rest], pool: { warm: async () => undefined } };

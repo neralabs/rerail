@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, truncateSync, writeFileSync } from "node:fs";
+import * as childProcess from "../../../src/engine/rr/rr-child-process.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
@@ -18,7 +19,7 @@ import { RrSession } from "../../../src/engine/rr/rr-session.js";
 import { addPackSpecs } from "../../../src/setup/index.js";
 import { PACK_RULE_TIMEOUT } from "../../support/engine/pack-rerail-rule.js";
 import { profileRequests } from "../../support/engine/rr-profile.js";
-import { linkingPackStore, pythonPackOf } from "../../support/installed-packs.js";
+import { installPack, linkingPackStore, pythonPackOf } from "../../support/installed-packs.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 import { setUpTestRepository } from "../../support/repository-rules.js";
 
@@ -38,12 +39,13 @@ let storedAtInstall: [string, string | undefined][] = [];
  * Runs `work` while another process's preparation holds the home's lock, as a daemon's opening of another repository
  * would: the holder lets go once a preparation waits for the lock, so one that tries it only once finds it held.
  */
-async function whileAnotherPrepares<T>(work: () => Promise<T>): Promise<T> {
+async function whileAnotherPrepares<T>(work: () => Promise<T>, publish?: () => void): Promise<T> {
   const take = fileLock.withHomeLock;
   const [holds, letGo] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
   const holder = take(home, { name: "rr-programs", busy: () => new Error("held") }, async () => {
     holds.resolve();
     await letGo.promise;
+    publish?.();
   });
   await holds.promise;
   const native = loadNativeBinding();
@@ -98,21 +100,22 @@ function workers(root: string) {
   return { pool, reports };
 }
 
-function checkout(root: string, catalogs: CheckoutCatalogs, pool: RrLocalPool, opening: boolean) {
+function checkout(root: string, catalogs: CheckoutCatalogs, pool: RrLocalPool, opening: boolean, watched = expected) {
   const results: AuditResult[] = [];
   const runs = new CheckoutRerailRuns({
     sessionId: "python", workspaceRoot: root, catalog: catalogs.catalog(root), nestedCheckouts: () => [],
     editCheckWaitMs: opening ? 1000 : undefined,
     audits: {
       // The whole-checkout audit can also finish while the local worker runs.
-      start: audit => audit.ruleRevisions.some(rule => expected.includes(rule.ruleId)) ? "edit" : "other",
+      start: audit => audit.ruleRevisions.some(rule => watched.includes(rule.ruleId)) ? "edit" : "other",
       finish(id, result) { if (id === "edit") results.push(result); }, progress() {}, interrupt() {},
     },
     steerTarget: { sessionId: "python", workspaceRoot: root, presentPath: path => path, steerShell: undefined, delivery: { async requestSteer() {} } },
   }, pool);
   async function edit(path: string, generatedText: string) {
     writeFileSync(join(root, path), generatedText);
-    await runs.gather([{ path, language: "python", previousText: "", generatedText }], 1, "touched-files", "steer", "session");
+    const language = path.endsWith(".js") ? "typescript" : "python";
+    await runs.gather([{ path, language, previousText: "", generatedText }], 1, "touched-files", "steer", "session");
     await runs.settleUnwaited();
     expect(results.map(result => result.failures)).toEqual([[]]);
     return results.flatMap(result => result.violations?.map(item => item.ruleId) ?? []).sort();
@@ -171,6 +174,49 @@ it("prepares the program when rules import turns a Ruff rule off, and the first 
   }
 });
 
+it("reads the four JavaScript packs at their defaults without preparing a program on the first edit", { timeout: PACK_RULE_TIMEOUT }, async () => {
+  const jsHome = mkdtempSync(join(home, "js-"));
+  vi.stubEnv("RERAIL_HOME", jsHome);
+  const packs = ["javascript", "typescript", "react", "node"];
+  for (const id of packs) installPack(id);
+  const root = mkdtempSync(join(jsHome, "checkout-"));
+  setUpTestRepository(root, { packs });
+  const catalogs = new CheckoutCatalogs();
+  const { pool, reports } = workers(root);
+  const { runs, edit } = checkout(root, catalogs, pool, true, ["eslint-no-debugger"]);
+  try {
+    await runs.open();
+    expect(await edit("bad.js", "debugger;\n")).toContain("eslint-no-debugger");
+    const decisions = reports();
+    expect(decisions.filter(line => line === "  - prepared" || line.startsWith("  - prepared,"))).toEqual([]);
+    expect(decisions.some(line => line.startsWith("  - read from the store:"))).toBe(true);
+  } finally {
+    await runs.close();
+    catalogs.close();
+  }
+});
+
+it("uses the program another process publishes as it releases the opening's lock", { timeout: PACK_RULE_TIMEOUT }, async () => {
+  const root = mkdtempSync(join(home, "checkout-"));
+  setUpTestRepository(root, { packs: ["python"] });
+  const catalogs = new CheckoutCatalogs();
+  const { pool, reports } = workers(root);
+  const { runs, edit } = checkout(root, catalogs, pool, true);
+  const image = join(home, "rr-programs", storedAtInstall[0]![0]);
+  const stage = join(home, "publishing");
+  renameSync(image, stage);
+  try {
+    await whileAnotherPrepares(async () => {
+      await runs.open();
+      expect(await edit("first.py", source)).toEqual(expected);
+      expect(reports().some(line => line.startsWith("  - read from the store:"))).toBe(true);
+    }, () => renameSync(stage, image));
+  } finally {
+    await runs.close();
+    catalogs.close();
+  }
+});
+
 it.each(["bad.py", "test_bad.py", "__init__.py", "bad.pyi", "reused.py", "configured.py", "upgraded.py"])(
   "reads a prepared Python program on the first edit of %s", { timeout: PACK_RULE_TIMEOUT }, async name => {
     const root = mkdtempSync(join(home, "checkout-"));
@@ -179,6 +225,16 @@ it.each(["bad.py", "test_bad.py", "__init__.py", "bad.pyi", "reused.py", "config
     const catalogs = new CheckoutCatalogs();
     const { pool, reports } = workers(root);
     if (name === "configured.py") {
+      // Force only the combined store over its byte limit. The worker must read both smaller stores, options included.
+      const run = childProcess.runChild;
+      vi.spyOn(childProcess, "runChild").mockImplementation(async (request, options, afterExit) =>
+        run(request, options, async (directory, ended) => {
+          const input = request("");
+          if (input.kind === "prepare" && input.policies.length > 128) {
+            truncateSync(join(directory, "image", "store", "session.sqlite"), 512 * 1024 ** 2 + 1);
+          }
+          await afterExit?.(directory, ended);
+        }));
       setRuleSetting(catalogs.database, {
         owner: { kind: "repository", repositoryKey }, folder: "", targetKind: "rule", targetId: "ruff-c901-complex-structure",
         on: true, mode: null, config: { "mccabe.max-complexity": 1 },

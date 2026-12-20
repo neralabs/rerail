@@ -16,6 +16,7 @@ import { folderFromAnswer, runSetup, setupPacks, startRerail, startRerailStep } 
 import { workspaceStartState } from "../../src/runtime/index.js";
 import { remoteSessionReason, runSetupCommand, type SetupIo } from "../../src/cli/setup-cli.js";
 import { ManagedUpdater } from "../../src/setup/index.js";
+import { expectStoredProgram } from "../engine/rr/support/stored-program.js";
 import { directoryPackStore, repositoryPackVersions } from "../support/directory-pack-store.js";
 import { installPack, installPackDirectory, removeInstalledPacks } from "../support/installed-packs.js";
 import { repositoryPath } from "../support/oracles.js";
@@ -78,6 +79,7 @@ describe("set-up and the repository's own lint config", { timeout: SETUP_TIMEOUT
     } finally {
       progress.mockRestore();
     }
+    await expectStoredProgram(setup.repo, setup.databasePath);
     // The program must see the lint settings when preparation starts.
     expect(starts).toEqual([{
       [TYPE_DEFINITIONS]: { on: true, config: { option: "type" } },

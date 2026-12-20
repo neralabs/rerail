@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, it, vi } from "vitest";
 import { runRuleDraftCommand } from "../../../src/cli/rule-draft.js";
+import { expectStoredProgram } from "../../engine/rr/support/stored-program.js";
 import { installPackDirectory } from "../../support/installed-packs.js";
 import { fixturesPath } from "../../support/oracles.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
@@ -34,6 +35,7 @@ it("prepares the programs of the repository a copy of a pack's rule is added to,
     writeFileSync(file, (await run("show", ["rr-sample-print-call", "--repo", repo])).stdout.replace("Use logging instead of print.", "Log it instead."));
     const copy = await run("add", [file, "--repo", repo]);
     expect(copy.exit).toBe(0);
+    await expectStoredProgram(repo);
     expect(copy.stderr.split("\n")).toEqual([
       `Preparing pack rules for ${repo}…`, expect.stringMatching(/^Pack rule preparation took (?:\d+ min(?: \d+ s)?|\d+ s)\.$/u), "",
     ]);

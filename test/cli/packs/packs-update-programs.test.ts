@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openRerailDatabase, ruleSettings } from "../../../src/engine/index.js";
 import { runPacksCommand } from "../../../src/cli/packs-cli.js";
+import { expectStoredProgram } from "../../engine/rr/support/stored-program.js";
 import { PACK_RULE_TIMEOUT } from "../../support/engine/pack-rerail-rule.js";
 import { installPackDirectory, linkingPackStore, pythonPackOf } from "../../support/installed-packs.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
@@ -23,7 +24,7 @@ it("prepares the programs of the repository `rerail packs calibrate` changed, an
   const repo = join(home, "calibrated");
   mkdirSync(repo);
   const id = "ruff-f822-undefined-export";
-  installPackDirectory(pythonPackOf(join(home, "ruff"), [id]), "python");
+  installPackDirectory(pythonPackOf(join(home, "ruff"), [id, "ruff-e722-bare-except"]), "python");
   writeFileSync(join(repo, "ruff.toml"), '[lint]\nselect = ["ALL"]\nignore = ["F822"]\n');
   setUpTestRepository(repo, { packs: ["python"] });
   const printed = vi.spyOn(process.stdout, "write").mockReturnValue(true);
@@ -38,6 +39,7 @@ it("prepares the programs of the repository `rerail packs calibrate` changed, an
     expect(await runPacksCommand(["calibrate", "--repo", repo, "--dry-run"], () => "", store)).toBe(0);
     expect(await runPacksCommand(["calibrate", "--repo", repo], () => "", store)).toBe(0);
     expect(starts).toEqual([false]);
+    await expectStoredProgram(repo);
   } finally {
     database.$client.close();
     progress.mockRestore();
@@ -78,6 +80,7 @@ it("prepares the programs of the repository `rerail packs add` adds a pack to", 
     const pack = pythonPackOf(join(home, "python-added"), ["bandit-b307-eval"]);
     expect(await runPacksCommand(["add", pack], () => "", linkingPackStore(home, {}))).toBe(0);
     expect(progress).toHaveBeenCalledWith(`Preparing pack rules for ${repo}…\n`);
+    await expectStoredProgram(repo);
   } finally {
     progress.mockRestore();
     printed.mockRestore();
