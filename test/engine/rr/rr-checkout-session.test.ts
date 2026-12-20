@@ -434,9 +434,9 @@ describe("a checkout's resident .rerail session", () => {
   });
 
   it("closes its process and starts another, reading cold, where a folder with the old one's file number, born later, is at the checkout's path", async () => {
-    // No test can make the disk hand a removed folder's file number to the next one, so the session reads the folder
-    // from the case: as a clone removed and cloned again, or a worktree added in its place, can be on ext4, the old
-    // folder's device and file number, born one tick of the file clock (4 ms on some Linux kernels) later.
+    // A test gets a removed folder's file number back only where the file system hands it on, and a later birth time
+    // only after a tick of the file clock. So the session reads the folder from the case: the same device and file
+    // number, born 4 ms later.
     let born = 1_000_000n;
     const fake = fakeSession();
     let starts = 0;
