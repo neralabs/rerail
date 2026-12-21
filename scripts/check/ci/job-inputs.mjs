@@ -370,6 +370,24 @@ export const JOBS = {
       return { paths, extra: [] };
     },
   },
+  // Warm-build freshness marker for `rust-tests-build` on `main-warm-only` pushes (`rust` legs and `rust-tests-passed`
+  // skipped): tracks only the inputs that affect compiling the workspace test binaries and sccache store, never
+  // uploading under `rust-tests-checked-*` so PRs never skip Rust tests based on a warm build alone.
+  "rust-tests-warm": {
+    jobs: ["rust-tests-build"],
+    collect(root, blobs) {
+      const paths = basePaths(blobs);
+      const dirs = workspaceCrateDirs(root, blobs);
+      addCrateDirs(root, blobs, paths, dirs);
+      // fixtures/: `oracle!` embeds fixtures at compile time in `#[cfg(test)]`.
+      // languages/: read by native/build.rs.
+      addPrefixes(blobs, paths, [".github/actions/lfs/", "languages/", "fixtures/"]);
+      for (const single of ["scripts/check/ci/native-test-legs.mjs", "scripts/check/ci/path-free-builds.mjs"]) {
+        if (blobs.has(single)) paths.add(single);
+      }
+      return { paths, extra: [] };
+    },
+  },
 };
 
 /** The sorted input entries that `jobInputsHash(root, job)` hashes for `job`. */

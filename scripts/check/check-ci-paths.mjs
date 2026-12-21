@@ -146,6 +146,7 @@ export const GROUPS = {
 export const UNGUARDED = {
   "mergify-queue": "whether this pull_request is a genuine Mergify merge-queue draft from this repo, no file path",
   tier2: "whether Tier-2 CI jobs run on this event (MERGE_QUEUE_TIERED toggle, Mergify queue draft, or ci:full label), no file path",
+  "main-warm-only": "whether push: main runs warm-cache builders only (coupled to MERGE_QUEUE_TIERED), no file path",
   "release-pr": "whether this is the Release pull request (or its solo Mergify queue draft), no file path",
   "pack-publish": "Tier-1 pull_request override that keeps conformance evidence on pack-data and rule PRs; conformance owns the import closure",
   rust: "the Rust jobs build and test crates; cargo's inputs are no TypeScript import closure",
