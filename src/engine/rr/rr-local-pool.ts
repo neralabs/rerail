@@ -20,7 +20,7 @@ import { RrSession } from "./rr-session.js";
 /** One file-local check request: the checkout root, the file-local policies taking `inputFiles`, and their options. */
 export interface RrLocalRequest extends LocalProgram {
   readonly root: string;
-  /** A key asks for a private copy, null asks for private preparation without a shared image. */
+  /** A key selects a private copy, opening it once. Null asks for preparation without a shared image. */
   readonly programKey?: string | null | undefined;
   readonly inputFiles: readonly string[];
   readonly signal?: AbortSignal | undefined;
@@ -32,6 +32,9 @@ export type RrLocalOutcome = RrRunOutcome | LeftRunEnd | RrWaited;
 /** Starts a 1-thread resident worker for file-local checks. */
 const startLocalWorker: StartResidentSession = reported => new RrSession(localWorkerBudgets(), reported);
 
+/** Room for the four JavaScript packs even if each splits in two. PoolMemory also bounds their combined RSS. */
+const PROGRAMS_PER_WORKER = 8;
+
 /** One resident 1-thread worker in the pool, counted in `PoolMemory`. */
 class LocalWorker implements PoolMember {
   readonly session: ResidentRrSession;
@@ -41,8 +44,8 @@ class LocalWorker implements PoolMember {
   busy = false;
   /** The last policy key this worker ran, so matching checks prefer it for warm program caches. */
   lastPolicies = "";
-  /** The stored program its child opened, kept for its life: a check of another program retires it (`#idleFor`). */
-  storeKey: string | undefined;
+  // not checkout-keyed: each program digest and split path names a private store until this worker exits.
+  readonly programs = new Set<string>();
 
   constructor(
     start: StartResidentSession,
@@ -71,9 +74,11 @@ class LocalWorker implements PoolMember {
     told(`file-local worker ended for memory: the .rerail children held ${mib(pressure.heldBytes)} MiB together (${pressure.children} children), past their budget of ${mib(pressure.budgetBytes)} MiB`);
   }
 
-  /** Only a worker opening its store can start from a prepared program. */
+  /** A worker runs one request at a time. A failed open retires it before another request can use that key. */
   run(request: RrLocalRequest, policyKey: string, deadlineMs: number): Promise<RrRunOutcome> {
-    const key = request.programKey === null ? null : this.lastPolicies === "" ? this.storeKey : undefined;
+    const { programKey } = request;
+    const key = typeof programKey === "string" && this.programs.has(programKey) ? { resident: programKey } : programKey;
+    if (typeof key === "string") this.programs.add(key);
     this.busy = true;
     this.lastPolicies = policyKey;
     this.#memory.used(this);
@@ -197,7 +202,7 @@ export class RrLocalPool {
     if (this.#measured.has(policyKey)) return Promise.resolve();
     const existing = this.#warming.get(policyKey);
     if (existing !== undefined) return existing.promise;
-    const first = this.#warmWorker(policyKey);
+    const first = this.#warmWorker(policyKey, request.programKey);
     if (first === undefined) return Promise.resolve();
     const warmRequest: RrLocalRequest = { ...request, inputFiles: [] };
     // A close can remove this entry and a new checkout can start warming the same policies before a pass ends.
@@ -206,7 +211,7 @@ export class RrLocalPool {
     const promise: Promise<void> = (async () => {
       const cold = await this.#execute(first, warmRequest, policyKey);
       if (cold.status !== "completed" || !needed()) return;
-      const second = this.#warmWorker(policyKey);
+      const second = this.#warmWorker(policyKey, request.programKey);
       if (second === undefined) return;
       const measured = await this.#execute(second, warmRequest, policyKey);
       if (measured.status === "completed" && needed()) this.#measured.set(policyKey, measured.wallMs);
@@ -217,9 +222,9 @@ export class RrLocalPool {
     return promise;
   }
 
-  #warmWorker(policyKey: string): LocalWorker | undefined {
+  #warmWorker(policyKey: string, key: RrLocalRequest["programKey"]): LocalWorker | undefined {
     if (!this.hasCapacity) return undefined;
-    const acquired = this.#acquireWorker(policyKey);
+    const acquired = this.#acquireWorker(policyKey, key ?? undefined);
     return "failed" in acquired ? undefined : acquired.worker;
   }
 
@@ -287,33 +292,28 @@ export class RrLocalPool {
     return this.#acquireWorker(policyKey, request.programKey ?? undefined);
   }
 
-  /** An idle worker can take a different image only by reopening its store in a fresh child. */
+  /** Prefer a resident program, then an idle worker that can open another private store. */
   #acquireWorker(policyKey: string, key?: string): { worker: LocalWorker | undefined } | { failed: string } {
     this.#pruneDead();
     const idle = this.#workers.filter(worker => !worker.busy);
-    const matching = idle.find(worker => key === undefined ? worker.lastPolicies === policyKey : worker.storeKey === key);
-    if (matching !== undefined) return { worker: matching };
-    const taken = this.#idleFor(idle[0], key);
+    const matching = idle.find(worker => key === undefined ? worker.lastPolicies === policyKey : worker.programs.has(key));
+    const taken = matching ?? idle.find(worker => key === undefined || worker.programs.size < PROGRAMS_PER_WORKER);
     if (taken !== undefined) return { worker: taken };
     try {
-      if (this.#workers.length >= this.#limit()) return { worker: undefined };
+      if (this.#workers.length >= this.#limit()) {
+        if (idle[0] === undefined) return { worker: undefined };
+        // Native sessions close on process exit. Recycle a full worker only when the pool has no spare slot.
+        this.#removeWorker(idle[0]);
+      }
     } catch (error) {
       return { failed: error instanceof Error ? error.message : String(error) };
     }
-    return this.#spawn(key);
+    return this.#spawn();
   }
 
-  /** `worker`, idle, for a check with no image to open; with one, none: it is retired so a fresh child opens that store. */
-  #idleFor(worker: LocalWorker | undefined, key: string | undefined): LocalWorker | undefined {
-    if (worker === undefined || key === undefined) return worker;
-    this.#removeWorker(worker);
-    return undefined;
-  }
-
-  #spawn(key: string | undefined): { worker: LocalWorker | undefined } | { failed: string } {
+  #spawn(): { worker: LocalWorker | undefined } | { failed: string } {
     try {
       const worker = new LocalWorker(this.#start, this.#memory, () => this.#queue.length > 0, evicted => this.#removeWorker(evicted));
-      worker.storeKey = key;
       this.#workers.push(worker);
       return { worker };
     } catch (error) {

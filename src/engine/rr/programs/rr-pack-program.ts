@@ -56,14 +56,11 @@ export function wholePackGroup(group: readonly Grouped[]): boolean {
   return group.length > 0 && group.every(installedPack);
 }
 
-/** Keep each installed pack's batch stable across file scopes. Other rules run only their matches. */
+/** A file selects whole programs. Checkout and individual rules share one, separate from each installed pack. */
 export function localGroups<Rule extends Grouped>(active: readonly Rule[], matching: readonly Rule[] = active): Rule[][] {
-  const packs = Map.groupBy(active.filter(installedPack), rule => rule.provenance.source.packId);
+  const groups = Map.groupBy(active, rule => installedPack(rule) ? rule.provenance.source.packId : null);
   const chosen = new Set(matching);
-  const groups = [...packs.values()].filter(group => group.some(rule => chosen.has(rule)));
-  const rest = matching.filter(rule => !installedPack(rule));
-  if (rest.length > 0) groups.push(rest);
-  return groups;
+  return [...groups.values()].filter(group => group.some(rule => chosen.has(rule)));
 }
 
 function halves<T>(rules: readonly T[]): T[][] {
@@ -82,8 +79,7 @@ function stored(home: string, key: string, program: LocalProgram): boolean {
   return parts(home, key, [...program.rules ?? []]).every(part => hasImage(home, part.key));
 }
 
-export function checkGroups(home: string, rules: RerailRuleEntry[]): { rules: RerailRuleEntry[]; key?: string | null }[] {
-  if (!wholePackGroup(rules)) return [{ rules }];
+export function checkGroups(home: string, rules: RerailRuleEntry[]): { rules: RerailRuleEntry[]; key: string | null }[] {
   const key = programKey(localProgram(rules));
   return key === undefined ? [{ rules, key: null }] : parts(home, key, rules);
 }

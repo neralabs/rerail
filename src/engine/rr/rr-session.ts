@@ -21,7 +21,7 @@ import type { LocalProgram } from "./programs/rr-pack-program.js";
 
 /** Only a failed restore needs the rule scopes. They never go to the native runner. */
 export type RrSessionRun = Omit<RrRunRequest, "root" | "out"> & {
-  programKey?: string | null | undefined;
+  programKey?: string | { readonly resident: string } | null | undefined;
   programRules?: LocalProgram["rules"];
 };
 
@@ -147,8 +147,9 @@ export class RrSession {
   /** `run` over the checkout at `root` sent to the child now, and its outcome once answered; a lost session's outcome at once. */
   async #send(root: string, run: RrSessionRun, deadlineMs: number): Promise<RrRunOutcome> {
     if (this.#lost !== undefined) return this.#unsent(deadlineMs);
-    const { programKey, programRules, ...input } = run;
-    if (programKey !== undefined) {
+    const { programRules, ...input } = run;
+    const { programKey } = input;
+    if (typeof programKey === "string" || programKey === null) {
       const failure = await this.#openProgram(root, programKey, input, programRules);
       if (failure !== undefined) return failure;
     }
@@ -181,7 +182,9 @@ export class RrSession {
     const out = await this.#outputsFor(root, input);
     if (this.#lost !== undefined) return this.#unsent(deadlineMs);
     const asked = { startedAt: performance.now(), deadlineMs };
-    const answer = await this.#ask({ id: this.#next++, run: { ...input, root, out }, samples }, deadlineMs);
+    const { programKey, ...run } = input;
+    const program = typeof programKey === "string" ? programKey : programKey?.resident;
+    const answer = await this.#ask({ id: this.#next++, run: { ...run, root, out }, program, samples }, deadlineMs);
     if (answer === undefined) return this.#lostOutcome(asked);
     return this.#outcome(answer, asked);
   }

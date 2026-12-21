@@ -1,8 +1,7 @@
 /**
- * A session's edits of one checkout checked by its file-local `.rerail` rules (`rule.fileLocal === true`) in the fast
- * lane (`rr-local-pool.ts`): each check runs only the active file-local rules that take the edited file(s) over
- * `inputFiles: [editedPaths]`, with zero whole-checkout warmup, zero `PROCESS_SLOTS` serialization, and zero
- * `rr-over-budget` lockout from cross-file packs.
+ * The file-local pool checks only edited paths. Each check selects whole programs so it can open the stores
+ * prepared for this checkout, but only rules that take the edits contribute findings and failures. Local checks
+ * need no whole-checkout warmup and do not share `PROCESS_SLOTS` or `rr-over-budget` with cross-file packs.
  *
  * Unlike `RerailEditChecks` (which checks the whole checkout), if a file changed on disk before or during a local
  * check (`!asWritten`), it keeps the oldest unreported preimage (`#bases`) so the newer edit's check reports the
@@ -66,17 +65,6 @@ export function activeLocalGroups(rules: readonly RerailRuleEntry[]): RerailRule
   return localGroups(unchangedRules(rules.filter(rule => rule.fileLocal === true && isOn(rule))).rules);
 }
 
-/**
- * Whether `matching` includes every active file-local rule for each language present in `matching`: the engine
- * compiles one combined program per language, so when this holds, the warmed full-set run already built and measured
- * the exact language program(s) `matching` will run.
- */
-function sameLanguageGroups(matching: readonly RerailRuleEntry[], active: readonly RerailRuleEntry[]): boolean {
-  const languages = new Set(matching.flatMap(rule => rule.documents.map(document => document.language)));
-  const matchingIds = new Set(matching.map(rule => rule.id));
-  return active.every(rule => matchingIds.has(rule.id) || rule.documents.every(document => !languages.has(document.language)));
-}
-
 /** One audit and steer even when another pack fails. Attribute a stopped group only to its matching rules. */
 function combined(check: LocalCheck, groups: readonly RerailRuleEntry[][], outcomes: RrLocalOutcome[]): RrLocalOutcome {
   if (outcomes.length === 1) return outcomes[0]!;
@@ -124,10 +112,7 @@ export class RerailLocalChecks {
 
   /**
    * Whether a boundary that waits `waitMs` may wait for a check of `edits` (or, when omitted, the checkout's last
-   * check): uses the pool's recorded warm time for the exact matching policy set first, falling back to the pool's
-   * warmed full file-local set only when every language present in `matching` runs the exact same rules `warm()`
-   * compiled (so mixed-scope rules of one language never block a hook while compiling a new combined program), else
-   * unknown (never quick) until a real check of that set completes.
+   * check). Each selected program must have a measurement, even when only some rules in it take the edit.
    */
   quickWithin(waitMs: number, edits?: readonly CodeRuleEdit[]): boolean {
     return this.#estimatedWallMs(edits) + QUICK_MARGIN_MS <= waitMs;
@@ -187,15 +172,18 @@ export class RerailLocalChecks {
     for (const release of this.#programs.splice(0)) release();
   }
 
-  async #warmGroup(group: readonly RerailRuleEntry[]): Promise<void> {
+  async #warmGroup(group: RerailRuleEntry[]): Promise<void> {
     const program = localProgram(group);
-    if (wholePackGroup(group)) {
-      const home = defaultRerailHome();
-      this.#programs.push(useProgram(home, program));
-      // On a miss the worker taking the edit prepares its own copy, never a different idle worker.
-      if (!await prepareLocalProgram(home, program)) return;
+    const home = defaultRerailHome();
+    this.#programs.push(useProgram(home, program));
+    // On a miss the worker taking the edit prepares its own copy, never a different idle worker.
+    if (!await prepareLocalProgram(home, program) || this.#closed) return;
+    // Keep measuring the checkout's rules for the first hook wait, using the very stores an edit will select.
+    const prepared = wholePackGroup(group);
+    for (const { key, rules } of checkGroups(home, group)) {
+      if (this.#closed) return;
+      await this.#host.pool.warm({ root: this.#host.workspaceRoot, ...localProgram(rules), programKey: key, prepared });
     }
-    if (!this.#closed) await this.#host.pool.warm({ root: this.#host.workspaceRoot, ...program, prepared: wholePackGroup(group) });
   }
 
   /**
@@ -265,7 +253,7 @@ export class RerailLocalChecks {
     return !this.#closed;
   }
 
-  async #runGroup(check: LocalCheck, rules: readonly RerailRuleEntry[], programKey: string | null | undefined): Promise<RrLocalOutcome> {
+  async #runGroup(check: LocalCheck, rules: readonly RerailRuleEntry[], programKey: string | null): Promise<RrLocalOutcome> {
     const outcome = await this.#host.pool.run({
       root: this.#host.workspaceRoot, programKey,
       ...localProgram(rules),
@@ -293,13 +281,7 @@ export class RerailLocalChecks {
     const active = this.#host.rules().filter(isOn);
     const matching = active.filter(rule => edits.some(edit => takes(rule, edit.path)));
     if (matching.length === 0) return Infinity;
-    const exact = this.#groupWallMs(active, matching);
-    if (exact !== undefined) return exact;
-    if (sameLanguageGroups(matching, active)) {
-      const warmed = this.#host.pool.measuredWallMs?.(rrRunPolicies(active), rrRunOptions(active));
-      if (warmed !== undefined) return warmed;
-    }
-    return Infinity;
+    return this.#groupWallMs(active, matching) ?? Infinity;
   }
 
   #recordUnread(edits: readonly CodeRuleEdit[], at: Pick<Gathered, "revision" | "scope" | "mode">, owner: AuditOwner): void {

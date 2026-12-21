@@ -100,6 +100,14 @@ function workers(root: string) {
   return { pool, reports };
 }
 
+/** Opening can answer before a worker finishes warming. Only read the edit's own reports in the assertion. */
+async function openBeforeEdit(runs: CheckoutRerailRuns, pool: RrLocalPool, root: string, reports: () => string[]): Promise<void> {
+  const warming = vi.spyOn(pool, "warm");
+  await runs.open();
+  await Promise.all(warming.mock.results.map(result => result.value));
+  if (readdirSync(join(root, "reports"), { recursive: true, encoding: "utf8" }).some(name => name.endsWith("profile.txt"))) reports();
+}
+
 // A private preparation can itself be followed by a store read. Check both decisions in every worker report.
 function expectStoredRead(decisions: string[]): void {
   expect(decisions.filter(line => line === "  - prepared" || line.startsWith("  - prepared,"))).toEqual([]);
@@ -190,12 +198,8 @@ it("reads the four JavaScript packs at their defaults without preparing a progra
   const catalogs = new CheckoutCatalogs();
   const { pool, reports } = workers(root);
   const { runs, edit } = checkout(root, catalogs, pool, true, ["eslint-no-debugger"]);
-  const warming = vi.spyOn(pool, "warm");
   try {
-    await runs.open();
-    // Opening can answer before a worker finishes warming. Discard those reports before the first edit.
-    await Promise.all(warming.mock.results.map(result => result.value));
-    if (readdirSync(join(root, "reports"), { recursive: true, encoding: "utf8" }).some(name => name.endsWith("profile.txt"))) reports();
+    await openBeforeEdit(runs, pool, root, reports);
     expect(await edit("bad.js", "debugger;\n")).toContain("eslint-no-debugger");
     expectStoredRead(reports());
   } finally {
@@ -253,11 +257,17 @@ it.each(["bad.py", "test_bad.py", "__init__.py", "bad.pyi", "reused.py", "config
     try {
       if (name === "reused.py") {
         const other = mkdtempSync(join(home, "other-"));
-        setUpTestRepository(other, { rerailRules: ["bandit-b307-eval"] });
-        const first = checkout(other, catalogs, pool, false);
+        const own = join(other, ".rerail", "rules");
+        mkdirSync(own, { recursive: true });
+        const rule = readFileSync(join(home, "python", "rules", "ruff-e722-bare-except.rerail"), "utf8");
+        writeFileSync(join(own, "own-except.rerail"), rule.replace("ruff-e722-bare-except", "own-except"));
+        // The stub rule belongs to the opening's program but does not take this edit.
+        setUpTestRepository(other, { rerailRules: ["bandit-b307-eval", "ruff-pyi010-non-empty-stub-body"] });
+        const first = checkout(other, catalogs, pool, true);
         try {
-          expect(await first.edit("other.py", source)).toEqual(["bandit-b307-eval"]);
-          reports();
+          await openBeforeEdit(first.runs, pool, root, reports);
+          expect(await first.edit("other.py", source)).toEqual(["bandit-b307-eval", "own-except"]);
+          expectStoredRead(reports());
         } finally {
           await first.runs.close();
         }

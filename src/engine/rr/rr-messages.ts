@@ -16,7 +16,7 @@ export interface RrMemoryReport {
 
 /** A resident child opens a private program, runs a check or releases an output, one request at a time. */
 export type RrSessionRequest = { id: number } & (
-  { openProgram: string } | { run: RrRunRequest; samples?: readonly string[] | undefined } | { retireOutput: string }
+  { openProgram: string } | { run: RrRunRequest; program?: string | undefined; samples?: readonly string[] | undefined } | { retireOutput: string }
 );
 
 /** What the session child answers a request: the addon's answer, parsed, or the error it threw. */

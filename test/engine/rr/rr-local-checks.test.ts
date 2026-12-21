@@ -41,7 +41,7 @@ function makeRule(dir: string, id: string, include: string[], language: string):
 }
 
 describe("RerailLocalChecks", () => {
-  it("runs only the file-local rules matching the edited file with inputFiles and delivers steers", async () => {
+  it("runs the checkout program on the edited file and delivers steers only for matching rules", async () => {
     const root = tempDir("rr-local-checks-");
     const ruleDir = tempDir("rr-local-rules-");
     writeFileSync(join(root, "a.ts"), "const bad = 1;\n");
@@ -58,10 +58,10 @@ describe("RerailLocalChecks", () => {
           wallMs: 18,
           peakRssBytes: 50 * 1024 ** 2,
           failures: [],
-          findings: [{
-            policy: "no-bad-ts",
+          findings: ["no-bad-ts", "no-bad-py"].map(policy => ({
+            policy,
             clause: "Bad",
-            code: "no-bad-ts",
+            code: policy,
             message: "avoid bad",
             path: "a.ts",
             line: 1,
@@ -69,7 +69,7 @@ describe("RerailLocalChecks", () => {
             parameters: {},
             span: { startByte: 0, endByte: 14, startLine: 0, startColumn: 0, endLine: 0, endColumn: 14 },
             fix: null,
-          }],
+          })),
         };
       },
     } as unknown as RrLocalPool;
@@ -101,7 +101,7 @@ describe("RerailLocalChecks", () => {
     await checks.check([edit], 1, "ai-output", "steer", "session");
 
     expect(ranRequests).toHaveLength(1);
-    expect(ranRequests[0]!.policies).toEqual([tsRule.documents[0]!.path]);
+    expect(ranRequests[0]!.policies).toEqual([tsRule.documents[0]!.path, pyRule.documents[0]!.path]);
     expect(ranRequests[0]!.inputFiles).toEqual(["a.ts"]);
     expect(results).toHaveLength(1);
     expect(results[0]!.status).toBe("completed");
@@ -182,7 +182,8 @@ describe("RerailLocalChecks", () => {
     expect(results[0]!.violations).toHaveLength(1);
   });
 
-  it("warms and measures the warm fixed cost in the pool, and skips warm-set quickWithin when same-language scopes differ", async () => {
+  it("uses the same measured checkout program for edits with different scopes", async () => {
+    vi.spyOn(programs, "prepareLocalProgram").mockResolvedValue(true);
     const root = tempDir("rr-local-warm-");
     const ruleDir = tempDir("rr-local-warm-rules-");
     writeFileSync(join(root, "a.ts"), "const x = 1;\n");
@@ -202,33 +203,33 @@ describe("RerailLocalChecks", () => {
       async close() { return undefined; },
     };
     const pool = new RrLocalPool(() => worker, new PoolMemory(), () => 1, () => 5_000);
+    const checks = new RerailLocalChecks({
+      sessionId: "s1",
+      workspaceRoot: root,
+      rules: () => [tsRule, jsOnlyRule, pyRule],
+      catalogRevision: () => "v1",
+      audits: { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
+      steerTarget: { sessionId: "s1", delivery: { requestSteer: async () => undefined }, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
+      nestedCheckouts: () => [],
+      pool,
+    });
     pool.hold();
+    vi.stubEnv("RERAIL_HOME", ruleDir);
     try {
-      const checks = new RerailLocalChecks({
-        sessionId: "s1",
-        workspaceRoot: root,
-        rules: () => [tsRule, jsOnlyRule, pyRule],
-        catalogRevision: () => "v1",
-        audits: { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
-        steerTarget: { sessionId: "s1", delivery: { requestSteer: async () => undefined }, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
-        nestedCheckouts: () => [],
-        pool,
-      });
-
       const tsEdit: CodeRuleEdit = { path: "a.ts", language: "typescript", generatedText: "const x = 1;\n", previousText: "" };
       const pyEdit: CodeRuleEdit = { path: "a.py", language: "python", generatedText: "x = 1\n", previousText: "" };
       expect(checks.quickWithin(1_000, [tsEdit])).toBe(false);
       await checks.warm();
       expect(calls.map(c => c.inputFiles)).toEqual([[], []]);
-      // Python has uniform scope (the only python rule matches a.py), so the warmed measurement applies on the first edit.
+      // The .ts and .js rules have different scopes but the worker runs the same stored selection.
       expect(checks.quickWithin(1_000, [pyEdit])).toBe(true);
-      // TypeScript mixes `**/*.ts` and `**/*.js` under `.language typescript`, so the first `.ts` edit is not waited for
-      // until its own smaller combined program has run and been measured.
-      expect(checks.quickWithin(1_000, [tsEdit])).toBe(false);
+      expect(checks.quickWithin(42 + QUICK_MARGIN_MS, [tsEdit])).toBe(true);
+      expect(checks.quickWithin(41 + QUICK_MARGIN_MS, [tsEdit])).toBe(false);
       await checks.check([tsEdit], 1, "ai-output", "steer", "session");
-      expect(checks.quickWithin(1_000, [tsEdit])).toBe(true);
-      expect(checks.quickWithin(150, [tsEdit])).toBe(false);
+      expect(checks.quickWithin(35 + QUICK_MARGIN_MS, [tsEdit])).toBe(true);
     } finally {
+      checks.close();
+      vi.unstubAllEnvs();
       await pool.release();
     }
   });

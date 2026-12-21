@@ -170,17 +170,24 @@ async function serveSession(directory: string | undefined): Promise<never> {
   if (directory === undefined) throw new Error("usage: rr-child --session <directory>");
   reportToParent(directory);
   endWithParent(directory);
-  // The first request identifies the program. Later requests use the resident session, never the published store.
-  let session: NativeRrSession | undefined;
+  // The pool bounds the number of private stores. All of them leave with this child.
+  const programs = new Map<string, NativeRrSession>();
+  let ordinary: NativeRrSession | undefined;
+  let owner: NativeRrSession | undefined;
   process.on("message", async (request: RrSessionRequest) => {
     if ("openProgram" in request) {
-      const copy = await restoreImage(defaultRerailHome(), request.openProgram, directory);
-      session = openSession(copy ?? directory);
+      const slot = join(directory, `store-${programs.size}`);
+      const copy = await restoreImage(defaultRerailHome(), request.openProgram, slot);
+      programs.set(request.openProgram, openSession(copy ?? slot));
       process.send?.({ id: request.id, ok: true, value: copy !== undefined });
       return;
     }
-    session ??= openSession(directory);
-    process.send?.(await sessionAnswer(session, request));
+    // Opening the next store precedes retirement of the previous output. Only a run changes its owner.
+    if ("run" in request) {
+      owner = request.program === undefined ? ordinary ??= openSession(directory) : programs.get(request.program);
+    }
+    if (owner === undefined) throw new Error("No open .rerail session for this request");
+    process.send?.(await sessionAnswer(owner, request));
   });
   return await new Promise<never>(() => {});
 }

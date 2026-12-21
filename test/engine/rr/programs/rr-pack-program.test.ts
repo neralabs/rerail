@@ -127,10 +127,10 @@ it("keeps an installed pack's program while the daemon still reads that pack's r
 const rules = (packId: string | null, count: number) =>
   Array.from({ length: count }, (_, index) => ({ id: `${packId}-${index}`, provenance: { source: { kind: "pack", packId } } }));
 
-it("runs the matching installed pack whole and only the matching worktree and individual rules", () => {
+it("selects whole programs for a matching pack and for worktree and individual rules together", () => {
   const [javascript, react, own, individual] = [rules("javascript", 2), rules("react", 2), rules("worktree", 2), rules(null, 2)];
-  const edited = [react[0]!, own[0]!, individual[0]!];
-  expect(localGroups([...javascript, ...react, ...own, ...individual], edited)).toEqual([react, edited.slice(1)]);
+  const edited = [react[0]!, own[0]!];
+  expect(localGroups([...javascript, ...react, ...own, ...individual], edited)).toEqual([react, [...own, ...individual]]);
 });
 
 const large = { policies: Array.from({ length: 128 }, (_, index) => `${index}.rerail`), options: {}, files: [] };
@@ -196,15 +196,15 @@ it("holds the program of the rules on in some folder that a session's warm-up as
     provenance: { source: { kind: "pack", id: packId, packId } },
   }) as unknown as RerailRuleEntry;
   const entries = large.policies.map(path => entry(path, "steer"));
-  // Each installed pack has its own stable selection. Worktree rules never enter a stored program.
+  // Each installed pack has its own stable selection. The checkout holds its own program too.
   const counts = { javascript: 36, typescript: 23, react: 32, node: 11, worktree: 26 };
   const rest = Object.entries(counts).flatMap(([id, count]) => rules(id, count).map(rule => entry(rule.id, "steer", id)));
   const host = { workspaceRoot: home, rules: () => [...entries, entry("off.rerail", null), ...rest], pool: { warm: async () => undefined } };
   const local = new RerailLocalChecks(host as unknown as RerailLocalChecksHost);
   try {
     await local.warm();
-    const packs = Object.keys(counts).filter(id => id !== "worktree").map(id => rest.filter(rule => rule.provenance.source.packId === id));
-    expect(lock).toHaveBeenCalledTimes(5);
+    const packs = Object.keys(counts).map(id => rest.filter(rule => rule.provenance.source.packId === id));
+    expect(lock).toHaveBeenCalledTimes(6);
     expect(usedPrograms(home)).toEqual(new Set([entries, ...packs].map(group => programKey(localProgram(group)))));
     local.close();
     expect(usedPrograms(home)).toEqual(new Set());

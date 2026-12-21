@@ -125,6 +125,28 @@ describe("RrLocalPool", () => {
     }
   });
 
+  it("keeps one worker across edits when two stored programs take each file", async () => {
+    const first = makeWorker(async () => OK);
+    const run = vi.spyOn(first.session, "run");
+    const start = vi.fn(() => makeWorker(async () => OK).session).mockReturnValueOnce(first.session);
+    const pool = new RrLocalPool(start, new PoolMemory(), () => 1);
+    pool.hold();
+    try {
+      const keys = ["a".repeat(64), "b".repeat(64)];
+      for (const path of ["first.js", "next.js"]) {
+        const checks = keys.map(programKey => pool.run({
+          root: "/repo", policies: [`/${programKey}.rerail`], options: {}, programKey, inputFiles: [path],
+        }));
+        expect(await Promise.all(checks)).toEqual([OK, OK]);
+      }
+      expect(start).toHaveBeenCalledTimes(1);
+      // Only the first edit opens private copies. The second runs each program in its own store.
+      expect(run.mock.calls.map(([, input]) => input.programKey)).toEqual([...keys, ...keys.map(resident => ({ resident }))]);
+    } finally {
+      await pool.release();
+    }
+  });
+
   it("waits for a failed worker's exit at shutdown even after removing it from the pool", async () => {
     const exit = Promise.withResolvers<void>();
     const { session } = makeWorker(async () => ({ status: "failed", message: "boom" }));
