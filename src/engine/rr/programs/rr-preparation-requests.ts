@@ -1,4 +1,4 @@
-/** Commands leave requests in the Rerail home whether or not the daemon is running. */
+/** Commands leave requests in the Rerail home so a stopped daemon can read them at startup. */
 import { randomUUID } from "node:crypto";
 import { mkdirSync, watch, type FSWatcher } from "node:fs";
 import { readdir, readFile, unlink } from "node:fs/promises";
