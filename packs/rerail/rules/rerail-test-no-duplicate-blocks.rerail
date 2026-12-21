@@ -1,0 +1,499 @@
+.policy "rerail-test-no-duplicate-blocks" revision 2
+.engine "0.3.1"
+.description "Extract blocks of 10 or more duplicated lines into one shared helper instead of copy-pasting them within or across files."
+.language typescript
+.mode log
+.scope include "src/**/*.ts", "src/**/*.tsx", "src/**/*.js", "src/**/*.mjs", "src/**/*.cjs"
+.scope exclude "**/*.d.ts", "**/*.generated.ts", "**/generated/**", "**/fixtures/**", "**/__fixtures__/**", "**/*.test.ts", "**/*.spec.ts", "**/__tests__/**"
+
+// Reports a run of 10 or more counted lines whose text appears again somewhere in scope, in the same file or in
+// another file. Counted lines come from core's clone_line: non-blank, non-comment lines with whitespace normalised,
+// the way jscpd and PMD CPD count them. A re-indented copy, or one with blank lines or comments added, still
+// matches. Each copy is reported once, at the first line of its duplicated run, and the finding lists where the
+// other copies are.
+//
+// The rule compares windows: every stretch of 10 consecutive counted lines. Not reported:
+// - Windows with fewer than 4 implementation lines (calls, assignments, declarations with values, returns,
+//   control statements). Import lists, type declarations, case labels and data tables are not logic.
+// - Windows that touch a line inside a multi-line template literal. Code shipped to a worker as a string cannot
+//   import a helper.
+// - Windows that touch a line of a migration step's `up` method. Released steps keep their own frozen copy.
+// - Copies that rename identifiers or reorder lines, since the match is on normalised text.
+// - Copies shorter than 10 counted lines, which would flag idiomatic boilerplate.
+//
+// Cost: every per-file relation below has at most a few rows per counted line and joins on an exact counted-line
+// index, so per-file window construction is linear in file length (final copy-list reporting in `copy_of` scales with
+// the number of copies sharing a duplicated key). Window keys and duplicated windows' `path:line` places cross files.
+
+// ---- 1. per file: which lines count as logic, and which are exempt --------------------------------------------
+
+// Node kinds that make the line they start on an implementation line.
+.decl logic_kind(k: symbol)
+logic_kind("call_expression"). logic_kind("new_expression"). logic_kind("assignment_expression").
+logic_kind("augmented_assignment_expression"). logic_kind("variable_declarator"). logic_kind("return_statement").
+logic_kind("throw_statement"). logic_kind("if_statement"). logic_kind("for_statement").
+logic_kind("for_in_statement"). logic_kind("while_statement"). logic_kind("do_statement").
+logic_kind("try_statement"). logic_kind("await_expression"). logic_kind("ternary_expression").
+
+// logic_line(d, l): a node of an implementation kind starts on line l of document d.
+.decl logic_line(d: doc, l: number)
+logic_line(d, l) :- logic_kind(k), kind(n, k), docof(n, d), node_line_number(n, l).
+
+// Function kinds an `up: …` property can hold.
+.decl fn_kind(k: symbol)
+fn_kind("arrow_function"). fn_kind("function_expression"). fn_kind("function").
+
+// exempt_span(d, a, e): lines a..e of document d are exempt.
+.decl exempt_span(d: doc, a: number, e: number)
+// The inner lines of a multi-line template literal: the line after its opening backtick through its closing one.
+exempt_span(d, a1, e) :- kind(t, "template_string"), node_line_number(t, a), node_end_line_number(t, e), e > a,
+    docof(t, d), a1 = a + 1.
+// A migration step's `up(db) { … }` method.
+exempt_span(d, a, e) :- kind(m, "method_definition"), field(m, "name", nm), text(nm, "up"),
+    node_line_number(m, a), node_end_line_number(m, e), docof(m, d).
+// A migration step's `up: (db) => { … }` or `up: function (db) { … }` property.
+exempt_span(d, a, e) :- kind(p, "pair"), field(p, "key", nm), text(nm, "up"), field(p, "value", v), kind(v, k),
+    fn_kind(k), node_line_number(p, a), node_end_line_number(p, e), docof(p, d).
+
+// exempt_walk(d, l, e): line l lies in an exempt span ending at line e. The span is walked one line at a time,
+// and each step must find the next line in the document, so the walk only visits lines that exist.
+.decl exempt_walk(d: doc, l: number, e: number)
+exempt_walk(d, a, e) :- exempt_span(d, a, e).
+exempt_walk(d, m, e) :- exempt_walk(d, l, e), l < e, document_line_by_number(d, m, _), m = l + 1.
+
+// exempt_line(d, l): line l of document d is exempt.
+.decl exempt_line(d: doc, l: number) no_inline
+exempt_line(d, l) :- exempt_walk(d, l, _).
+
+// ---- 2. per file: windows of 10 counted lines -------------------------------------------------------------------
+
+// score(d, x, v): counted line x of document d scores 1 if it is an implementation line, 0 if not, and -10 if it
+// is exempt. A window's other 9 lines add at most 9, so a window holding an exempt line never reaches 4.
+.decl score(d: doc, x: number, v: number)
+score(d, x, -10) :- clone_line(d, x, l, _, _), exempt_line(d, l).
+score(d, x, 1) :- clone_line(d, x, l, _, _), !exempt_line(d, l), logic_line(d, l).
+score(d, x, 0) :- clone_line(d, x, l, _, _), !exempt_line(d, l), !logic_line(d, l).
+
+// sum2, sum4, sum8, sum10 (d, i, s): the scores of counted lines i..i+1, i..i+3, i..i+7 or i..i+9 add up to s.
+// Each is built from two smaller sums joined on an exact index, so no window scans a range of lines.
+.decl sum2(d: doc, i: number, s: number)
+sum2(d, i, s) :- score(d, i, a), j = i + 1, score(d, j, b), s = a + b.
+.decl sum4(d: doc, i: number, s: number)
+sum4(d, i, s) :- sum2(d, i, a), j = i + 2, sum2(d, j, b), s = a + b.
+.decl sum8(d: doc, i: number, s: number)
+sum8(d, i, s) :- sum4(d, i, a), j = i + 4, sum4(d, j, b), s = a + b.
+.decl sum10(d: doc, i: number, s: number)
+sum10(d, i, s) :- sum8(d, i, a), j = i + 8, sum2(d, j, b), s = a + b.
+
+// win(d, i, k): the window of counted lines i..i+9 holds at least 4 implementation lines and no exempt line, and
+// its normalised text has key k.
+.decl win(d: doc, i: number, k: number)
+win(d, i, k) :- sum10(d, i, s), s >= 4, clone_line(d, i, _, b, _), j = i + 9, clone_line(d, j, _, _, a),
+    k = @window_key(b, a, 10).
+
+// win_n(d, k, c): document d has c windows of key k. Feeds the cross-file duplicate-key check; only duplicated windows
+// later stage their `path:line` places in `dup_place`.
+.decl win_n(d: doc, k: number, c: number)
+win_n(d, k, c) :- win(d, _, k), c = count : { win(d, _, k) }.
+
+// ---- 3. across files: the keys two files share ------------------------------------------------------------------
+
+// dup_key_cross(k): key k has windows in two different documents. Staged so each file's own rules can read it.
+.decl dup_key_cross(k: number) cross_file staged
+dup_key_cross(k) :- win_n(d, k, _), win_n(e, k, _), d != e.
+
+// ---- 4. per file again: runs of duplicated windows --------------------------------------------------------------
+
+// dup_at(d, i, k): the window at counted line i of document d has key k, and that key also appears elsewhere in
+// the same document or in another one.
+.decl dup_at(d: doc, i: number, k: number)
+dup_at(d, i, k) :- win(d, i, k), win_n(d, k, c), c > 1.
+dup_at(d, i, k) :- win(d, i, k), dup_key_cross(k).
+
+// dup_start(d, s, k): a run of duplicated windows starts at counted line s, because the window before it is not
+// duplicated.
+.decl dup_start(d: doc, s: number, k: number)
+dup_start(d, s, k) :- dup_at(d, s, k), p = s - 1, !dup_at(d, p, _).
+
+// dup_place(d, k, w): a duplicated window of key k starts at w ("path:line"). Staged so every file can read the
+// places in all files.
+.decl dup_place(d: doc, k: number, w: symbol) staged
+dup_place(d, k, w) :- dup_at(d, i, k), clone_line(d, i, l, _, _), doc(d, p, _), w = cat(p, ":", to_string(l)).
+
+// copy_of(d, s, l, ws): the run starting at counted line s (source line l) of document d also appears at each
+// place listed in ws, its own place left out.
+.decl copy_of(d: doc, s: number, l: number, ws: symbol)
+copy_of(d, s, l, ws) :- dup_start(d, s, k), clone_line(d, s, l, _, _), doc(d, p, _),
+    own = cat(p, ":", to_string(l)), ws = join w by w sep ", " : { dup_place(_, k, w), w != own }.
+
+// One finding at the first line of each copy.
+.violation DUPLICATE_BLOCK(at: place, others: symbol) "This block repeats code at {others}. Move the shared logic into one helper called from each copy, passing what differs as parameters. Leave the copies only if they must change independently."
+DUPLICATE_BLOCK(@place(p, l), ws) :- copy_of(d, _, l, ws), doc(d, p, _).
+
+// Additional evaluation cases live in packs/rerail/upstream/rerail-test/ (golden/, attacks/).
+
+// The same function body in two files is reported in each.
+.test caught_across_files exactly
+    .fixture "src/a/report.ts" ```
+        export function summarize(rows: Row[]): Summary {
+          let total = 0;
+          let failed = 0;
+          const names: string[] = [];
+          for (const row of rows) {
+            total += row.count;
+            if (row.status === "failed") {
+              failed += 1;
+              names.push(row.name);
+            }
+          }
+          const ratio = total === 0 ? 0 : failed / total;
+          names.sort();
+          return {
+            total,
+            failed,
+            ratio,
+            names,
+          };
+        }
+        ```
+    .fixture "src/b/digest.ts" ```
+        import { send } from "./send";
+
+        export function digest(rows: Row[]): Summary {
+          let total = 0;
+          let failed = 0;
+          const names: string[] = [];
+          for (const row of rows) {
+            total += row.count;
+            if (row.status === "failed") {
+              failed += 1;
+              names.push(row.name);
+            }
+          }
+          const ratio = total === 0 ? 0 : failed / total;
+          names.sort();
+          return {
+            total,
+            failed,
+            ratio,
+            names,
+          };
+        }
+
+        send(digest([]));
+        ```
+    .expect DUPLICATE_BLOCK at "src/a/report.ts":2
+    .expect DUPLICATE_BLOCK at "src/b/digest.ts":4
+.end
+
+// A re-indented copy in the same file, with a comment and a blank line added, still matches.
+.test caught_reindented_copy_in_one_file exactly
+    .fixture "src/c/parse.ts" ```
+        export function parseA(input: string[]) {
+          const out: Record<string, string> = {};
+          for (const line of input) {
+            const trimmed = line.trim();
+            if (trimmed.length === 0) continue;
+            if (trimmed.startsWith("#")) continue;
+            const eq = trimmed.indexOf("=");
+            if (eq < 0) throw new Error(`bad line ${trimmed}`);
+            const key = trimmed.slice(0, eq).trim();
+            const value = trimmed.slice(eq + 1).trim();
+            if (value.length === 0) continue;
+            if (key in out) throw new Error(`duplicate ${key}`);
+            out[key] = value;
+          }
+          return out;
+        }
+
+        export class Reader {
+          parseB(input: string[]) {
+                const out: Record<string, string> = {};
+                // Same parsing as parseA.
+                for (const line of input) {
+                  const trimmed = line.trim();
+                  if (trimmed.length === 0) continue;
+                  if (trimmed.startsWith("#")) continue;
+
+                  const eq = trimmed.indexOf("=");
+                  if (eq < 0) throw new Error(`bad line ${trimmed}`);
+                  const key = trimmed.slice(0, eq).trim();
+                  const value = trimmed.slice(eq + 1).trim();
+                  if (value.length === 0) continue;
+                  if (key in out) throw new Error(`duplicate ${key}`);
+                  out[key] = value;
+                }
+                return out;
+              }
+        }
+        ```
+    .expect DUPLICATE_BLOCK at "src/c/parse.ts":2
+    .expect DUPLICATE_BLOCK at "src/c/parse.ts":20
+.end
+
+// Short functions that look alike are below the 10-line threshold.
+.test passed_short_similar_and_different exactly
+    .fixture "src/d/math.ts" ```
+        export function add(a: number, b: number) {
+          const x = a + b;
+          return x;
+        }
+        export function sub(a: number, b: number) {
+          const x = a - b;
+          return x;
+        }
+        export function total(rows: Row[]) {
+          let total = 0;
+          for (const row of rows) {
+            total += row.count;
+          }
+          return total;
+        }
+        export function maxCount(rows: Row[]) {
+          let best = 0;
+          for (const row of rows) {
+            best = Math.max(best, row.count);
+          }
+          return best;
+        }
+        ```
+.end
+
+// Two interfaces with the same fields are declarations, not logic.
+.test passed_repeated_type_declarations exactly
+    .fixture "src/daemon/events.ts" ```
+        export interface ScanStarted {
+          kind: "scan-started";
+          session: string;
+          workspace: string;
+          repository: string;
+          revision: string;
+          rules: number;
+          files: number;
+          startedAt: number;
+          reason: string;
+          budgetMs: number;
+          memoryMb: number;
+        }
+
+        export interface ScanQueued {
+          kind: "scan-queued";
+          session: string;
+          workspace: string;
+          repository: string;
+          revision: string;
+          rules: number;
+          files: number;
+          startedAt: number;
+          reason: string;
+          budgetMs: number;
+          memoryMb: number;
+        }
+        ```
+.end
+
+// A copy inside a worker's source string cannot import a helper, so neither it nor the real function is reported.
+.test passed_copy_inside_worker_source_string exactly
+    .fixture "src/f/probe.ts" ```
+        export function runnable(path: string): boolean {
+          try {
+            if (!statSync(path).isFile()) return false;
+            accessSync(path, constants.X_OK);
+            const st = statSync(path);
+            if (st.size === 0) return false;
+            if (st.uid === 0) return true;
+            if (st.gid === 0) return true;
+            if (st.mode === 0) return false;
+            return true;
+          } catch {
+            return false;
+          }
+        }
+        const workerSource = `
+        function runnable(path) {
+          try {
+            if (!statSync(path).isFile()) return false;
+            accessSync(path, constants.X_OK);
+            const st = statSync(path);
+            if (st.size === 0) return false;
+            if (st.uid === 0) return true;
+            if (st.gid === 0) return true;
+            if (st.mode === 0) return false;
+            return true;
+          } catch {
+            return false;
+          }
+        }
+        `;
+        ```
+.end
+
+// Two worker sources shipped as strings repeat the same code.
+.test passed_two_worker_source_strings exactly
+    .fixture "src/engine/workers/sources.ts" ```
+        export const scanWorkerSource = `
+          const { parentPort } = require("node:worker_threads");
+          let total = 0;
+          let failed = 0;
+          const names = [];
+          parentPort.on("message", (rows) => {
+            for (const row of rows) {
+              total += row.count;
+              if (row.status === "failed") {
+                failed += 1;
+                names.push(row.name);
+              }
+            }
+            parentPort.postMessage({ total, failed, names });
+          });
+        `;
+
+        export const auditWorkerSource = `
+          const { parentPort } = require("node:worker_threads");
+          let total = 0;
+          let failed = 0;
+          const names = [];
+          parentPort.on("message", (rows) => {
+            for (const row of rows) {
+              total += row.count;
+              if (row.status === "failed") {
+                failed += 1;
+                names.push(row.name);
+              }
+            }
+            parentPort.postMessage({ total, failed, names, audit: true });
+          });
+        `;
+        ```
+.end
+
+// Released migration steps keep their own frozen copy, as an `up` method or an `up` arrow function.
+.test passed_migration_up_steps exactly
+    .fixture "src/engine/storage/migrations.ts" ```
+        export const steps = [
+          {
+            version: 7,
+            up(db: Database): void {
+              db.exec("CREATE TABLE IF NOT EXISTS findings_v7 (id INTEGER PRIMARY KEY, rule TEXT, path TEXT)");
+              const rows = db.prepare("SELECT id, rule, path FROM findings").all();
+              const insert = db.prepare("INSERT INTO findings_v7 (id, rule, path) VALUES (?, ?, ?)");
+              for (const row of rows) {
+                insert.run(row.id, row.rule, row.path);
+              }
+              db.exec("DROP TABLE findings");
+              db.exec("ALTER TABLE findings_v7 RENAME TO findings");
+              db.exec("CREATE INDEX IF NOT EXISTS findings_rule ON findings (rule)");
+              db.exec("CREATE INDEX IF NOT EXISTS findings_path ON findings (path)");
+            },
+          },
+          {
+            version: 9,
+            up: (db: Database): void => {
+              db.exec("CREATE TABLE IF NOT EXISTS findings_v7 (id INTEGER PRIMARY KEY, rule TEXT, path TEXT)");
+              const rows = db.prepare("SELECT id, rule, path FROM findings").all();
+              const insert = db.prepare("INSERT INTO findings_v7 (id, rule, path) VALUES (?, ?, ?)");
+              for (const row of rows) {
+                insert.run(row.id, row.rule, row.path);
+              }
+              db.exec("DROP TABLE findings");
+              db.exec("ALTER TABLE findings_v7 RENAME TO findings");
+              db.exec("CREATE INDEX IF NOT EXISTS findings_rule ON findings (rule)");
+              db.exec("CREATE INDEX IF NOT EXISTS findings_path ON findings (path)");
+            },
+          },
+        ];
+        ```
+.end
+
+// The same block in a method not named `up` is ordinary code and is reported.
+.test caught_copy_in_down_methods exactly
+    .fixture "src/engine/storage/rollback.ts" ```
+        export const steps = [
+          {
+            version: 7,
+            down(db: Database): void {
+              db.exec("CREATE TABLE IF NOT EXISTS findings_v7 (id INTEGER PRIMARY KEY, rule TEXT, path TEXT)");
+              const rows = db.prepare("SELECT id, rule, path FROM findings").all();
+              const insert = db.prepare("INSERT INTO findings_v7 (id, rule, path) VALUES (?, ?, ?)");
+              for (const row of rows) {
+                insert.run(row.id, row.rule, row.path);
+              }
+              db.exec("DROP TABLE findings");
+              db.exec("ALTER TABLE findings_v7 RENAME TO findings");
+              db.exec("CREATE INDEX IF NOT EXISTS findings_rule ON findings (rule)");
+              db.exec("CREATE INDEX IF NOT EXISTS findings_path ON findings (path)");
+            },
+          },
+          {
+            version: 9,
+            down(db: Database): void {
+              db.exec("CREATE TABLE IF NOT EXISTS findings_v7 (id INTEGER PRIMARY KEY, rule TEXT, path TEXT)");
+              const rows = db.prepare("SELECT id, rule, path FROM findings").all();
+              const insert = db.prepare("INSERT INTO findings_v7 (id, rule, path) VALUES (?, ?, ?)");
+              for (const row of rows) {
+                insert.run(row.id, row.rule, row.path);
+              }
+              db.exec("DROP TABLE findings");
+              db.exec("ALTER TABLE findings_v7 RENAME TO findings");
+              db.exec("CREATE INDEX IF NOT EXISTS findings_rule ON findings (rule)");
+              db.exec("CREATE INDEX IF NOT EXISTS findings_path ON findings (path)");
+            },
+          },
+        ];
+        ```
+    .expect DUPLICATE_BLOCK at "src/engine/storage/rollback.ts":4
+    .expect DUPLICATE_BLOCK at "src/engine/storage/rollback.ts":19
+.end
+
+// Generated and test files are out of scope even when they duplicate real logic blocks.
+.test passed_duplicate_in_generated_and_tests exactly
+    .fixture "src/e/table.generated.ts" ```
+        export function summarizeA(rows: Row[]): Summary {
+          let total = 0;
+          let failed = 0;
+          const names: string[] = [];
+          for (const row of rows) {
+            total += row.count;
+            if (row.status === "failed") {
+              failed += 1;
+              names.push(row.name);
+            }
+          }
+          const ratio = total === 0 ? 0 : failed / total;
+          names.sort();
+          return { total, failed, ratio, names };
+        }
+        export function summarizeB(rows: Row[]): Summary {
+          let total = 0;
+          let failed = 0;
+          const names: string[] = [];
+          for (const row of rows) {
+            total += row.count;
+            if (row.status === "failed") {
+              failed += 1;
+              names.push(row.name);
+            }
+          }
+          const ratio = total === 0 ? 0 : failed / total;
+          names.sort();
+          return { total, failed, ratio, names };
+        }
+        ```
+    .fixture "src/e/table.test.ts" ```
+        export function summarizeTest(rows: Row[]): Summary {
+          let total = 0;
+          let failed = 0;
+          const names: string[] = [];
+          for (const row of rows) {
+            total += row.count;
+            if (row.status === "failed") {
+              failed += 1;
+              names.push(row.name);
+            }
+          }
+          const ratio = total === 0 ? 0 : failed / total;
+          names.sort();
+          return { total, failed, ratio, names };
+        }
+        ```
+.end
