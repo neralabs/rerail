@@ -2017,6 +2017,11 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     state: RuntimeSessionState, event: Exclude<AdapterEvent, { kind: "session-start" }>, yields: boolean, signal: AbortSignal | undefined, waits: EventWaits | undefined,
   ): Promise<void> {
     this.#writeOwedClaim(state);
+    // A session's end is about to tear the session down: do not schedule queued scans or refresh rules.
+    if (event.kind === "session-end") {
+      await this.#ingestEventWork(state, state.codeRuleBridge, event, yields, signal, undefined, waits);
+      return;
+    }
     this.#scheduleAuditRequests(state.descriptor.sessionId);
     // Its conversation rules, the `.rerail` ones that read tool calls among them, wait for their files' readings too.
     await waitingFor(waits, "rules", () => withRuleFilesRead(() => state.ruleSync?.refresh()));
@@ -3746,16 +3751,15 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     // Read or taken before any await: the cap may evict the closed entry while the close below awaits, which gave the
     // session's row the time its close finished rather than its recorded end, and would end a suspended session's row.
     let endedAt = this.#closedSessions.get(sessionId)?.endedAt;
-    if (state !== undefined) {
-      // Taken first: closing empties what the session holds, and the close keeps what it owes before its evaluator goes.
-      const owed = this.#owedAtClose(state);
-      endedAt = this.#markClosed(sessionId, state);
-      // Its checkouts go at once, the evaluator still opening or not: the last to let go of one stops its watch.
-      this.#worktreeWalks.registrations.release(sessionId);
-      await this.#keepOwed(state, owed);
-    }
     let bridge: CodeRuleBridge | undefined;
     try {
+      if (state !== undefined) {
+        // Taken first: closing empties what the session holds, and the close keeps what it owes before its evaluator goes.
+        const owed = this.#owedAtClose(state);
+        endedAt = this.#markClosed(sessionId, state);
+        this.#worktreeWalks.registrations.release(sessionId);
+        await this.#keepOwed(state, owed);
+      }
       // An evaluator still opening is not waited for: it finds the session closed once it has opened and releases itself,
       // ending only its own audits. The session's other audits end now, while this runtime still owns the id.
       if (state?.codeRuleOpening === true) this.#audits.interrupt(sessionId);
@@ -3765,6 +3769,14 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
         await state?.auditRequestWork;
       }
     } finally {
+      if (state !== undefined) {
+        this.#worktreeWalks.registrations.release(sessionId);
+        this.#worktreeWalks.readers.disown(sessionId, state.steerOwner);
+        if (bridge === undefined && state.codeRuleOpening !== true) {
+          bridge = await state.codeRuleWorkspace.catch(() => undefined);
+          bridge?.interrupt();
+        }
+      }
       try {
         try {
           await bridge?.close();
@@ -3777,7 +3789,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
         // The runtime outlives its sessions, and their walks of the other worktrees looked up every folder of each.
         if (this.#sessions.size === 0) this.#owners.forgetFolders();
         // A suspended session's record stays open: its agent may still be at work.
-        if (endedAt !== null) this.#sessionStore.closeSession(sessionId, endedAt);
+        if (endedAt !== null && state?.suspending !== true) this.#sessionStore.closeSession(sessionId, endedAt);
       }
     }
   }
