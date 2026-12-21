@@ -2,8 +2,9 @@
  * The packs a headless `rerail scan` runs when the repository declares them, in `.rerail/rerail.json` or the earlier
  * `.rerail/packs.json` (`treeConfiguration`, docs/repository-packs.md). The file, and every pack it keeps in the repository, come from the tree the scan's rules
  * come from: the working tree, or the `--rules-ref` commit, and so do the option values it sets for a pack's rules.
- * A published pack is installed at its exact version into the scan's own folder, never the Rerail home's, so what the
- * home has installed changes nothing. A listed pack that does not run, or an option its rules refuse, fails the scan.
+ * A published pack is installed at its exact version, separately from the home's installed packs, so what the home
+ * has installed changes nothing. Immutable installations retain their paths between scans so the engine can reuse
+ * rule descriptions. A listed pack that does not run, or an option its rules refuse, fails the scan.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
@@ -38,7 +39,8 @@ import {
 import type { NativeGitRevisionSource } from "../engine/native/native.js";
 import { DEFAULT_RERAIL_CHANNEL, type RerailChannel } from "../engine/catalog/repository-rules/repository-manifest.js";
 import { resolvePackVersion, type ResolvedVersion } from "../setup/configuration-resolution.js";
-import { fetchProblemReason, npmPackStore, npmResolutionRegistry, type PackStore, type ResolutionRegistry } from "../setup/rule-pack-store.js";
+import { npmPackStore, npmResolutionRegistry, type PackStore, type ResolutionRegistry } from "../setup/rule-pack-store.js";
+import { installScanPacks } from "./scan/pack-install.js";
 
 /** One pack a scan ran, as its report names it. */
 export interface ScanPack {
@@ -160,22 +162,23 @@ async function publishedVersions(published: readonly PublishedPack[], declared: 
 }
 
 /**
- * Installs `published` at their exact versions, `versions`, into a Rerail home of the scan's own under `scratch`, with
- * npm's cache (`npmPackStore`: no install script runs). Throws, naming each pack and npm's reason, when npm cannot give
- * them.
+ * Installs `published` at their exact versions, `versions`, separately from the home's installed packs. Immutable
+ * registry versions keep stable paths; mutable stores use `scratch`. No install script runs. Throws, naming each
+ * pack and npm's reason, when npm cannot give them.
  */
 async function installPublished(
   published: readonly PublishedPack[], versions: ReadonlyMap<PublishedPack, string>, scratch: string, declared: DeclaredPacks, storeOf: (home: string) => PackStore,
 ): Promise<Map<PublishedPack, string>> {
   if (published.length === 0) return new Map();
-  const home = join(scratch, "declared-packs");
   // A pack two files list, at the one version they must agree on, is installed once.
   const specs = [...new Set(published.map(pack => `${pack.packageName}@${versions.get(pack)!}`))];
+  let home: string;
   try {
-    await storeOf(home).install(specs, { preferOffline: true });
+    home = await installScanPacks(specs, scratch, storeOf);
   } catch (error) {
     const labels = [...new Set(published.map(pack => labelOf(declared, pack)))];
-    throw new Error(`${labels.join(" and ")} ${labels.length === 1 ? "lists" : "list"} ${specs.join(", ")}, which npm could not install: ${fetchProblemReason(specs.join(", "), error)}`);
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`${labels.join(" and ")} could not prepare ${specs.join(", ")} for the scan: ${detail}`, { cause: error });
   }
   const modules = join(installedPacksPrefix(home), "node_modules");
   return new Map(published.map(pack => [pack, join(modules, ...pack.packageName.split("/"))]));
@@ -207,8 +210,8 @@ function checkDeclaredFolders(root: string, declared: DeclaredPacks): void {
 }
 
 /**
- * The folder each declared pack is read from: a published pack installed under `scratch`; a repository pack in the
- * working tree, or written under `scratch` from `declared.at`.
+ * The folder each declared pack is read from: a published pack installed separately from the home's packs; a
+ * repository pack in the working tree, or written under `scratch` from `declared.at`.
  */
 async function declaredPackDirectories(
   root: string, declared: DeclaredPacks, scratch: string, storeOf: (home: string) => PackStore, versions: ReadonlyMap<PublishedPack, string>,
@@ -275,7 +278,7 @@ function loadedDeclaredPacks(
 
 /**
  * The catalog of the packs `declared` lists, for a scan of the checkout at `root`: its repository packs read from the
- * working tree, or from `declared.at`; its published packs installed under `scratch`, a pack that follows the channel
+ * working tree, or from `declared.at`; its published packs installed separately, a pack that follows the channel
  * at the version `following` gives for the core that runs. Every listed pack must load, at the version listed or
  * resolved: one that does not fails the scan, naming it and why. So does a `config` its rules do not declare or allow
  * (`declaredPackRuleConfigs`), and a pack that cannot run beside what the top level holds (`packConflicts`, against

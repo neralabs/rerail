@@ -1,0 +1,1 @@
+The first Claude Code hook starts the Rerail daemon faster and still returns the session's dashboard link. Later hooks load less code to reach the daemon over HTTP, and Windows tool hooks no longer verify the same daemon twice in quick succession.

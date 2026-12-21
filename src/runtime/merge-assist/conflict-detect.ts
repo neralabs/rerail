@@ -184,7 +184,7 @@ async function ownForkPulls(root: string, view: MineView, pulls: readonly PullRe
   const named = pulls.filter(pull => pull.crossRepository && view.own.has(pull.headRefName));
   if (named.length === 0 || view.branch === null) return new Set();
   const theirFork = named.filter(pull => login === null || pull.headOwner?.toLowerCase() !== login.toLowerCase());
-  const reflog = theirFork.length === 0 ? "" : await gitReadAsync(root, ["reflog", "show", "--format=%H", `refs/heads/${view.branch}`, "--"], LIST_OPTIONS);
+  const reflog = theirFork.length === 0 ? "" : await gitReadAsync(root, ["reflog", "show", "--format=%H", `refs/heads/${view.branch}`, "--"], { ...LIST_OPTIONS, question: "read-history" });
   const tips = new Set((reflog ?? "").split("\n"));
   return new Set(named.filter(pull => !theirFork.includes(pull) || tips.has(pull.headCommit)));
 }
@@ -212,7 +212,7 @@ const exists = (path: string): Promise<boolean> => access(path).then(() => true,
  * 2.36, and the `prunable` line 2.31.
  */
 async function worktreeBranches(root: string): Promise<Set<string> | null> {
-  const listed = await gitReadAsync(root, ["worktree", "list", "--porcelain"], LIST_OPTIONS);
+  const listed = await gitReadAsync(root, ["worktree", "list", "--porcelain"], { ...LIST_OPTIONS, question: "list-worktrees" });
   if (listed === undefined) return null;
   const worktrees = listed.split("\n\n").map(entry => entry.split("\n"));
   const branches = await mapLimited(worktrees, async lines => {
@@ -254,8 +254,8 @@ async function branchRefs(root: string, view: MineView, remotes: boolean): Promi
   const [listed, merged, checkedOut] = await Promise.all([
     gitReadAsync(root, [
       "for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)%00%(committerdate:unix)", `--no-merged=${view.baseTip}`, ...patterns,
-    ], LIST_OPTIONS),
-    gitReadAsync(root, ["for-each-ref", "--format=%(refname)", `--merged=${view.head}`, ...patterns], LIST_OPTIONS),
+    ], { ...LIST_OPTIONS, question: "read-history" }),
+    gitReadAsync(root, ["for-each-ref", "--format=%(refname)", `--merged=${view.head}`, ...patterns], { ...LIST_OPTIONS, question: "read-history" }),
     worktreeBranches(root),
   ]);
   if (listed === undefined || merged === undefined || checkedOut === null) return null;
@@ -320,10 +320,10 @@ async function liveRefs(
  * head, or a commit some remote-tracking branch holds. A local branch never pushed is only committed.
  */
 async function refTip(root: string, ref: LiveRef): Promise<{ author: string | null; tip: ConflictSide["tip"] }> {
-  const [author = "", at = ""] = ((await gitReadAsync(root, ["log", "-1", "--format=%an%x00%cI", ref.sha, "--"])) ?? "").trim().split("\0");
+  const [author = "", at = ""] = ((await gitReadAsync(root, ["log", "-1", "--format=%an%x00%cI", ref.sha, "--"], { question: "read-history" })) ?? "").trim().split("\0");
   if (at === "") return { author: author === "" ? null : author, tip: null };
   const pushed = ref.ref.startsWith("refs/pull/")
-    || ((await gitReadAsync(root, ["for-each-ref", "--count=1", `--contains=${ref.sha}`, "--format=%(refname)", "refs/remotes"])) ?? "").trim() !== "";
+    || ((await gitReadAsync(root, ["for-each-ref", "--count=1", `--contains=${ref.sha}`, "--format=%(refname)", "refs/remotes"], { question: "read-history" })) ?? "").trim() !== "";
   return { author: author === "" ? null : author, tip: { at, pushed } };
 }
 
@@ -353,7 +353,7 @@ function enclosingSymbol(hunks: readonly RefHunk[]): string | null {
 
 /** The subject of the last commit in `range` that touched `file`, if any. */
 async function lastSubject(root: string, range: string, file: string): Promise<string | null> {
-  const subject = (await gitReadAsync(root, ["log", "--no-merges", "-1", "--format=%s", range, "--", `:(literal)${file}`]))?.trim();
+  const subject = (await gitReadAsync(root, ["log", "--no-merges", "-1", "--format=%s", range, "--", `:(literal)${file}`], { question: "read-history" }))?.trim();
   return subject === undefined || subject === "" ? null : subject;
 }
 
@@ -411,7 +411,7 @@ async function contestedSubject(root: string, file: string, hunks: readonly RefH
   const lines = sideLines(hunks);
   const blame = lines === null ? undefined : await gitReadAsync(root, [
     "blame", "--porcelain", "--no-textconv", "-L", `${lines.start},${lines.end}`, ...(working ? ["--contents", file] : []), `${from}..${to}`, "--", file,
-  ]);
+  ], { question: "read-history" });
   return blame === undefined ? await lastSubject(root, `${from}..${to}`, file) : newestBlamed(blame);
 }
 

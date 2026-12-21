@@ -4930,6 +4930,9 @@ fn run_observed_within(
         && !embedded
         && stored.is_empty()
         && shared_plans.iter().all(Option::is_none)
+        // Readers of a stage take its whole per-file entries, not only the outputs a layer hit returns (0734).
+        // Keep that producer on the legacy entry path; `partial_skips_legacy` and `memo_layer_only` inherit this gate.
+        && stage_shared.as_ref().is_none_or(|sh| sh.inner.lock().held.is_empty())
         && crate::code_rule_dsl::logic::profile::var("RERAIL_MEMO_LAYER").map_or(true, |v| v != "off");
     let own_file_rels: BTreeSet<String> = settings_scopes
         .iter()
@@ -5042,7 +5045,6 @@ fn run_observed_within(
     let partial_skips_legacy = memo_layer_enabled
         && loading.is_none()
         && !parsing
-        && stage_shared.as_ref().is_none_or(|sh| sh.inner.lock().held.is_empty())
         && (keeper.borrow().is_some() || split.exports.is_empty())
         && std::env::var("RERAIL_MEMO_LAYER_RRIM").map_or(true, |v| v != "on");
     // The files built with a tape read before the first wave, and those parsed (`Report::file_tapes`).
@@ -9052,7 +9054,6 @@ fn run_observed_within(
             let memo_layer_only = memo_layer_enabled
                 && loading.is_none()
                 && !parsing
-                && stage_shared.as_ref().is_none_or(|sh| sh.inner.lock().held.is_empty())
                 && !stop_after_entries
                 && (keeper.borrow().is_some() || split.exports.is_empty())
                 && std::env::var("RERAIL_MEMO_LAYER_RRIM").map_or(true, |v| v != "on");
@@ -9461,6 +9462,8 @@ fn run_observed_within(
         let git_root = root.to_path_buf();
         let kept_lookup_reads: Arc<std::sync::Mutex<Vec<(&'static str, String, String, String)>>> = Arc::default();
         let kept_lookup_reads_in = Arc::clone(&kept_lookup_reads);
+        let kept_world_reads: Arc<std::sync::Mutex<Vec<(String, String)>>> = Arc::default();
+        let kept_world_reads_in = Arc::clone(&kept_world_reads);
         let payload_sources = Arc::clone(&late_sources);
         let rounds_journal_in = rounds_journal.clone();
         let still_root = root.to_path_buf();
@@ -9603,7 +9606,7 @@ fn run_observed_within(
                     kept_lookup_reads_in.lock().unwrap_or_else(|e| e.into_inner()).push((analysis_history::REQUEST, kind, key, digest));
                     return true;
                 }
-                if matches!(req, git::REVISION | git::REPO_REVISION) || req == world::MODULE_REQ {
+                if matches!(req, git::REVISION | git::REPO_REVISION | crate::code_rule_dsl::logic::rr::LOWER_REQUEST | crate::code_rule_dsl::logic::rr::TAIL_REQUEST) || req == world::MODULE_REQ {
                     return false;
                 }
                 if req == git::INVENTORY_CHILD {
@@ -9616,7 +9619,11 @@ fn run_observed_within(
                 // A relative path is the run root's, as the world reads it (`World::allowed`).
                 let path = still_root.join(&text);
                 let path = path.as_path();
-                roots.iter().any(|(r, _)| path.starts_with(r)) && named.iter().all(|n| !path.starts_with(n) && !(req == "rr_dir_req" && n.parent() == Some(path)))
+                let kept = roots.iter().any(|(r, _)| path.starts_with(r)) && named.iter().all(|n| !path.starts_with(n) && !(req == "rr_dir_req" && n.parent() == Some(path)));
+                if kept {
+                    kept_world_reads_in.lock().unwrap_or_else(|e| e.into_inner()).push((req.to_owned(), text));
+                }
+                kept
             };
             let call_unchanged = |at: i64| call_hits.contains(&memo::document_of(at));
             let on = lowered_round.as_ref().zip(rounds_key).zip(cone_handle.as_ref()).map(|((lowered, key), store)| cone_rounds::On { store, space: rounds_space, db: &db2, modules: &modules, lowered, key, stats: &rounds_stats, keep: &keep_rounds, modes: &modes, still: Some(&still_fn), texts: &vocabulary_cone, calls: (!call_kept.is_empty()).then_some((call_kept.as_slice(), &call_unchanged as &dyn Fn(i64) -> bool)) });
@@ -9661,6 +9668,8 @@ fn run_observed_within(
                 });
             }
             if let Some(why) = &gave_up {
+                kept_lookup_reads_in.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                kept_world_reads_in.lock().unwrap_or_else(|e| e.into_inner()).clear();
                 let mut ledger = load_ledger_in.lock().unwrap_or_else(|e| e.into_inner());
                 ledger.restarted = true;
                 ledger.relevel = std::mem::take(&mut ledger.bound);
@@ -10411,9 +10420,16 @@ fn run_observed_within(
         finished = Some(finish()?);
         cone_inputs = cone_digests(&exports.borrow(), &per_file, &split.locations, &pf, docs.iter().chain(&loaded_docs))?;
         let summary = world.summary(pauses);
-        if let Ok(mut reads) = kept_lookup_reads.lock() {
+        {
+            let mut reads = kept_lookup_reads.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             for (operation, domain, key, digest) in reads.drain(..) {
                 world.consulted_lookup(operation, &domain, &key, digest);
+            }
+        }
+        {
+            let mut reads = kept_world_reads.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (req, asked) in reads.drain(..) {
+                world.record_kept_request(&req, &asked);
             }
         }
         consulted.extend(world.consulted());
