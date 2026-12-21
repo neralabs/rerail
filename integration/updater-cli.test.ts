@@ -15,8 +15,8 @@ import {
   setUpRepository,
   type StoredLibraryDocument,
 } from "../src/engine/index.js";
-import { runNpm } from "../src/runtime/index.js";
-import { thirdPartyPack } from "../test/support/installed-packs.js";
+import { runNpm, setRepositoryStarted } from "../src/runtime/index.js";
+import { installPackDirectory, thirdPartyPack } from "../test/support/installed-packs.js";
 import { removeFolder } from "../test/support/platform/remove-folder.js";
 
 const temporaryDirectories: string[] = [];
@@ -203,6 +203,10 @@ const args = command === -1 ? [] : argv.slice(command);
 // Rule packs, from RERAIL_PACK_REGISTRY: each package's dist-tags, and each version's folder and core range.
 const packRegistry = JSON.parse(process.env.RERAIL_PACK_REGISTRY ?? "{}");
 const packOf = spec => spec.slice(0, spec.lastIndexOf("@"));
+if (args[0] === "view" && args[1].includes("rerail-pack-") && process.env.RERAIL_PACK_OFFLINE === "1") {
+  process.stderr.write("npm error code ECONNREFUSED\\nnpm error network registry offline\\n");
+  process.exit(1);
+}
 if (args[0] === "view" && args[1].includes("rerail-pack-")) {
   const listing = args[2] === "dist-tags";
   const found = packRegistry[listing ? args[1] : packOf(args[1])];
@@ -347,7 +351,7 @@ describe("Rerail managed launcher", () => {
     };
     const entrypoint = join(launcherRoot, "dist", "cli", "cli.js");
     const connected = await run(["node", entrypoint, "install", "--root", launcherRoot, "--agents", "claude-code"], environment, root);
-    expect(connected.exitCode).toBe(0);
+    expect(connected.exitCode, connected.stderr).toBe(0);
     // The installed version, for a terminal, without a daemon to ask: `rerail version`, or the flags people try first.
     for (const argument of ["version", "--version", "-v"]) {
       expect(await run(["node", entrypoint, argument], environment, root)).toEqual({ exitCode: 0, stdout: `rerail ${manifest.version}\n`, stderr: "" });
@@ -416,7 +420,7 @@ describe("Rerail managed launcher", () => {
     const settled = await run(["node", entrypoint, "update"], environment, root);
     expect(settled.exitCode).toBe(0);
     expect(settled.stderr.split("\n").filter(line => line !== "")).toEqual(nothingNewerSteps);
-    expect(settled.stdout.endsWith(`Your rule packs are the newest versions that fit Rerail ${acceptedVersion}.\n`)).toBe(true);
+    expect(settled.stdout.endsWith(`Your rule packs are the newest versions that fit Rerail ${acceptedVersion}.\n`), settled.stdout).toBe(true);
     // A pack whose new version does not load is put back alone: the other still moves, the new core stays active, and
     // the update fails, saying why and how to try again.
     const recordedPacks = await readFile(join(home, "packs", "package.json"), "utf8");
@@ -479,6 +483,72 @@ describe("Rerail managed launcher", () => {
     expect(unwritable.stderr).toContain("rerail install --refresh");
     expect(JSON.parse(await readFile(join(home, "update-state.json"), "utf8"))).toMatchObject({ current: { version: acceptedVersion } });
   }, 60_000); // Fourteen CLI runs, eight of them updates: about 15 s locally, twice that in CI.
+
+  test("keeps compatible commands available offline, refuses required incompatible packs, and retries refresh later", async () => {
+    if (packaged === undefined) throw new Error("The launcher was not packaged and installed");
+    const root = await mkdtemp(join(tmpdir(), "rerail-offline-refresh-"));
+    temporaryDirectories.push(root);
+    const home = join(root, "home");
+    const repo = join(root, "repo");
+    await mkdir(repo);
+    await promisify(execFile)("git", ["init", "--quiet", repo]);
+    await writeFile(join(repo, "main.py"), "value = 1\n");
+    const name = "@acme/rerail-pack-checks";
+    const compatible = thirdPartyPack(join(root, "registry"), name, "checks", "1.0.0", ">=0.3.0");
+    const incompatible = thirdPartyPack(join(root, "registry"), name, "checks", "1.0.1", ">=99.0.0");
+    const corrected = thirdPartyPack(join(root, "registry"), name, "checks", "1.1.0", ">=0.3.0");
+    installPackDirectory(compatible, name, home, "1.0.0");
+    const bin = await createLocalRegistry(root);
+    const environment = {
+      ...Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toLowerCase() !== "npm_execpath")),
+      PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`,
+      npm_execpath: join(bin, "npm-cli.js"),
+      RERAIL_HOME: home,
+      RERAIL_AUTOSTART: "0",
+      RERAIL_PACK_OFFLINE: "1",
+      RERAIL_PACK_REGISTRY: JSON.stringify({
+        [name]: { tags: { latest: "1.1.0" }, versions: { "1.0.0": { range: ">=0.3.0" }, "1.0.1": { range: ">=99.0.0" }, "1.1.0": { range: ">=0.3.0", folder: corrected } } },
+      }),
+    };
+    const entrypoint = join(packaged.root, "dist", "cli", "cli.js");
+    const receipt = join(home, "pack-refresh", `${packaged.manifest.version}.json`);
+    const scanned = await run(["node", entrypoint, "scan", "--repo", repo, "--pack", "checks", "--json"], environment, root);
+    expect(scanned.exitCode, scanned.stderr).toBe(0);
+    expect(JSON.parse(scanned.stdout)).toMatchObject({ status: "completed", packs: [{ id: "checks", version: "1.0.0" }] });
+    expect(JSON.parse(scanned.stdout).rules.map((rule: { ruleId: string }) => rule.ruleId)).toContain("checks-pass-statement");
+    expect(scanned.stderr).toContain("refresh");
+    expect(await readFile(receipt, "utf8").catch(() => undefined)).toBeUndefined();
+    const managed = await run(["node", entrypoint, "manage", "--print"], environment, root);
+    expect(managed.exitCode, managed.stderr).toBe(3);
+    expect(managed.stdout).toContain("Rerail is not running");
+
+    const database = openRerailDatabase(join(home, "rerail.sqlite"));
+    try {
+      const { repositoryKey } = recordCheckout(database, repo, "person");
+      setUpRepository(database, repositoryKey, { packs: [{ packId: "checks", folder: "" }] });
+      setRepositoryStarted(database, repositoryKey, true);
+    } finally {
+      database.$client.close();
+    }
+    const homeCompatible = await run(["node", entrypoint, "scan", "--repo", repo, "--json"], environment, root);
+    expect(homeCompatible.exitCode, homeCompatible.stderr).toBe(0);
+    expect(JSON.parse(homeCompatible.stdout).rules.map((rule: { ruleId: string }) => rule.ruleId)).toContain("checks-pass-statement");
+    installPackDirectory(incompatible, name, home, "1.0.1");
+    const homeRefused = await run(["node", entrypoint, "scan", "--repo", repo, "--json"], environment, root);
+    expect(homeRefused.exitCode).toBe(1);
+    expect(homeRefused.stderr).toContain("Required pack checks cannot be used");
+    expect(homeRefused.stderr).toContain(">=99.0.0");
+    const refused = await run(["node", entrypoint, "scan", "--repo", repo, "--pack", "checks", "--json"], environment, root);
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stderr).toContain(">=99.0.0");
+    expect(refused.stderr).toContain("checks");
+    expect(await readFile(receipt, "utf8").catch(() => undefined)).toBeUndefined();
+
+    const updated = await run(["node", entrypoint, "scan", "--repo", repo, "--pack", "checks", "--json"], { ...environment, RERAIL_PACK_OFFLINE: "0" }, root);
+    expect(updated.exitCode, updated.stderr).toBe(0);
+    expect(JSON.parse(updated.stdout)).toMatchObject({ status: "completed", packs: [{ id: "checks", version: "1.1.0" }] });
+    expect(JSON.parse(await readFile(receipt, "utf8"))).toMatchObject({ coreVersion: packaged.manifest.version });
+  }, 30_000);
 
   test("keeps status available when the active managed CLI is missing", async () => {
     const root = await mkdtemp(join(tmpdir(), "rerail-launcher-"));

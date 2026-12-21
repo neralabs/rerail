@@ -19,7 +19,7 @@ pub fn launch_checks() -> Result<(), String> {
         folders.push(crate::content_store::pack_dir(&db));
     }
     for name in ["rerail-stores", "rerail-images"] {
-        folders.push(std::env::temp_dir().join(name));
+        folders.push(super::logic::plan::corpus::user_temp_directory(name));
     }
     for dir in folders.iter().filter(|d| d.exists()) {
         crate::content_store::check_mapped_folder(dir).map_err(|e| format!("refusing to launch: {e}"))?;

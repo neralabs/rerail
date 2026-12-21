@@ -5,6 +5,8 @@
  * The public surface of this layer: what code outside `src/` imports from it (`scripts/check/check-boundaries.mjs`).
  */
 export * as schema from "./storage/schema.js";
+export { PORTED_ENGINE_VERSION } from "./catalog/migration/rerail-source-migration.js";
+export { ruleSyntaxDiscovery } from "./catalog/migration/rule-syntax-migration.js";
 export {
   ADAPTER_CAPABILITIES,
   type AdapterCapabilityProfile,
@@ -38,6 +40,7 @@ export {
   LOG_REASONS, type LogReason, UNREAD_FAILURE_HEAD,
 } from "./audit/audit.js";
 export { loadPackRuleDocuments } from "./catalog/rule-documents.js";
+export { installedPackRefreshPending, PACK_REFRESH_FOLDER } from "./catalog/migration/installed-pack-refresh-state.js";
 export { admitsPreBreakingCore, atOrPastBreakingCore, INSTALLED_PACKS_DIR, installedPackDirectories, installedPacksPrefix, isOlderThanCoreRange, loadRuleCatalog, notRunReason, readRuleCatalog, RERAIL_PACK_CORE_FLOOR, runningCoreVersion, satisfiesCoreRange } from "./catalog/rule-catalog.js";
 export {
   checkRepositoryManifest,
@@ -56,7 +59,7 @@ export {
 } from "./catalog/repository-rules/repository-manifest.js";
 export type { PublishedPack } from "./catalog/packs-file/packs-file.js";
 export type { TreeConfiguration } from "./catalog/repository-rules/tree-configuration.js";
-export { WORKTREE_PACK_ID, WORKTREE_PUBLISHER, WORKTREE_RULES_FOLDER, worktreeRuleCatalog } from "./catalog/worktree-pack.js";
+export { ruleIdOfText, WORKTREE_PACK_ID, WORKTREE_PUBLISHER, WORKTREE_RULES_FOLDER, worktreeRuleCatalog } from "./catalog/worktree-pack.js";
 export { RULE_PACK_LIST } from "./catalog/pack-list.generated.js";
 export { ConversationRuleRegistry } from "./catalog/registry.js";
 export { repositoryIdentityLocation, resolveCloneId } from "./catalog/repository-identity.js";
@@ -168,6 +171,8 @@ export {
 } from "./native/native.js";
 export { ENGINE_CALL_DEADLINE_MS } from "./native/engine-call-deadline.js";
 export { LOCKS_DIR, withHomeLock } from "./native/file-lock.js";
+export { pendingMigrationLines, pendingMigrations, type PendingMigration } from "./migration/pending-migrations.js";
+export { applyMigration, planMigration, migrationWriter, type MigrationDocument, type MigrationOptions, type MigrationWrite } from "./migration/upgrade-migration.js";
 export { installedKernelsDirectories, installedKernelsPrefix, KERNELS_STAGING_DIR } from "./native/gpu-kernels.js";
 export { mainContentStoreDirectory } from "./native/rerail-build.js";
 export {
@@ -211,7 +216,7 @@ export { DATABASE_RECOVERY_ADVICE } from "./storage/damage/database-damage.js";
 export { defaultRerailHome, STATUS_LINES_FOLDER } from "./storage/rerail-home.js";
 export { launcherRecordedNode } from "./node/launcher-node.js";
 export { pinnedNodePath } from "./node/node-path.js";
-export { RERAIL_BASELINE_SCHEMA_VERSION, addColumn, type Migration } from "./storage/migrations.js";
+export { RERAIL_BASELINE_SCHEMA_VERSION, RERAIL_MIGRATIONS, addColumn, type Migration } from "./storage/migrations.js";
 export { AUDIT_HISTORY_TRIGGER_STATEMENTS } from "./storage/audit-history.js";
 export {
   analysisScopeGeneration,
@@ -233,6 +238,7 @@ export {
   checkouts,
   events,
   libraryRules,
+  homeRuleRecords,
   mergeAssistState,
   provenanceClaims,
   policySessionOwners,
@@ -254,6 +260,8 @@ export {
   steerFeedback,
   workLinks,
 } from "./storage/schema.js";
+export { personalRulesIncompatibleWithReader, withHomeRulesLock, type PersonalRuleReader } from "./catalog/home-rules/home-rule-sync.js";
+export { physicalPath } from "./catalog/checkout-control.js";
 export { bundledModelPath, ENTRY_POINTS, PACKAGE_ROOT, REQUIRED_NODE_MAJOR } from "./package-root.js";
 export { RERAIL_HOSTS, type CodingAgentState } from "./adapter-contract.js";
 export { agentSession, withoutAgentMarkers } from "./agent-session.js";

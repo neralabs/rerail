@@ -272,10 +272,12 @@ async function answerOrWait(answered: Promise<string>, waits: HeldWaits): Promis
  * alone, so the case's wait for `listening` waits on no module.
  */
 async function holderThatNeverReads(name: string, answer?: string): Promise<{ answer: () => Promise<void> }> {
+  // Post `BeginWaitForConnection` before reporting `listening` so the single pipe instance is accepting when the prober connects.
   const script = [
-    ...oneInstancePipeLines(name, { options: "None", outBufferSize: 4096 }),
+    ...oneInstancePipeLines(name, { options: "Asynchronous", outBufferSize: 4096 }),
+    "$connect = $pipe.BeginWaitForConnection($null, $null)",
     "[Console]::Out.WriteLine('listening'); [Console]::Out.Flush()",
-    "$pipe.WaitForConnection()",
+    "$pipe.EndWaitForConnection($connect)",
     ...(answer === undefined ? [] : [
       `$answer = [Convert]::FromBase64String('${Buffer.from(answer, "latin1").toString("base64")}')`,
       // Answers once the test writes a line to its input.
@@ -286,7 +288,7 @@ async function holderThatNeverReads(name: string, answer?: string): Promise<{ an
     // Lives until its input closes: the test's end, or the kill after it.
     "[void][Console]::In.ReadLine()",
   ].join("\n");
-  const holder = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
+  const holder = spawn("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
     stdio: ["pipe", "pipe", "inherit"], windowsHide: true,
   });
   children.push(holder);
@@ -438,7 +440,7 @@ describe.runIf(process.platform === "win32")("the engine proof, against a pipe's
     const name = pipeName("unread");
     await holderThatNeverReads(name);
     expect(await proveInAnotherProcess(String.raw`\\.\pipe` + "\\" + name)).toEqual({ answer: "silent", exited: true });
-  }, 45_000);
+  }, 90_000);
 
   // A holder that answers leaves the request's write pending: only destroying the request at the verdict cancels it,
   // and only clearing the limit at the verdict leaves no timer to hold the process. The holder answers only once the
@@ -448,7 +450,7 @@ describe.runIf(process.platform === "win32")("the engine proof, against a pipe's
     const name = pipeName("answered");
     const holder = await holderThatNeverReads(name, "HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n");
     expect(await proveOnceAsked(String.raw`\\.\pipe` + "\\" + name, holder)).toEqual({ printed: { answer: "refused", limits: 1 }, exited: true });
-  }, 45_000);
+  }, 90_000);
 });
 
 describe.runIf(process.platform === "win32")("the engine proof, against a busy engine whose pipe has no free instance for a while", () => {

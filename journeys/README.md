@@ -26,8 +26,8 @@ There are two suites:
      no one.
   6. `update-and-leave`: an update from today's `latest`, a rolling window of the two releases before it, and the oldest
      release tested keeps the rules, history and steering without touching repository files, and spreads uncommitted
-     main-checkout `.rerail/rules/` to linked worktrees; an uninstall that keeps the data, then a set-up again that
-     brings it back; then an uninstall that removes everything.
+     main-checkout `.rerail/rules/` to linked worktrees. An uninstall keeps the data, set-up brings it back, and a final
+     uninstall removes everything.
 
   The agent tier's `agent/skills.journey.ts` plays the first two with a real Claude Code, and is reviewed as a flow.
 - **Checks** are generated or exhaustive coverage that catches drift, and are not reviewed: in `checks/`, every command
@@ -35,6 +35,11 @@ There are two suites:
   no flow calls (`api-routes`), the registry's faults (`registry-faults`), the packs set-up recommends for other kinds
   of repository (`pack-recommendations`); and in `agent/`, each coding agent Rerail supports, driven for real
   (`real-agents`).
+
+The 0.2-team scenario of `update-and-leave` starts with repository packs, personal rules and settings in two homes.
+It checks unchanged findings while teammates update separately, then verifies an explicit repository migration and
+pull after both update. Private corpus runs set `RERAIL_JOURNEY_UPGRADE_CORPUS` and the known positive totals
+`RERAIL_JOURNEY_UPGRADE_EXPECTED_TESTS` and `RERAIL_JOURNEY_UPGRADE_EXPECTED_FINDINGS`; empty or failed baselines cannot pass.
 
 And two tiers:
 

@@ -137,6 +137,27 @@ the file, the pack and the option, and the value a rule refuses.
 
 </details>
 
+### A pack's core range
+
+A `path` pack with `pack.json` names the Rerail versions it is for in its `package.json`
+(`"peerDependencies": { "@neralabs/rerail": ">=0.2.1" }`), as a published pack does. For a pack kept in the
+repository, that range is read as semver reads it, prereleases included, and nothing more (decision 0809 §1):
+
+- A release the range admits runs the pack. `>=0.2.1` runs on 0.2.7 and on 0.3.4 alike, so a team whose members
+  update on different days keeps one range. Releases 0.3.0 to 0.3.3 refused such a range for a pack with `.rerail`
+  rules; from 0.3.4 only a published pack is refused for admitting a release before 0.3.0, since `rerail packs update`
+  gives it a newer version, and a pack kept in the repository has none.
+- A release older than every version the range admits refuses the pack, saying to run `rerail update`.
+- A release the range leaves out otherwise (`^0.2.1` on 0.3.4, or a range that is no range) refuses it, saying to run
+  `rerail migrate`, whose `repository-packs` step writes a range that admits this release and every release the old
+  one admitted (`^0.2.1` becomes `>=0.2.1`). It never writes `pack.json`: a release before 0.3.0 reads it with a strict
+  schema.
+- Each rule of the pack is then judged alone, as a rule in `.rerail/rules/` is: one the engine refuses is left out,
+  named by its file with why, and the pack's other rules run. A rule whose `.engine` is newer than the engine says to
+  run `rerail update`; a `.rerail` rule this release cannot read, in a pack whose range admits a release before 0.3.0,
+  says to run `rerail migrate`, which ports it. A scan fails on a rule left out, as it does on a folder of rules'
+  document; a session runs the rest and reports it.
+
 ### A folder's own configuration
 
 In a monorepo whose folders have their own owners, each folder's owners can choose its packs in a
@@ -292,7 +313,10 @@ scan the repository:
 - **Scan instead to suggest packs** (`--answer scan`): set-up goes on as in a repository without one, asking before it
   reads the repository.
 
-A file that cannot be read, or a listed folder that is not there, is named, and only scanning is offered. A `.rerail`
+A file that cannot be read, or a listed folder that is not there, is named, and only scanning is offered. Each pack the
+configuration keeps in the repository is read as a session will read it, on the Rerail the home runs ([a pack's core
+range](#a-packs-core-range)): one that does not load is named with why, and only scanning is offered; a rule it leaves
+out is listed with why, and the pack is offered with its other rules. A `.rerail`
 further down the tree is not offered on its own: list it in the top level's file. Set-up runs at the repository's top
 level; a nested folder is not a repository of its own.
 
@@ -307,33 +331,66 @@ not compile or is refused by its `.engine` version is a problem naming the file,
 that names an option none of its rules declares, or a value one of them refuses. `--rules-ref <ref>` checks the tree
 at that ref; `--no-rules` checks the two files only. It installs nothing, uses no network, and opens neither the
 database nor the daemon, so it runs on a fresh checkout before Rerail is set up. The published packs are left to a
-scan or a session, since only npm can give them.
+scan or a session, since only npm can give them, except that on Rerail 0.3.0 and later `config check` warns offline
+about any `@neralabs/*` pack pinned to a version published before 0.3.0.
 
 `--json` prints one `rerail.config/1` document: `valid`, `ref`, `core` (`range`, `running`, `satisfied`; `null`
 without a manifest), `packs` (`file`, the top level's file that lists packs; `files`, every configuration file read,
 the top level's first and each referenced folder's after it; and `list`, each entry with the fields a scan report's
 `packs` has and the `file` that lists it; `null` when the tree lists none), `rules` (`{ "checked": true, "files":
-<count> }`, or `{ "checked": false }` under `--no-rules` or when the two files are not valid) and `problems` (each
-`{ "file", "message" }`). A `core` the running Rerail is outside is reported with `satisfied: false`, so a tool that
+<count> }`, or `{ "checked": false }` under `--no-rules` or when the two files are not valid), `problems` (each
+`{ "file", "message" }`), and `warnings` (each `{ "file", "message" }`, such as pre-0.3.0 pinned Rerail packs). A `core` the running Rerail is outside is reported with `satisfied: false`, so a tool that
 installs Rerail can read the range it needs. A `--rules-ref` that names no commit in the clone (unknown, or not
 fetched in a shallow clone) prints a document with `valid: false`, nothing read, and one problem whose `file` is empty
 and whose message names the ref, and exits 1. A tool outside Rerail calls this command rather than parsing either file.
 
-`rerail config migrate` moves the entries of `.rerail/packs.json`, as written and in order, into `packs` of
-`.rerail/rerail.json`, and removes `.rerail/packs.json`. Without a manifest it writes one with `"core": ">=0.3.2-0"`;
-a `core` that already admits no release before 0.3.2 is kept, and any other stops the command, naming the `core` to
-write. A `channel` the manifest names is kept, and with one, or a folder it references that lists a pack without
-`version`, `core` is set to `>=0.3.3-0` unless it already admits no earlier release. With no `.rerail/packs.json` to
-move, a manifest that names a `channel` or lists a pack without `version` (or references a folder that does) under a
-`core` that admits releases before 0.3.3 gets `core` set to `>=0.3.3-0`; no other value in it changes, and it is
-written back as indented JSON. It writes nothing unless the result is valid as `rerail config check --no-rules` judges
-it (it loads no rule file) and fits in 16 KiB, and says when there is nothing to move. If `.rerail/packs.json` cannot
-be removed once `.rerail/rerail.json` is written, it says so and to remove the file by hand, and exits 1.
+`rerail config migrate [--dry-run] [--every-scanner-updated] [--add-home-packs] [--repo <dir>]` moves the entries of
+`.rerail/packs.json`, as written and in order, into `packs` of `.rerail/rerail.json`, and removes `.rerail/packs.json`.
 `rerail update` never runs it: a person runs it in one checkout and commits the change through review.
 
-A Rerail release before 0.3.0 reads neither `.rerail/rerail.json` nor its packs: it scans a migrated repository with
-`.rerail/rules/` alone and can pass without the packs. Migrate a repository once every machine that scans it runs
-0.3.2 or later; this repository's own `.rerail/packs.json` stays until the hosted check that scans it does.
+- **`core`.** Without a manifest it writes `"core": ">=0.3.2-0"`. A `core` that already admits no release before 0.3.2
+  is kept; one that admits an earlier release (`>=0.3.0`, `^0.3.1`, written for the version manifest alone) is set to
+  `>=0.3.2-0`, and the command says what it was: a file that lists packs is read by no release before 0.3.2, and
+  `core` is the oldest Rerail that reads the file. A `channel` the manifest names is kept, and with one, a pack without
+  `version`, or a folder it references that lists one, `core` is set to `>=0.3.3-0` in the same way. With no
+  `.rerail/packs.json` to move, a manifest that needs the floor gets `core` alone set to it; no other value changes,
+  and the file is written back as indented JSON.
+- **A move that stopped.** The command writes `.rerail/rerail.json` first (a temporary file renamed over it) and
+  removes `.rerail/packs.json` last. A run cut short between the two, a removal that failed, or a merge that brought
+  `.rerail/packs.json` back leaves both files listing the same packs, which every Rerail from 0.3.2 refuses: the next
+  run removes `.rerail/packs.json` and changes nothing else. Two files that list different packs are refused, naming
+  the entries only one of them lists. A temporary file a cut-short write left beside `.rerail/rerail.json` is removed
+  by the next write. A second run with nothing left to do changes no byte.
+- **What it refuses.** It writes nothing unless the result is valid as `rerail config check --no-rules` judges it (it
+  loads no rule file) and fits in 16 KiB, and says why: a `.rerail/packs.json` no Rerail reads (a comment, a trailing
+  comma, a byte order mark, a key the format does not define, a pack listed twice, a version that is not exact), a
+  `path` that is not in the tree (naming the folders holding a pack that no entry lists, for a folder renamed since),
+  a `.rerail` that is a symbolic link (no Rerail reads a configuration through one), a `core` the running Rerail is
+  outside, and a file or folder this user may not write. Nothing is changed by a refusal.
+- **Who scans the repository.** Rerail 0.2.x and earlier read neither `.rerail/rerail.json` nor the packs it lists:
+  once `.rerail/packs.json` is gone they scan the repository with `.rerail/rules/` alone and pass without its packs,
+  and no file can gate a reader that predates the gate. Rerail 0.3.0 and 0.3.1 stop with `needs Rerail >=0.3.2-0`. So
+  a move that removes `.rerail/packs.json` is written only with `--every-scanner-updated`, the person's word that every
+  machine and CI job that scans the repository runs Rerail 0.3.2 or later (0.3.3 with a `channel`); without it the
+  command says so and writes nothing. It names each workflow under `.github/workflows/` that installs an earlier
+  `@neralabs/rerail@<version>`. Until then, keep `.rerail/packs.json`: every release reads it.
+- **`--dry-run`** prints what the command would say and the unified diff of each file it would write or remove, and
+  writes nothing.
+- **This machine's packs.** The packs a person's Rerail runs in the repository by its own choice (attached by set-up,
+  `rerail packs add` or the dashboard, kept in the Rerail database) are not in either file: a session runs them beside
+  the file's packs, other machines and CI do not, and a scan of a repository that lists its packs in a file does not
+  run them. The command names each one that no file lists, so a move drops none silently, and leaves them where they
+  are. `--add-home-packs` lists them in `.rerail/rerail.json` for everyone, following the channel and at the folders
+  each is attached at; installed versions appear only in the output, never as new pins. Existing explicit version
+  pins and configuration are kept. Following packs require `core >=0.3.3-0`. A pack installed from a folder or tarball
+  on this machine, or no longer installed, stays this machine's. Writing shared following packs with `--add-home-packs`
+  (including creating a new manifest in a rules-only repository) requires `--every-scanner-updated` for the `0.3.3`
+  reader floor.
+- **Pins from before 0.3.0.** A Rerail pack pinned at a version published before 0.3.0 is named: Rerail 0.3.0 and
+  later refuse such a pack when its rules were written for an earlier Rerail.
+
+`rerail migrate` runs the same plan as its configuration step ([upgrading](upgrading.md)), with `--repository-files`
+for `--every-scanner-updated` and `--choose configuration.home-packs=add` for `--add-home-packs`.
 
 `rerail config check --json` also reports `channel`: the one the file names, or `null`. A pack that follows the
 channel is listed without `version`.

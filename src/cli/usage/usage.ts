@@ -2,7 +2,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PACKAGE_ROOT as packageRoot } from "../../engine/package-root.js";
 import { internalTesting } from "../../engine/internal-testing.js";
-import { ENGINE_USAGE } from "../engine-cli.js";
+
+export const ENGINE_USAGE = [
+  "  rerail engine dump --rule <file>... [--clause <id>] [--fused] [--setplan]   experimental: rerail engine needs RERAIL_EXPERIMENTAL_ENGINE_TOOLS=1",
+  "  rerail engine asm <file.rir>",
+  "  rerail engine sql <store.sqlite> <request.json>",
+];
 
 export interface PackageManifest {
   name: string;
@@ -45,7 +50,8 @@ export function usage(): string {
     "  rerail config check [--json] [--rules-ref <ref>] [--no-rules] [--repo <dir>]",
     "  rerail config resolve [--json] [--rules-ref <ref>] [--repo <dir>] [--channel <latest|next|canary>]",
     "  rerail config install [--prefix <dir>] [--json] [--rules-ref <ref>] [--repo <dir>] [--channel <latest|next|canary>]",
-    "  rerail config migrate [--repo <dir>]",
+    "  rerail config migrate [--dry-run] [--every-scanner-updated] [--add-home-packs] [--repo <dir>]",
+    "  rerail migrate [--apply | --dry-run | --check] [--repository-files] [--json] [--repo <dir>] [--only <step>[,<step>]] [--choose <question>=<answer>] [--all-repositories]",
     "  rerail rules export [--output <rules.json>]",
     "  rerail rules import <rules.json> [--replace]",
     "  rerail rules show <rule id> [--repo <dir>]",
@@ -53,6 +59,7 @@ export function usage(): string {
     "  rerail rules add <draft.json | rule.rerail> [--repo <dir>]",
     "  rerail rules evidence [--repo <dir>] [--days <n>] [--limit <n>] [--json]",
     "  rerail rules move [--repo <dir>] [--rule <id>] [--remove-local [--force]] [--all] [--no-prompt]",
+    "  rerail rules migrate [--apply | --dry-run | --check] [--repository-files] [--json] [--repo <dir>]",
     "  rerail show-me [--cleanup] [--repo <dir>] [--json]",
     "  rerail feedback <rule-id> <reason>",
     "  rerail feedback list [--rule <rule-id>]",
@@ -95,4 +102,67 @@ export function usage(): string {
  */
 export function usageLines(): string[] {
   return usage().split("\n").filter(line => line.startsWith("  rerail ")).map(line => line.trim());
+}
+
+/** Whether `argument` asks for command help (`--help` or `-h`). */
+export function isHelpFlag(argument: string | undefined): boolean {
+  return argument === "--help" || argument === "-h";
+}
+
+/** Whether `args` asks for command help (`--help` or `-h`). */
+export function hasHelpFlag(args: readonly string[]): boolean {
+  return args.some(isHelpFlag);
+}
+
+/** Whether `argument` is a help flag or the `help` subcommand word. */
+export function isHelpAction(argument: string | undefined): boolean {
+  return isHelpFlag(argument) || argument === "help";
+}
+
+const PROFILE_PREFIX = "rerail [--profile <name>] ";
+
+/** Remainder of a `usageLines()` entry after `rerail <command>` (or with `[--profile <name>]`), or undefined. */
+function commandLineRest(line: string, command: string, allowProfilePrefix: boolean): string | undefined {
+  const direct = `rerail ${command}`;
+  if (line === direct || line.startsWith(`${direct} `)) return line.slice(direct.length).trimStart();
+  if (!allowProfilePrefix) return undefined;
+  const profiled = `${PROFILE_PREFIX}${command}`;
+  if (line === profiled || line.startsWith(`${profiled} `)) return line.slice(profiled.length).trimStart();
+  return undefined;
+}
+
+/** Whether the leading subcommand token (or bracketed / pipe-separated group) of `rest` names `subcommand`. */
+function subcommandMatches(rest: string, subcommand: string): boolean {
+  if (rest === "") return false;
+  const close = rest.indexOf("]");
+  const group = rest.startsWith("[") && close !== -1 ? rest.slice(1, close) : rest.split(" ")[0]!;
+  return group.split("|").some(alternative => alternative.trim().split(" ")[0] === subcommand);
+}
+
+/**
+ * The lines of `rerail help` for `command` (or its `subcommand`), formatted as `Usage:\n  ...`, so per-command
+ * `--help` output cannot drift from `rerail help`.
+ */
+export function commandUsage(command: string, subcommand?: string): string {
+  const all = usageLines();
+  const direct = all.filter(line => commandLineRest(line, command, false) !== undefined);
+  const allowProfilePrefix = direct.length === 0;
+  const matchingCommand = allowProfilePrefix ? all.filter(line => commandLineRest(line, command, true) !== undefined) : direct;
+  const lines = subcommand === undefined
+    ? matchingCommand
+    : matchingCommand.filter(line => {
+      const rest = commandLineRest(line, command, allowProfilePrefix);
+      return rest !== undefined && subcommandMatches(rest, subcommand);
+    });
+  return lines.length === 0 ? usage() : ["Usage:", ...lines.map(line => `  ${line}`)].join("\n");
+}
+
+/** Writes `commandUsage(command, subcommand)` to `stdout` and returns exit code 0. */
+export function writeCommandUsage(
+  command: string,
+  subcommand?: string,
+  stdout: { write(text: string): unknown } = process.stdout,
+): number {
+  stdout.write(`${commandUsage(command, subcommand)}\n`);
+  return 0;
 }
