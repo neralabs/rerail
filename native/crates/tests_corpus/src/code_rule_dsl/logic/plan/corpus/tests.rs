@@ -2841,6 +2841,9 @@ fn a_relation_below_a_stage_the_program_reads_is_derived_by_the_stage_alone() {
     let (first, rows) = staged_count_run(&dir);
     assert_eq!(first.stage_shared, 1, "the program reads def from the stage's entries");
     assert_eq!(rows, [["B"]].map(|r| r.map(str::to_owned).to_vec()).to_vec(), "a full run's rows");
+    let (warm, rows) = staged_count_run(&dir);
+    assert_eq!(warm.stage_shared, 1, "an unchanged run still leaves whole entries for the reader");
+    assert_eq!(rows, [["B"]].map(|r| r.map(str::to_owned).to_vec()).to_vec(), "a warm run's rows");
     std::fs::write(dir.join("ws/b.py"), "class B:\n    x = 1\n").unwrap();
     let (edited, rows) = staged_count_run(&dir);
     assert_eq!(edited.stage_shared, 1, "and after an edit");

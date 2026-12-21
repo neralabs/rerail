@@ -19,7 +19,8 @@ import { daemonClient } from "../support/daemon-client.js";
 import { setUpRerail, type SetupScreens } from "../support/install.js";
 import { journeyCandidate } from "../support/run-config.js";
 import { createSandbox, type RepositoryKind, type Sandbox } from "../support/sandbox.js";
-import { scriptedSession, steerFor, type Host } from "../support/scripted-agent.js";
+import { steerOfWrite } from "../support/audit.js";
+import { scriptedSession, type Host } from "../support/scripted-agent.js";
 import { expectOverviewShowsPacks, expectRecommendedPacksInstalled, expectStartedWithPackRules, examplesIn, installedPack as installedPackOf, recommendedPacks, repositoryRules as repositoryRulesOf, steeringRuleWithExamples, type EffectiveRule, type PackRule } from "../support/state-checks.js";
 
 const HOSTS: Host[] = ["claude-code", "codex", "cursor"];
@@ -116,8 +117,7 @@ describe.each(FIRST_REPOSITORIES)("set-up's pack recommendations in a $kind repo
 
       // The steer comes in the edit's turn, or at the next call when the audit outlasts the hook's wait.
       const caughtTurn = await session.write(caught.path, caught.text);
-      const next = steerFor(caught.path, caughtTurn) === undefined ? await session.shell("git status --short") : undefined;
-      const steer = steerFor(caught.path, caughtTurn, next);
+      const { steer, next } = await steerOfWrite(api, session, sessionId, caught.path, caughtTurn);
       expect(steer, `${host} on ${ruleLanguage}, ${rule!.id}'s caught example ${caught.path}:\n${caughtTurn.output}\n${next?.output ?? ""}`).toBeDefined();
       expect(steer!.text, host).toContain(rule!.id);
       const fixed = await session.write(passes.path, passes.text);

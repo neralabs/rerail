@@ -2120,6 +2120,13 @@ jobs:
       - name: Read Python in
         run: python3 -B -c "import json, os, pathlib, shutil, subprocess, sys"
 
+      - name: Candidate Git fetch concurrency and retries
+        if: matrix.shard == 1
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: node --test test/scripts/candidate-fetch.test.mjs
+
       # As in the unit job, with TEMP and TMP at runner.temp, a long path. The runner's TEMP is an 8.3 short path
       # (C:\Users\RUNNER~1\...), and Rerail's tests compare long paths: Rerail records a checkout by its long path, and
       # the tests expect the temporary folder's path as given, so 42 of them fail on the spelling alone.

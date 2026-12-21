@@ -445,7 +445,7 @@ describe("rerail install --root", () => {
     await writeFile(`${store}-wal`, "cached");
     await writeFile(`${store}.collection.lock`, "");
     // The engine's segments, in folders beside the store.
-    const segments = [".frames", ".memo", ".objects", ".atoms", ".facts", ".files.cookies"].map(suffix => `${store}${suffix}`);
+    const segments = [".frames", ".memo", ".objects", ".atoms", ".facts", ".scopes", ".files.cookies"].map(suffix => `${store}${suffix}`);
     for (const folder of segments) {
       await mkdir(folder);
       await writeFile(join(folder, "1.seg"), "cached");
