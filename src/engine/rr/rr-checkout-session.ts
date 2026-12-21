@@ -28,7 +28,7 @@
  * again in the dashboard), each check of it recorded as not checked, saying why and what to do. The person's setting
  * keeps the rules on throughout.
  */
-import { statSync } from "node:fs";
+import { type BigIntStats, statSync } from "node:fs";
 import { resolve } from "node:path";
 import type { RrFinding } from "../native/native.js";
 import { rrBudgets, turnWaitMs } from "./rr-budgets.js";
@@ -166,13 +166,19 @@ function ruleSetKey(rules: RrRuleSet): string {
   return JSON.stringify([rules.policies, rules.options]);
 }
 
+/** The folder at `root` as the disk gives it: its device, its file id and its birth. Throws where nothing is there. */
+export type ReadFolder = (root: string) => Pick<BigIntStats, "dev" | "ino" | "birthtimeNs">;
+
+const readFolder: ReadFolder = root => statSync(root, { bigint: true });
+
 /**
  * What tells the folder at `root` from another made at its path later (a checkout removed and cloned again, or a
- * worktree added where it was): its device, its file id and its birth. Undefined where nothing is there.
+ * worktree added where it was): its device, its file id and its birth, as `read` gives them. Undefined where nothing
+ * is there.
  */
-function folderIdentity(root: string): string | undefined {
+function folderIdentity(root: string, read: ReadFolder): string | undefined {
   try {
-    const found = statSync(root, { bigint: true });
+    const found = read(root);
     return `${found.dev}:${found.ino}:${found.birthtimeNs}`;
   } catch {
     return undefined;
@@ -184,6 +190,7 @@ export class CheckoutRrSession implements RepositoryRrUser {
   readonly #open: StartResidentSession;
   readonly #slots: RrRunSlots;
   readonly #memory: PoolMemory;
+  readonly #read: ReadFolder;
   /** The repository's session the checkout uses, from its first run until it lets it go (`#leave`). */
   #repository: RepositoryRrSession | undefined;
   /** The repository's child the checkout's runs go to; none until the next run where it was ended. */
@@ -220,11 +227,16 @@ export class CheckoutRrSession implements RepositoryRrUser {
   /** The last run asked for, settled once it has ended. */
   #tail: Promise<unknown> = Promise.resolve();
 
-  constructor(root: string, start: StartResidentSession = startSession, slots: RrRunSlots = PROCESS_SLOTS) {
+  /**
+   * `read`: the folder at the checkout's path (`statSync` by default), which tells a folder made again there from the
+   * one the session's child started in.
+   */
+  constructor(root: string, start: StartResidentSession = startSession, slots: RrRunSlots = PROCESS_SLOTS, read: ReadFolder = readFolder) {
     this.#root = root;
     this.#open = start;
     this.#slots = slots;
     this.#memory = slots.memory;
+    this.#read = read;
   }
 
   /** The checkout's folder: the root its runs name. */
@@ -645,7 +657,7 @@ export class CheckoutRrSession implements RepositoryRrUser {
   #leaveReplaced(): void {
     const session = this.#session;
     // A lost session stays lost while sessions hold it (`lost`), its folder replaced or not.
-    if (session === undefined || session.lost !== undefined || folderIdentity(this.#root) === this.#folder) return;
+    if (session === undefined || session.lost !== undefined || folderIdentity(this.#root, this.#read) === this.#folder) return;
     void this.#leave();
   }
 
@@ -669,7 +681,7 @@ export class CheckoutRrSession implements RepositoryRrUser {
     if (this.#lost !== undefined) return undefined;
     if (this.#session !== undefined) return this.#session;
     try {
-      this.#folder = folderIdentity(this.#root);
+      this.#folder = folderIdentity(this.#root, this.#read);
       this.#repository ??= repositoryRrSession(this.#memory, repositoryOf(this.#root), this.#open);
       this.#session = this.#repository.open(this);
     } catch (error) {
