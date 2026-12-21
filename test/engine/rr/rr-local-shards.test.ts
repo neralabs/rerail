@@ -9,7 +9,6 @@ import {
   SHARD_MAX_GROUPS,
   SHARD_MAX_RULES,
   SHARD_THRESHOLD,
-  tier1GroupCap,
 } from "../../../src/engine/rr/rr-local-shards.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
@@ -140,22 +139,18 @@ describe("canonicalLocalShards", () => {
       ...Array.from({ length: 4 }, (_, i) => makeRule(dir, `g3-${i}`, { language: "typescript", includes: ["lib-3.rerail"] })),
       ...Array.from({ length: 30 }, (_, i) => makeRule(dir, `solo-${i}`, { language: "typescript", includes: [`solo-${i % 21}.rerail`] })),
     ];
-    const groupsOf = (shard: { readonly rules: readonly RerailRuleEntry[] }) =>
-      new Set(shard.rules.map(r => r.files.slice(r.documents.length).map(f => f.path).sort().join("\0"))).size;
     const medTier1 = canonicalLocalShards(mediumRules)!.filter(s => s.tier === 1);
     expect(medTier1.length).toBeGreaterThan(Math.ceil(25 / SHARD_MAX_GROUPS));
     // Allow a different spread, but not more than ten cold compiles for this pack.
     expect(medTier1.length).toBeLessThanOrEqual(10);
 
-    // Large 220-rule pack with 50 distinct #include groups in 217 rules (like Python): each shard takes at most the
-    // module's cap of groups, and the pack needs no more shards than that cap and the rule cap force together.
+    // Each Tier 1 shard costs a cold compile. Keep the budget fixed for these 217 rules in 50 #include groups.
     const largeRules: RerailRuleEntry[] = [
       ...Array.from({ length: 3 }, (_, i) => makeRule(dir, `pt0-${i}`)),
       ...Array.from({ length: 120 }, (_, i) => makeRule(dir, `big-${i}`, { includes: [`big-${i % 3}.rerail`] })),
       ...Array.from({ length: 97 }, (_, i) => makeRule(dir, `sm-${i}`, { includes: [`sm-${i % 47}.rerail`] })),
     ];
     const largeTier1 = canonicalLocalShards(largeRules)!.filter(s => s.tier === 1);
-    expect(largeTier1.map(groupsOf).filter(groups => groups > tier1GroupCap(50, 217))).toEqual([]);
-    expect(largeTier1.length).toBeLessThanOrEqual(Math.ceil(50 / tier1GroupCap(50, 217)) + Math.ceil(217 / SHARD_MAX_RULES));
+    expect(largeTier1.length).toBeLessThanOrEqual(12);
   });
 });

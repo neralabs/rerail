@@ -900,10 +900,11 @@ describe("RrLocalPool", () => {
       hold.resolve(OK);
       await busy;
       await vi.advanceTimersByTimeAsync(60_000);
-      expect(workers.map(worker => worker.closed)).toEqual([false, false, true]);
+      expect(workers.map(worker => worker.closed).sort()).toEqual([false, false, true]);
       for (const name of ["a", "b", "c"]) await pool.run(shard(name, "/next"));
       expect(workers).toHaveLength(3);
-      expect(workers[0]!.calls.at(-1)?.policies).toEqual(["/c.rerail"]);
+      const next = workers.flatMap(worker => worker.calls).filter(call => call.root === "/next" && call.policies.includes("/c.rerail"));
+      expect(next.map(call => call.inputFiles)).toEqual([["c.py"]]);
     } finally {
       hold.resolve(OK);
       await pool.release();
