@@ -26,9 +26,8 @@ updates:
       - "scripts/pack-data/runtimes/**"
       - "conformance/recorders/*/runtimes/**"
     groups:
-      # Dedicated groups sit before npm-minor-patch and are also excluded from it via exclude-patterns (without explicit
-      # exclude-patterns, npm-minor-patch absorbed @ast-grep/cli, vitest and @babel/* in #1710). Each lands in a pull
-      # request of its own, so one that breaks holds back none of the others. Files that pin a version in step with
+      # Dedicated groups sit before npm-minor-patch and are also excluded from it via exclude-patterns. Each lands in a
+      # pull request of its own, so one that breaks holds back none of the others. Files that pin a version in step with
       # these (the OMP host and its digests, the ast-grep reference version) are brought along by
       # .github/workflows/dependabot-pins.yml.
       omp-sdk:
@@ -70,27 +69,27 @@ updates:
     exclude-paths:
       - "fixtures/**"
     ignore:
-      # Vendored and patched in native/vendor/ via [patch.crates-io] in Cargo.toml; bumping them through Dependabot
-      # either splits the dependency graph (e.g. #1265) or bypasses the vendored patches.
+      # Vendored via [patch.crates-io] in Cargo.toml, or lockstep with a crate that is; bumping them through Dependabot
+      # either splits the dependency graph or bypasses the vendored patches. Whole-crate ignores also suppress security
+      # PRs, so advisories (raised by Dependabot alerts or cargo audit) are handled by hand as part of a lockstep bump.
       - dependency-name: "cranelift-*"
       - dependency-name: "ast-grep-*"
       - dependency-name: "tree-sitter"
       - dependency-name: "block"
-      # Exact-pinned lockstep 0.0.x family (ruff_python_parser, ruff_python_ast, ruff_python_trivia, ruff_text_size);
-      # Dependabot opened a parser-only bump (#1532) despite the ruff group below. Bump all four together by hand.
+      # Exact-pinned lockstep 0.0.x family; Dependabot bumps these individually despite the ruff group below. As above,
+      # the whole-crate ignore suppresses security PRs too, so bump the ruff_* crates together by hand across every
+      # native/**/Cargo.toml that pins them.
       - dependency-name: "ruff_*"
     groups:
       # ast-grep-language implements ast-grep-core's traits, so a version of one does not build against another
       # version of the other: they must move together if ast-grep-* is ever un-ignored above.
       ast-grep:
         patterns: ["ast-grep-*"]
-      # cranelift-codegen, cranelift-frontend, cranelift-module, cranelift-jit and cranelift-native must move together
-      # if cranelift-* is ever un-ignored above.
+      # The cranelift-* crates move together if cranelift-* is ever un-ignored above.
       cranelift:
         patterns: ["cranelift-*"]
-      # ruff_python_parser, ruff_python_ast, ruff_python_trivia and ruff_text_size are pinned to one release (`=` in
-      # native/Cargo.toml and native/crates/cpython/Cargo.toml) and build only against each other, so they must move
-      # together if ruff_* is ever un-ignored above.
+      # The ruff_* crates are pinned `=` in every native/**/Cargo.toml that uses them and build only against each other,
+      # so they must move together if ruff_* is ever un-ignored above.
       ruff:
         patterns: ["ruff_*"]
       cargo-minor-patch:
