@@ -338,7 +338,6 @@ export const JOBS = {
       // - fixtures/, packs/, conformance/, languages/, docs/rule-syntax/, gate/: test inputs & pack test-data locks
       // - scripts/profiling/sql-report.mjs + benchmark/sql-profile/: spawned by sql_executor::tests::profiling
       // - scripts/check/ci/{native-test-legs,path-free-builds}.mjs, scripts/s3/, .github/actions/{lfs,pack-test-data}/
-      // - .config/nextest.toml: the known flakes the legs retry once
       // - src/engine/code-rule/code-rule-language-registry.generated.ts: language registry parity
       // - tmp/: git_workspace::tests::discovers_current_repository_without_a_git_process asserts no tracked tmp/ file
       addPrefixes(blobs, paths, [
@@ -356,7 +355,6 @@ export const JOBS = {
       ]);
       for (const single of [
         "src/engine/code-rule/code-rule-language-registry.generated.ts",
-        ".config/nextest.toml",
         "scripts/check/ci/native-test-legs.mjs",
         "scripts/check/ci/path-free-builds.mjs",
         "scripts/profiling/sql-report.mjs",

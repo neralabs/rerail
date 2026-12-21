@@ -349,7 +349,6 @@ jobs:
               - 'scripts/check/ci/engine-inputs.mjs'
               - 'scripts/check/ci/job-inputs.mjs'
               - 'scripts/check/ci/native-test-legs.mjs'
-              - '.config/nextest.toml'
               - 'scripts/check/ci/path-free-builds.mjs'
               - 'scripts/check/ci/trusted-artifact.mjs'
               - '.github/actions/checked-marker/**'

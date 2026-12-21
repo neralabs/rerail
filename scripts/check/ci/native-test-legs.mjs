@@ -19,10 +19,6 @@
 //                                                          with tests to run go to $GITHUB_OUTPUT as `legs` (JSON)
 //   node scripts/check/ci/native-test-legs.mjs run <leg> <dir> run one leg's tests from the unpacked artifact
 //
-// A known flake (docs/testing.md, "Known flakes: one retry, until the fix") runs again once: when every test a binary
-// failed is one .config/nextest.toml's `retries` overrides name, `run` runs those tests alone (`--exact`), and the
-// binary passes if they all pass then, as nextest's retry does.
-//
 // NATIVE_TESTS_REPORT_TIME=1 has `run` add libtest's unstable `--report-time` (under RUSTC_BOOTSTRAP=1), each test's
 // time, to rebalance the legs from a run's log.
 import { spawn, spawnSync } from "node:child_process";
@@ -185,35 +181,6 @@ export function envDelta(env, parent) {
     if (parent[key] !== value) delta[key] = value;
   }
   return delta;
-}
-
-/**
- * The tests nextest's config `toml` (.config/nextest.toml's text) retries: each `test(=<path>)` in the filter of an
- * override that sets `retries` above 0, outside its comments.
- */
-export function retriedTests(toml) {
-  const names = new Set();
-  for (const table of toml.split(/^(?=\[)/mu)) {
-    if (!table.startsWith("[[profile.default.overrides]]") || !/^retries\s*=\s*[1-9]/mu.test(table)) continue;
-    const code = table.replace(/^\s*#.*$/gmu, "");
-    for (const match of code.matchAll(/test\(=([^)\s]+)\)/gu)) names.add(match[1]);
-  }
-  return names;
-}
-
-/** The test a libtest output line (`test <path> ... FAILED`, with its time under `--report-time`) says failed, or undefined. */
-export function parseFailed(line) {
-  return /^test (\S+) \.\.\. FAILED(?: <[^>]*>)?$/u.exec(line.trimEnd())?.[1];
-}
-
-/**
- * The tests to run again after a binary's run (`failed`: the tests it said failed, `result`: its summary), when each
- * is one `retried` names; else undefined. A run that crashed, or whose failures its summary counts otherwise, is no
- * flake's.
- */
-export function flakesToRetry({ code, failed, result }, retried) {
-  if (code !== 101 || result === undefined || failed.length === 0 || result.failed !== failed.length) return undefined;
-  return failed.every((name) => retried.has(name)) ? failed : undefined;
 }
 
 /** The counts of libtest's summary line (`test result: ok. 3 passed; 0 failed; 1 ignored; ...`), or undefined. */
@@ -400,22 +367,16 @@ function runBinary(binary, args, extraEnv) {
     const child = spawn(binary.exe, [...args, ...extra], { cwd: binary.cwd, env, stdio: ["ignore", "pipe", "inherit"] });
     let last;
     let pending = "";
-    const failed = [];
-    const read = (line) => {
-      last = parseResult(line) ?? last;
-      const name = parseFailed(line);
-      if (name !== undefined) failed.push(name);
-    };
     child.stdout.on("data", (chunk) => {
       process.stdout.write(chunk);
       pending += chunk.toString("utf8");
       const lines = pending.split("\n");
       pending = lines.pop();
-      for (const line of lines) read(line);
+      for (const line of lines) last = parseResult(line) ?? last;
     });
     child.on("close", (code, signal) => {
-      read(pending);
-      done({ code, signal, failed, result: last });
+      last = parseResult(pending) ?? last;
+      done({ code, signal, result: last });
     });
   });
 }
@@ -459,24 +420,12 @@ async function runLeg(leg, binaries, dir) {
     chmodSync(tmp, 0o700);
     extraEnv.TMPDIR = tmp;
   }
-  const retried = retriedTests(readFileSync(join(ROOT, ".config", "nextest.toml"), "utf8"));
   const failures = [];
   const totals = { passed: 0, failed: 0, ignored: 0 };
   for (const binary of binaries.filter((candidate) => candidate.tests[leg.id] > 0)) {
     console.log(`     Running ${relative(ROOT, binary.exe)} (${relative(ROOT, binary.cwd) || "."})`);
     const outcome = await runBinary(binary, args, extraEnv);
     addTotals(totals, outcome.result);
-    const flakes = flakesToRetry(outcome, retried);
-    if (flakes !== undefined) {
-      console.log(`\n     Retrying the known flakes (.config/nextest.toml) once: ${flakes.join(", ")}`);
-      const again = await runBinary(binary, [...flakes, "--exact"], extraEnv);
-      if (again.code === 0 && again.result?.passed === flakes.length) {
-        console.log(`     FLAKY, passed on the retry: ${flakes.join(", ")}`);
-        totals.failed -= flakes.length;
-        totals.passed += flakes.length;
-        outcome.code = 0;
-      }
-    }
     const failure = binaryFailure(binary, binary.tests[leg.id], outcome);
     if (failure !== undefined) failures.push(failure);
   }
