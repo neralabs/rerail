@@ -141,7 +141,8 @@ B101(a) :- kind(a, "assert_statement").
    engine, with nothing evaluated outside it.
 
 7. **A store of its own.** In the engine's tests each test has its own store (decision 0118). Elsewhere testing
-   mode uses `$TMPDIR/rerail-test-rr-stores/<build>.sqlite`, one per engine build, kept between invocations, unless
+   mode uses `$TMPDIR/rerail-test-rr-stores[-<effective-uid>]/<build>.sqlite`, one per engine build and user (the uid
+   suffix on Unix, where `/tmp` may be shared), kept between invocations, unless
    `RERAIL_TAPE_CACHE` names one (`corpus::use_store`, for the report's length). The project's store (decision
    0131) is its real runs': a test's run would read what they left there, and wait behind their writes
    (O-test-rr-busy).

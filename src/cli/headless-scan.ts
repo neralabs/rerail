@@ -35,8 +35,8 @@ import type { DeclaredRuleConfig } from "../engine/catalog/packs-file/pack-confi
 import type { RrPolicySource, RuleCatalog, RuleSetting } from "../engine/catalog/repository-model.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { listGitWorktreeFiles } from "../engine/catalog/rule-pack-matcher.js";
-import { rulePackPackageOf } from "../engine/catalog/rule-packs.js";
-import { resolveRrModes, setRuleSetting, setUpRepository } from "../engine/catalog/rule-configuration.js";
+import { packIdOfPackage, rulePackPackageOf } from "../engine/catalog/rule-packs.js";
+import { loadCheckoutRuleSet, resolveRrModes, setRuleSetting, setUpRepository } from "../engine/catalog/rule-configuration.js";
 import { storeLibraryRule, upsertLibraryRule } from "../engine/catalog/rule-library.js";
 import type { RuleDocument } from "../engine/catalog/rule-store.js";
 import { isWorktreePack, MAX_RULE_DOCUMENT_BYTES, rrPayloadHash, WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleCatalog, worktreeScanCatalog } from "../engine/catalog/worktree-pack.js";
@@ -369,6 +369,16 @@ export function rulesAtRef(root: string, { ref, commit, source }: RulesRefTree, 
   return { provenance, documents, skipped: [...failures, ...skipped], ...(rr.length === 0 ? {} : { rr: { catalog, source } }) };
 }
 
+/** The catalog's actual refusal for a required pack, or the existing missing-install advice. */
+function requiredPackProblem(catalog: RuleCatalog, name: string): string {
+  const packageName = rulePackPackageOf(name);
+  const refused = catalog.skipped.find(pack => pack.packageName !== null
+    && (pack.packageName === name || packIdOfPackage(pack.packageName) === name || pack.packageName === packageName));
+  if (refused !== undefined) return `pack ${name} cannot be used: ${refused.reason}`;
+  const known = [...catalog.packs.keys()].sort().join(", ") || "none";
+  return `pack ${name} is not installed in the Rerail home (installed: ${known}); install it with rerail packs add ${name}`;
+}
+
 /**
  * Each `--pack` as the id of a pack installed in the Rerail home, given by its id (`complexity`) or its package name
  * (`@neralabs/rerail-pack-complexity`). One that is not installed is an error: a scan must not pass with its rules
@@ -380,10 +390,7 @@ function installedPackIds(requested: readonly string[]): string[] {
   const installed = [...catalog.packs.values()];
   return requested.map(name => {
     const found = installed.find(pack => pack.id === name || pack.packageName === name || pack.packageName === rulePackPackageOf(name));
-    if (found === undefined) {
-      const known = installed.map(pack => pack.id).sort().join(", ") || "none";
-      throw new Error(`--pack ${name} is not installed in the Rerail home (installed: ${known}); install it with rerail packs add ${name}`);
-    }
+    if (found === undefined) throw new Error(`--${requiredPackProblem(catalog, name)}`);
     return found.id;
   });
 }
@@ -1051,6 +1058,13 @@ async function scanReport(
   };
   const { useHome, refRuleIds, repository } = home === undefined ? readConfiguration() : home.$client.transaction(readConfiguration)();
   home?.$client.close();
+  if (useHome && !explicitRr) {
+    const checkout = lookupCheckout(database, root)!;
+    const view = loadCheckoutRuleSet(database, catalog ?? installed, checkout, checkoutStatus(database, checkout),
+      parentCheckouts(database, checkout).map(parent => parent.checkoutPath));
+    const missingPacks = view.unavailable.filter(reference => reference.sourceKind === "pack");
+    if (missingPacks.length > 0) throw new Error(missingPacks.map(pack => `Required ${requiredPackProblem(catalog ?? installed, pack.sourceId)}`).join("\n"));
+  }
   const { failures: pathFailures = [], ...target } = await scanTarget(options, root, source);
   const { paths } = target;
   if (source !== undefined && paths !== null) source.restrictPaths(paths);

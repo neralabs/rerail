@@ -20,12 +20,12 @@ use std::path::{Path, PathBuf};
 
 /// Where templates are kept, one per build.
 fn templates() -> PathBuf {
-    harness_folder(std::env::temp_dir().join("rerail-store-templates"))
+    harness_folder(super::user_temp_directory("rerail-store-templates"))
 }
 
 /// Where the tests' stores are: one directory each, `<pid>-<n>`, so that sweeping them reads only theirs.
 fn copies() -> PathBuf {
-    harness_folder(std::env::temp_dir().join("rerail-test-stores"))
+    harness_folder(super::user_temp_directory("rerail-test-stores"))
 }
 
 /// One of the test harness's own folders, kept to the mapped files' rules (`rerail_blocks::mapped`): the user's alone.
