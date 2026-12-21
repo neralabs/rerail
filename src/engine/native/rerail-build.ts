@@ -100,12 +100,13 @@ export function contentStoreOverride(): string | undefined {
  * What the engine writes beside a content store, as suffixes of its path: SQLite's `-wal`, `-shm` and `-journal`, the
  * locks its collection and upkeep take (`.collection.lock`, `.runs.lock`), the folders of segments that hold its
  * frames, its memo, its tapes and sources, its atoms' blocks and its kept facts (`.frames`, `.memo`, `.objects`,
- * `.atoms`, `.facts`: the engine's `segments::segment_bytes`), and the file observer's own store beside it (`.files`,
- * with SQLite's files and its journal's cookies, `observe::store_beside`).
+ * `.atoms`, `.facts`: the engine's `segments::segment_bytes`), the folder of its runs' leases on their analysis scopes
+ * (`.scopes`, `scope_lease`, decision 0547), and the file observer's own store beside it (`.files`, with SQLite's files
+ * and its journal's cookies, `observe::store_beside`).
  */
 export const CONTENT_STORE_SIDECARS = [
   "-wal", "-shm", "-journal", ".collection.lock", ".runs.lock",
-  ".frames", ".memo", ".objects", ".atoms", ".facts",
+  ".frames", ".memo", ".objects", ".atoms", ".facts", ".scopes",
   ".files", ".files-wal", ".files-shm", ".files-journal", ".files.cookies",
 ] as const;
 

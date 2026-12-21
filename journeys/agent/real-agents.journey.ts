@@ -22,7 +22,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { bounded, configureHostAuth, hostCli, hostCommand, readDeliveries, run } from "../../scripts/host/host-harness.js";
-import { awaitFindings } from "../support/audit.js";
+import { awaitFindings, warmCheckoutRules } from "../support/audit.js";
 import { AGENT_TIER, agentEnvironment, CLAUDE_PROVIDER_VARIABLES, CLAUDE_RUN_LIMIT_MS, claude, inFreshSandbox, noteAgentRun, requireDisposableRunner, requireProviderVariables, withRetry } from "../support/claude-code.js";
 import { addCreatedRule, breakingFile, type CreatedRule } from "../support/created-rule.js";
 import { daemonClient } from "../support/daemon-client.js";
@@ -168,12 +168,17 @@ describe.runIf(AGENT_TIER)("S5: real coding agents are steered by the candidate"
       await withRetry(2, (attempt) => inFreshSandbox(`real-${host}-${attempt}`, "react-ts", async (sandbox, candidate) => {
         // OMP and Pi keep their configuration under `.omp/agent` and `.pi/agent`, which a person who uses them has.
         if (host === "omp" || host === "pi") mkdirSync(join(sandbox.home, `.${host}`, "agent"), { recursive: true });
-        await setUpRerail(sandbox, { version: candidate.core, agents: [host] });
+        // OMP and Pi have no scripted session (`support/scripted-agent.ts`): Claude Code is set up beside them, whose
+        // hooks run the rules once before the real session (`warmCheckoutRules`).
+        const scripted = host === "omp" || host === "pi" ? "claude-code" : host;
+        await setUpRerail(sandbox, { version: candidate.core, agents: scripted === host ? [host] : [host, scripted] });
         expectRegisteredByCandidate(sandbox, host, registration);
 
         const marker = `retired_${nonce()}`;
         const rule: CreatedRule = { id: `local:no-${marker.replaceAll("_", "-")}`, marker, mode: "steer" };
         await addCreatedRule(sandbox, rule);
+        // The session in print mode ends seconds after its edit: in a checkout whose rules ran since the rule was added.
+        await warmCheckoutRules(sandbox, scripted);
         const file = breakingFile(rule);
         const since = Date.now();
         const exitCode = await runSession(sandbox, host, prompt(host, file));
