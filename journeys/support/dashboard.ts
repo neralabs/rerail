@@ -7,9 +7,30 @@
  */
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type { Page } from "@playwright/test";
+import { expect as expectPage, type Page } from "@playwright/test";
 import { dashboardLink } from "./daemon-client.js";
 import type { Sandbox } from "./sandbox.js";
+
+/**
+ * Waits for the Sessions page's initial transcript page to finish loading, then loads every earlier page until the
+ * session's start is shown. Both `.bound` ("Session started") and `[data-act="earlier"]` stay in the DOM simultaneously
+ * (`ui/render/timeline.js` toggles `hidden` on each), so visibility is polled per locator instead of combining them
+ * with `.or()`, which fails Playwright strict mode when both nodes exist.
+ */
+export async function loadAllTranscriptPages(page: Page, maxPages = 500): Promise<void> {
+  const sessionStart = page.locator(".bound", { hasText: "Session started" });
+  const earlier = page.locator('[data-act="earlier"]');
+  await expectPage.poll(async () => (await sessionStart.isVisible()) || (await earlier.isVisible())).toBe(true);
+  for (let pages = 0; pages < maxPages && await earlier.isVisible(); pages++) {
+    const label = await earlier.textContent();
+    await earlier.click();
+    await expectPage.poll(async () => {
+      if (await sessionStart.isVisible()) return "done";
+      if (!(await earlier.isVisible())) return "done";
+      return (await earlier.textContent()) !== label ? "loaded" : "waiting";
+    }).not.toBe("waiting");
+  }
+}
 
 /** The dashboard open in Chromium, and when its link was opened (`Date.now()`), so a view's response can be timed. */
 export interface OpenedDashboard {
