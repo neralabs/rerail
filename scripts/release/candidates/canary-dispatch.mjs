@@ -9,16 +9,10 @@
 //
 //   dispatch
 //     Reads `CANARY_DISPATCH_TARGETS`, `GITHUB_REPOSITORY_OWNER`, and `VERSION`, and dispatches every target via
-//     `gh api` (continuing through failures so one broken consumer never starves another). The workflow runs it only once
-//     the release journeys passed on the canary (decision 0808). With `CANARY`, core's `canary` dist-tag as npm holds it
-//     now, it dispatches nothing when that canary is newer than `VERSION`, saying so as a warning and in the step
-//     summary: a re-run of an older run whose journeys failed at first must not send its canary after a newer run's.
-//
-//   withhold
-//     For a canary the run published whose release journeys did not pass: says, as an error and in
-//     `$GITHUB_STEP_SUMMARY`, that `VERSION` is on npm's `canary` tag but sent to no one downstream, because the journeys
-//     came to `JOURNEYS` (their job's result), with the run (`RUN_URL`) and its journey review (`REVIEW_URL`, when the
-//     run built one), and exits 1, so the run fails where everyone sees it.
+//     `gh api` (continuing through failures so one broken consumer never starves another). The workflow runs it as soon
+//     as the canary publish is verified on npm (decision 0808, amended). With `CANARY`, core's `canary` dist-tag as npm
+//     holds it now, it dispatches nothing when that canary is newer than `VERSION`, saying so as a warning and in the
+//     step summary: a re-run of an older run must not send its canary after a newer run's.
 import { execFileSync } from "node:child_process";
 import { appendFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -30,7 +24,7 @@ const TARGET_PATTERN = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\.ya?ml$/u;
 export const NO_TARGETS_WARNING = "No downstream workflow is notified of this canary: CANARY_DISPATCH_TARGETS in the release-canary environment lists none.";
 
 const USAGE = [
-  "usage: node scripts/release/candidates/canary-dispatch.mjs <parse|dispatch|withhold>",
+  "usage: node scripts/release/candidates/canary-dispatch.mjs <parse|dispatch>",
 ].join("\n");
 
 /**
@@ -39,20 +33,7 @@ const USAGE = [
  */
 export function overtakenNotice(version, canary) {
   if (!canary || compareVersions(version, canary) >= 0) return null;
-  return `No downstream workflow is notified of ${version}: npm's canary is now ${canary}, a newer build, so this one is not sent after it. Run release-canary.yml again to test and send the newest.`;
-}
-
-/** What the journeys' job's result says of them, in a sentence's words. */
-const JOURNEYS_CAME_TO = { failure: "failed", cancelled: "were cancelled", skipped: "did not run" };
-
-/**
- * The step summary of a canary `version` that is published but sent to no one downstream, because its release journeys
- * came to `journeys` (their job's result), with the run's address and its journey review's, when it has one.
- */
-export function withheldSummary({ version, journeys, runUrl, reviewUrl = "" }) {
-  const outcome = JOURNEYS_CAME_TO[journeys] ?? `came to ${journeys || "nothing"}`;
-  const review = /^https:\/\/[^\s()]+$/u.test(reviewUrl) ? ` [Journey review](${reviewUrl}).` : "";
-  return `Canary \`${version}\` is published on npm under \`canary\`, but not sent downstream: the release journeys on it ${outcome}. [Journeys run](${runUrl}).${review}`;
+  return `No downstream workflow is notified of ${version}: npm's canary is now ${canary}, a newer build, so this one is not sent after it. Run release-canary.yml again to send the newest.`;
 }
 
 function validateTargetSpec(spec) {
@@ -184,13 +165,6 @@ export function main(
       if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${NO_TARGETS_WARNING}\n`);
     }
     return 0;
-  }
-
-  if (command === "withhold") {
-    const summary = withheldSummary({ version: env.VERSION, journeys: env.JOURNEYS, runUrl: env.RUN_URL, reviewUrl: env.REVIEW_URL ?? "" });
-    print(`::error::${summary}`);
-    if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${summary}\n`);
-    return 1;
   }
 
   if (command === "dispatch") {
