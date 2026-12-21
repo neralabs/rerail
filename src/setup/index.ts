@@ -16,6 +16,7 @@ export {
   VERSIONS_DIR,
 } from "./updater.js";
 export { UPDATE_CHECK_FILE } from "./update-check.js";
+export { needsInstalledPackRefresh, refreshInstalledPacks } from "./installed-pack-refresh.js";
 export { codingAgentHome, codingAgentStates, registrationRoot, SEEN_AGENTS_FILE } from "./coding-agents.js";
 export { CLAUDE_HOOK_EVENTS, CURSOR_HOOK_EVENTS, registerHarnesses } from "./harness-registration.js";
 export { missingClaudeHookScripts } from "./registered-hooks.js";

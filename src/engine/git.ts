@@ -1,25 +1,30 @@
-import { accessSync, constants, existsSync, realpathSync, statSync } from "node:fs";
+import { constants, existsSync, statSync } from "node:fs";
 import { access, realpath, stat } from "node:fs/promises";
-import { availableParallelism, homedir, userInfo } from "node:os";
+import { availableParallelism, homedir } from "node:os";
 import { dirname, join, posix, resolve, win32 } from "node:path";
 import { getSystemErrorMap, promisify } from "node:util";
 import { MessageChannel, type MessagePort, receiveMessageOnPort, Worker } from "node:worker_threads";
 import { execFile, spawnSync } from "./child-process.js";
-import { endGitTree, runGitSyncBytes, startGit, type GitProcess } from "./git-start.js";
+import {
+  endGitTree,
+  gitStartCounts,
+  runGitSyncBytes,
+  startGit,
+  type GitProcess,
+  type GitQuestion,
+  type GitQuestionCount,
+  type GitStartCounts,
+} from "./git-start.js";
+export { gitStartCounts, type GitQuestion, type GitQuestionCount, type GitStartCounts };
 import { fileStamp } from "./file-stamp.js";
 import { withinCheckout } from "./catalog/checkout-control.js";
 import { CallGuard, OLDER_GIT, READS_NO_WORKTREE, stdoutOrFailure, unanswered, type AskLater, type GitVariables } from "./git-guard/call-guard.js";
 import { guardedCall, inTurn, type StartLater } from "./git-guard/guarded-diff.js";
+import {
+  currentSearch, gitTrust, pathCandidates, programDisk, searchGitFrom, trustedFolder, type GitPathProbe, type GitSearch, type GitTrust,
+} from "./system-programs.js";
 
-/** What Rerail looks for Git with: the system, the account's home, `PATH`, and the folder it runs in. */
-export interface GitSearch {
-  platform: NodeJS.Platform;
-  home: string;
-  /** The `PATH` value, undefined when unset. */
-  path: string | undefined;
-  /** The folder Rerail runs in, normally inside the repository a coding agent works on; undefined once deleted. */
-  cwd: string | undefined;
-}
+export { searchGitFrom, trustedPathEntries, trustedProgramOnPath, type GitPathProbe, type GitSearch } from "./system-programs.js";
 
 /**
  * Where Git is looked for, in order: each `PATH` entry Rerail can trust, then the usual install locations, so a Git
@@ -41,11 +46,6 @@ export function gitCandidates(search: GitSearch = currentSearch(), probe: GitPat
   return [...candidateOrder(search, gitTrust(search, probe))];
 }
 
-/** Where this process looks for Git from: the platform, the account's home, `PATH` and the folder it runs in. */
-function currentSearch(): GitSearch {
-  return { platform: process.platform, home: accountHome(), path: process.env.PATH, cwd: currentFolder() };
-}
-
 /**
  * {@link gitCandidates} one at a time, each once, so a search can stop at the first Git that runs. Windows paths ignore
  * case, so there `C:\Program Files` and `c:\program files` are one candidate, kept as first spelled.
@@ -60,37 +60,6 @@ function* candidateOrder(search: GitSearch, trust: GitTrust): Generator<string> 
       yield candidate;
     }
   }
-}
-
-let searchFolder: string | undefined;
-
-/**
- * Has Git looked for as if Rerail ran in `folder` (undefined: the current folder again). The daemon runs in the Rerail
- * home, not the repository it serves, and calls this before its first Git call, so a `PATH` entry inside that repository
- * is still skipped and a home that is itself a Git repository (dotfiles) does not hide the person's own tools.
- */
-export function searchGitFrom(folder: string | undefined): void {
-  searchFolder = folder;
-}
-
-/**
- * The folder Git is looked for from: the one {@link searchGitFrom} named, else the current folder, or undefined when
- * that was deleted under the process (`process.cwd()` throws `ENOENT`).
- */
-function currentFolder(): string | undefined {
-  if (searchFolder !== undefined) return searchFolder;
-  try {
-    return process.cwd();
-  } catch {
-    return undefined;
-  }
-}
-
-/** What {@link gitCandidates} asks of the disk; tests pass their own. */
-export interface GitPathProbe {
-  exists(path: string): boolean;
-  /** The path with every symlink resolved, or the path itself when it cannot be resolved. */
-  realpath(path: string): string;
 }
 
 function installLocations(platform: NodeJS.Platform, home: string): string[] {
@@ -116,103 +85,6 @@ function installLocations(platform: NodeJS.Platform, home: string): string[] {
   ];
 }
 
-/** What decides whether Rerail may run a program from a folder: the repository it runs in, and the platform's paths. */
-interface GitTrust {
-  readonly windows: boolean;
-  readonly paths: typeof posix;
-  /**
-   * The repository Rerail runs in by the path as written and with symlinks resolved, both sides: macOS's /var is
-   * /private/var, and a link in the repository can point out of it. Empty outside any repository.
-   */
-  readonly repository: readonly string[];
-  readonly probe: GitPathProbe;
-}
-
-function gitTrust(search: GitSearch, probe: GitPathProbe): GitTrust {
-  const windows = search.platform === "win32";
-  const paths = windows ? win32 : posix;
-  const repository = search.cwd === undefined ? undefined : enclosingRepository(paths.resolve(search.cwd), paths, probe);
-  return { windows, paths, repository: repository === undefined ? [] : [repository, probe.realpath(repository)], probe };
-}
-
-/**
- * Whether Rerail may run a program from `folder`: an absolute folder outside every `node_modules`, and outside the
- * repository it runs in by its path and by its real path.
- */
-function trustedFolder(folder: string, { windows, paths, repository, probe }: GitTrust): boolean {
-  if (!(windows ? /^(?:[A-Za-z]:[\\/]|\\\\)/.test(folder) : folder.startsWith("/"))) return false;
-  if (folder.split(/[\\/]/).some(part => (windows ? part.toLowerCase() : part) === "node_modules")) return false;
-  if (repository.length === 0) return true;
-  const absolute = paths.resolve(folder);
-  return ![absolute, probe.realpath(absolute)].some(form => repository.some(root => within(root, form, paths)));
-}
-
-/** The `PATH` entries Rerail may run a program from ({@link trustedFolder}), in order, as written; each is checked only when reached. */
-function* trustedEntries(search: GitSearch, trust: GitTrust): Generator<string> {
-  if (search.path === undefined) return;
-  for (const written of search.path.split(trust.windows ? ";" : ":")) {
-    // Windows allows a quoted entry, which cmd.exe and CreateProcess unquote.
-    const entry = trust.windows ? written.replace(/^"(.*)"$/, "$1") : written;
-    if (trustedFolder(entry, trust)) yield entry;
-  }
-}
-
-/** `program` (Git by default) on each `PATH` entry Rerail may run a program from, in order; each entry is resolved only when reached. */
-function* pathCandidates(search: GitSearch, trust: GitTrust, program = trust.windows ? "git.exe" : "git"): Generator<string> {
-  for (const entry of trustedEntries(search, trust)) yield trust.paths.join(entry, program);
-}
-
-/**
- * The `PATH` entries Rerail may run a program from, by the trust Git's search applies ({@link trustedFolder}), in
- * order: the `PATH` to hand a program Rerail starts that itself looks for programs on `PATH` (as `xdg-open` does), so
- * none of those comes from the repository either. `search` overrides this process's own, as for
- * {@link trustedProgramOnPath}.
- */
-export function trustedPathEntries(search: Partial<GitSearch> = {}, probe: GitPathProbe = machine): string[] {
-  const full = { ...currentSearch(), ...search };
-  return [...trustedEntries(full, gitTrust(full, probe))];
-}
-
-/**
- * The first runnable `name` on a `PATH` entry Rerail may run a program from, by the trust Git's search applies
- * ({@link trustedFolder}): absolute, outside every `node_modules`, and outside the repository Rerail runs in; undefined
- * when there is none. For a program Rerail hands something private to, such as the browser opener. `search` overrides
- * this process's own (`PATH`, the platform, the folder it runs in).
- */
-export function trustedProgramOnPath(name: string, search: Partial<GitSearch> = {}, probe: GitProbe & GitPathProbe = machine): string | undefined {
-  const full = { ...currentSearch(), ...search };
-  for (const candidate of pathCandidates(full, gitTrust(full, probe), name)) {
-    if (probe.runnable(candidate)) return candidate;
-  }
-  return undefined;
-}
-
-/** The nearest folder at or above `folder` that holds a `.git` entry, read from disk without running Git. */
-function enclosingRepository(folder: string, paths: typeof posix, probe: GitPathProbe): string | undefined {
-  for (let current = folder; ; current = paths.dirname(current)) {
-    if (probe.exists(paths.join(current, ".git"))) return current;
-    if (paths.dirname(current) === current) return undefined;
-  }
-}
-
-function within(folder: string, path: string, paths: typeof posix): boolean {
-  const relative = paths.relative(folder, path);
-  return relative === "" || (relative !== ".." && !relative.startsWith(`..${paths.sep}`) && !paths.isAbsolute(relative));
-}
-
-/**
- * The account's own home, not `HOME`: the install's health check runs Rerail with a scratch `HOME`, and it must find
- * the same Git as the person's sessions do. An account without a user database entry (a container's arbitrary uid)
- * falls back to `HOME`.
- */
-function accountHome(): string {
-  try {
-    return userInfo().homedir;
-  } catch {
-    return homedir();
-  }
-}
-
 export class GitUnavailableError extends Error {
   /** Every path Rerail looked for Git at. */
   readonly looked: readonly string[];
@@ -234,24 +106,7 @@ export interface GitProbe {
 }
 
 const machine: GitProbe & GitPathProbe = {
-  exists: existsSync,
-  runnable(path) {
-    try {
-      // Windows has no execute bit (X_OK checks existence there); a git.exe that is a file is what it runs.
-      if (!statSync(path).isFile()) return false;
-      accessSync(path, constants.X_OK);
-      return true;
-    } catch {
-      return false;
-    }
-  },
-  realpath(path) {
-    try {
-      return realpathSync.native(path);
-    } catch {
-      return path;
-    }
-  },
+  ...programDisk,
   developerDir() {
     // Without DEVELOPER_DIR, which overrides the answer and which a repository's environment could set.
     const selected = spawnSync("/usr/bin/xcode-select", ["-p"], { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } });
@@ -1024,6 +879,8 @@ export interface RunGitOptions {
   timeout?: number;
   /** Variables set over the inherited environment; an undefined value removes one. Rerail's fixed ones ({@link gitEnvironment}) still win. */
   env?: Readonly<Record<string, string | undefined>>;
+  /** The semantic question this Git call answers, counted in {@link gitStartCounts}. */
+  question?: GitQuestion | undefined;
 }
 
 /**
@@ -1118,7 +975,7 @@ function timeLeftFromFirstStart(limitMs: number): () => number {
  */
 export function runGit(cwd: string, args: readonly string[], options: RunGitOptions = {}): GitResult {
   const git = withinCallLimit(options.timeout ?? DEFAULT_TIMEOUT_MS);
-  const guard = callGuard.now({ cwd, args, env: options.env ?? {} }, (question, asked) => stdoutOrFailure(git(cwd, question, asked)));
+  const guard = callGuard.now({ cwd, args, env: options.env ?? {} }, (question, asked) => stdoutOrFailure(git(cwd, question, { ...asked, question: "guard-check" })));
   // A call the guard asks nothing for starts as one Git with the call's own time limit, as before the guard.
   if (guard === READS_NO_WORKTREE) return startGitSync(cwd, args, options);
   if (guard === OLDER_GIT) return git(cwd, args, options);
@@ -1140,7 +997,7 @@ export async function runGitWithoutBlocking(cwd: string, args: readonly string[]
 /** {@link runGitWithoutBlocking}, the call's own Git keeping its stdout's bytes where `keepBytes` asks (the guard's questions never do). */
 async function withoutBlocking(cwd: string, args: readonly string[], options: RunGitOptions & { keepBytes?: boolean }): Promise<GitResult> {
   const git = laterWithinCallLimit(options.timeout ?? DEFAULT_TIMEOUT_MS);
-  const guard = await callGuard.later({ cwd, args, env: options.env ?? {} }, async (question, asked) => stdoutOrFailure(await git(cwd, question, asked)));
+  const guard = await callGuard.later({ cwd, args, env: options.env ?? {} }, async (question, asked) => stdoutOrFailure(await git(cwd, question, { ...asked, question: "guard-check" })));
   if (guard === READS_NO_WORKTREE || guard === OLDER_GIT) return await git(cwd, args, options);
   return "env" in guard ? await guardedCall(git, { cwd, args, options }, guard) : unanswered(guard);
 }
@@ -1245,8 +1102,8 @@ function startGitBytes(cwd: string, args: readonly string[], options: RunGitOpti
 
 /** One blocking start of the Git at `executable` with `args`, as {@link runGitBytes} makes it. */
 function runGitWith(executable: string, args: readonly string[], options: RunGitOptions): Omit<GitResult, "stdout"> & { stdout: Buffer } {
-  const { env, ...limits } = options;
-  const result = runGitSyncBytes(executable, args, gitEnvironment(executable, env), { timeout: DEFAULT_TIMEOUT_MS, ...limits });
+  const { env, question, ...limits } = options;
+  const result = runGitSyncBytes(executable, args, gitEnvironment(executable, env), { timeout: DEFAULT_TIMEOUT_MS, ...limits }, question);
   // `spawnSync` gives "" for a signal Node has no name for (`GitRunResult`): no name to say.
   const signal = result.signal === null || result.signal === "" ? undefined : result.signal;
   return { status: result.status, ...(signal === undefined ? {} : { signal }), stdout: result.stdout ?? Buffer.alloc(0), stderr: result.stderr ?? "", ...(result.error === undefined ? {} : { error: result.error }) };
@@ -1285,7 +1142,7 @@ async function runGitAsyncWith(executable: string, args: readonly string[], opti
   const { maxBuffer = 1024 * 1024, maxErrorBuffer = maxBuffer, timeout = DEFAULT_TIMEOUT_MS, signal } = options;
   if (signal?.aborted === true) return { status: null, stdout: "", stderr: "", error: new Error("Git was not started: the read was stopped") };
   const { promise, resolve: settle } = Promise.withResolvers<GitResult>();
-  const child = startOrError(() => startGit(executable, args, gitEnvironment(executable, options.env), "pipe"));
+  const child = startOrError(() => startGit(executable, args, gitEnvironment(executable, options.env), "pipe", options.question));
   if (child instanceof Error) return { status: null, stdout: "", stderr: "", error: child };
   const printed = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
   const most = { stdout: maxBuffer, stderr: maxErrorBuffer };
@@ -1344,8 +1201,8 @@ function endInput(child: GitProcess, input: string | undefined): void {
 }
 
 /** Trimmed stdout of a successful `git -C <cwd> <args>`, or undefined when it fails. */
-export function gitText(cwd: string, args: readonly string[]): string | undefined {
-  const result = runGit(cwd, args);
+export function gitText(cwd: string, args: readonly string[], options?: Pick<RunGitOptions, "question">): string | undefined {
+  const result = runGit(cwd, args, options);
   return result.status === 0 ? result.stdout.trim() : undefined;
 }
 
@@ -1527,16 +1384,16 @@ async function exited(child: GitProcess): Promise<void> {
  * Its timeout and `signal` end it as they end a batch read ({@link settleWhenDone}); it settles once that Git has exited
  * ({@link GitReadOptions}).
  */
-async function gitOutput(cwd: string, args: readonly string[], signal: AbortSignal | undefined): Promise<string | undefined> {
-  return (await gitStdout(cwd, args, signal))?.trim();
+async function gitOutput(cwd: string, args: readonly string[], signal: AbortSignal | undefined, question: GitQuestion): Promise<string | undefined> {
+  return (await gitStdout(cwd, args, signal, GIT_OUTPUT_MAX_BYTES, question))?.trim();
 }
 
 /** The most bytes of stdout `gitStdout` reads by default: past it, the read fails. */
 const GIT_OUTPUT_MAX_BYTES = 1024 * 1024;
 
 /** Stdout, as Git wrote it, of a successful Git command run as `gitOutput` runs one; undefined past `maxBuffer` bytes. */
-async function gitStdout(cwd: string, args: readonly string[], signal: AbortSignal | undefined, maxBuffer = GIT_OUTPUT_MAX_BYTES): Promise<string | undefined> {
-  const read = await readGit(cwd, args, signal, maxBuffer);
+async function gitStdout(cwd: string, args: readonly string[], signal: AbortSignal | undefined, maxBuffer = GIT_OUTPUT_MAX_BYTES, question: GitQuestion = "other"): Promise<string | undefined> {
+  const read = await readGit(cwd, args, signal, maxBuffer, question);
   return read.ended === "printed" ? read.stdout : undefined;
 }
 
@@ -1553,11 +1410,11 @@ type GitRead = { readonly ended: "printed"; readonly stdout: string } | { readon
  * its output has closed. Run again with the Git found again when the one kept is gone ({@link readWithGit}). A read of
  * worktree files runs under the guard {@link runGit} puts on such a call ({@link readerGuard}).
  */
-async function readGit(cwd: string, args: readonly string[], signal: AbortSignal | undefined, maxBuffer: number): Promise<GitRead> {
+async function readGit(cwd: string, args: readonly string[], signal: AbortSignal | undefined, maxBuffer: number, question: GitQuestion): Promise<GitRead> {
   // Git's version, the guard's config listing and the read share the read's one time limit, as a guarded runGit call's do.
   const left = timeLeftFromFirstStart(DEFAULT_TIMEOUT_MS);
   const guard = await readerGuard(cwd, args, { signal, left });
-  return "ended" in guard ? guard : await readGitWith(cwd, args, { signal, maxBuffer, env: guard.env, timeoutMs: left() });
+  return "ended" in guard ? guard : await readGitWith(cwd, args, { signal, maxBuffer, env: guard.env, timeoutMs: left(), question });
 }
 
 /** How long the Gits of one read may still run, and its stop. */
@@ -1581,7 +1438,7 @@ async function readerGuard(cwd: string, args: readonly string[], limit: ReadLimi
 /** The guard's questions for a read in `cwd`: Git's version as a read of Git's output, the config listing as it asks. */
 function readerAsker(cwd: string, { signal, left }: ReadLimit): AskLater<GitReadEnd> {
   return async (args, asked = { env: {}, maxBuffer: GIT_OUTPUT_MAX_BYTES }) => {
-    const read = await readGitWith(cwd, args, { signal, ...asked, timeoutMs: left() });
+    const read = await readGitWith(cwd, args, { signal, ...asked, timeoutMs: left(), question: "guard-check" });
     return read.ended === "printed" ? read.stdout : read;
   };
 }
@@ -1596,14 +1453,15 @@ interface ReadStart {
   readonly env: GitVariables;
   /** What is left of the read's time limit: with none left, it starts no Git and ends as past its limit. */
   readonly timeoutMs: number;
+  readonly question: GitQuestion;
 }
 
 /** One Git read as {@link readGit} makes it, with `start.env` set and no guard of its own. */
-async function readGitWith(cwd: string, args: readonly string[], { signal, maxBuffer, env, timeoutMs }: ReadStart): Promise<GitRead> {
+async function readGitWith(cwd: string, args: readonly string[], { signal, maxBuffer, env, timeoutMs, question }: ReadStart): Promise<GitRead> {
   if (timeoutMs === 0) return { ended: "timed-out" };
   const read = await readWithGit<GitRead>({ timeoutMs, signal }, async (executable, limits) => {
     const { promise, resolve: settle } = Promise.withResolvers<GitRead>();
-    const child = startOrError(() => startGit(executable, [...SAFE_CONFIG, "-C", cwd, ...args], { ...gitEnvironment(executable, env), GIT_TERMINAL_PROMPT: "0" }, "ignore"));
+    const child = startOrError(() => startGit(executable, [...SAFE_CONFIG, "-C", cwd, ...args], { ...gitEnvironment(executable, env), GIT_TERMINAL_PROMPT: "0" }, "ignore", question));
     if (child instanceof Error) return { answer: { ended: "failed" }, missing: false };
     const missing = startMissing(child);
     const printed = gitPrinted(child, maxBuffer);
@@ -1646,7 +1504,7 @@ function endPastMaxBuffer(child: GitProcess): void {
 
 /** The commit `HEAD` names in `cwd`; undefined outside a repository, or before its first commit. */
 export async function gitHead(cwd: string, options: GitReadOptions = {}): Promise<string | undefined> {
-  return await gitOutput(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"], options.signal);
+  return await gitOutput(cwd, ["rev-parse", "--verify", "--quiet", "HEAD"], options.signal, "read-head");
 }
 
 /**
@@ -1657,14 +1515,26 @@ export async function gitHead(cwd: string, options: GitReadOptions = {}): Promis
  */
 export async function gitExcludeFiles(cwd: string, options: GitReadOptions = {}): Promise<string[] | undefined> {
   // Git prints the path relative to `cwd` unless it is elsewhere; `--path-format` would need Git 2.31.
-  const exclude = await gitOutput(cwd, ["rev-parse", "--git-path", "info/exclude"], options.signal);
+  const exclude = await gitOutput(cwd, ["rev-parse", "--git-path", "info/exclude"], options.signal, "read-ignore-files");
   if (exclude === undefined) return undefined;
   if (exclude === "") return [];
+  return await readConfiguredExcludeFiles(cwd, exclude, options);
+}
+
+/**
+ * `exclude` (`info/exclude`) and the file `core.excludesFile` names in `cwd` (else Git's default), absolute.
+ * Undefined when reading `core.excludesFile` timed out or was stopped.
+ */
+async function readConfiguredExcludeFiles(
+  cwd: string,
+  exclude: string,
+  options: GitReadOptions & { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform } = {},
+): Promise<string[] | undefined> {
   // Git fails when `core.excludesFile` is unset: Git's default then holds.
-  const configured = await readGit(cwd, ["config", "--path", "--get", "core.excludesFile"], options.signal, GIT_OUTPUT_MAX_BYTES);
+  const configured = await readGit(cwd, ["config", "--path", "--get", "core.excludesFile"], options.signal, GIT_OUTPUT_MAX_BYTES, "read-ignore-files");
   if (configured.ended === "timed-out") return undefined;
   const named = configured.ended === "printed" ? configured.stdout.trim() : "";
-  return [resolve(cwd, exclude), resolve(cwd, named || defaultExcludesFile())];
+  return [resolve(cwd, exclude), resolve(cwd, named || defaultExcludesFile(options.env, options.platform))];
 }
 
 /**
@@ -1714,20 +1584,27 @@ export function gitGlobalConfigFiles(env: NodeJS.ProcessEnv = process.env, platf
 }
 
 /**
- * The configuration files that can name the excludes file of the Git checkout at `cwd`, absolute: its repository's
- * `config` and its worktree's `config.worktree`, and the global files ({@link gitGlobalConfigFiles}, from `env` on
- * `platform`). The system file, which only an administrator writes, and files `include.path` pulls in are left out.
- * Undefined when Git does not name them, as for {@link gitExcludeFiles}.
+ * The exclude and configuration files of the Git checkout at `cwd` read together in one `rev-parse` and one `config`
+ * call, saving a `rev-parse` process when callers need both: `excludeFiles` holds `info/exclude` and `core.excludesFile`
+ * (or Git's default), undefined when reading `core.excludesFile` timed out or was stopped; `configFiles` holds the
+ * repository's `config`, the worktree's `config.worktree`, and the global files ({@link gitGlobalConfigFiles}, from
+ * `env` on `platform`). The system file, which only an administrator writes, and files `include.path` pulls in are left
+ * out. Returns undefined when Git does not name the checkout's paths (outside a Git checkout, without Git, or timed
+ * out/stopped).
  */
-export async function gitConfigFiles(
+export async function gitIgnoreAndConfigFiles(
   cwd: string,
   options: GitReadOptions & { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform } = {},
-): Promise<string[] | undefined> {
+): Promise<{ readonly excludeFiles: string[] | undefined; readonly configFiles: string[] } | undefined> {
   const { env = process.env, platform = process.platform } = options;
-  const local = await gitOutput(cwd, ["rev-parse", "--git-path", "config", "--git-path", "config.worktree"], options.signal);
+  const local = await gitOutput(cwd, ["rev-parse", "--git-path", "info/exclude", "--git-path", "config", "--git-path", "config.worktree"], options.signal, "read-ignore-files");
   if (local === undefined) return undefined;
-  if (local === "") return [];
-  return [...local.split("\n"), ...gitGlobalConfigFiles(env, platform)].map(path => resolve(cwd, path));
+  if (local === "") return { excludeFiles: [], configFiles: [] };
+  const [exclude, config, worktreeConfig] = local.split("\n");
+  if (exclude === undefined || config === undefined || worktreeConfig === undefined) return undefined;
+  const configFiles = [config, worktreeConfig, ...gitGlobalConfigFiles(env, platform)].map(path => resolve(cwd, path));
+  const excludeFiles = await readConfiguredExcludeFiles(cwd, exclude, { signal: options.signal, env, platform });
+  return { excludeFiles, configFiles };
 }
 
 /** How far back {@link headMovedOnlyByCommits} looks: a window longer than this is no agent's one command. */
@@ -1741,7 +1618,7 @@ const COMMIT_SUBJECT = /^commit(?: \([^)]*\))?: /u;
  * so did a move the reflog cannot show (`from` is not in it). With no `from`, `HEAD`'s newest move is all there is to go by.
  */
 export async function headMovedOnlyByCommits(cwd: string, from: string | undefined, options: GitReadOptions = {}): Promise<boolean> {
-  const reflog = await gitOutput(cwd, ["reflog", "show", "-n", String(MAX_REFLOG_ENTRIES), "--format=%H %gs", "HEAD"], options.signal);
+  const reflog = await gitOutput(cwd, ["reflog", "show", "-n", String(MAX_REFLOG_ENTRIES), "--format=%H %gs", "HEAD"], options.signal, "read-history");
   if (reflog === undefined) return false;
   const entries = reflog.split("\n");
   const moves = from === undefined ? 1 : entries.findIndex(entry => entry.startsWith(`${from} `));
@@ -1750,7 +1627,7 @@ export async function headMovedOnlyByCommits(cwd: string, from: string | undefin
 
 /** The distinct commits `cwd`'s branches and remote-tracking branches point at; empty without Git or outside a repository. */
 export async function gitBranchTips(cwd: string, options: GitReadOptions = {}): Promise<string[]> {
-  const tips = await gitOutput(cwd, ["for-each-ref", "--format=%(objectname)", "refs/heads", "refs/remotes"], options.signal);
+  const tips = await gitOutput(cwd, ["for-each-ref", "--format=%(objectname)", "refs/heads", "refs/remotes"], options.signal, "read-history");
   return tips === undefined || tips === "" ? [] : [...new Set(tips.split("\n"))];
 }
 
@@ -1759,15 +1636,15 @@ export async function gitBranchTips(cwd: string, options: GitReadOptions = {}): 
  * that of its untracked files (`^3`) where it has one; empty when Git cannot name it.
  */
 export async function gitStashCommits(cwd: string, ref: string, options: GitReadOptions = {}): Promise<string[]> {
-  const own = await gitOutput(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], options.signal);
+  const own = await gitOutput(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], options.signal, "read-history");
   if (own === undefined || own === "") return [];
-  const untracked = await gitOutput(cwd, ["rev-parse", "--verify", "--quiet", `${own}^3`], options.signal);
+  const untracked = await gitOutput(cwd, ["rev-parse", "--verify", "--quiet", `${own}^3`], options.signal, "read-history");
   return untracked === undefined || untracked === "" ? [own] : [own, untracked];
 }
 
 /** The commits reachable from `to` but not from `from` (`git rev-list from..to`); empty when Git cannot say. */
 export async function gitCommitsBetween(cwd: string, from: string, to: string, options: GitReadOptions = {}): Promise<string[]> {
-  const commits = await gitOutput(cwd, ["rev-list", `${from}..${to}`], options.signal);
+  const commits = await gitOutput(cwd, ["rev-list", `${from}..${to}`], options.signal, "read-history");
   return commits === undefined || commits === "" ? [] : commits.split("\n");
 }
 
@@ -1839,7 +1716,7 @@ const LINE_ENDING_ATTRIBUTES = ["text", "crlf", "eol"] as const;
 async function lineEndingAttributes(cwd: string, paths: readonly string[], signal: AbortSignal | undefined): Promise<Map<string, LineEndingAttributes>> {
   const chunks: Buffer[] = [];
   await streamGit(cwd, ["check-attr", "-z", "--stdin", ...LINE_ENDING_ATTRIBUTES], {
-    input: paths.map(path => `${path}\0`).join(""), onData: chunk => chunks.push(chunk), signal,
+    input: paths.map(path => `${path}\0`).join(""), onData: chunk => chunks.push(chunk), signal, question: "read-attributes",
   });
   return lineEndingAttributesFrom(Buffer.concat(chunks).toString("utf8"));
 }
@@ -1882,8 +1759,8 @@ export async function gitCrlfPaths(
   const rules = new Map<string, CrlfRule>();
   if (asked.length === 0) return rules;
   const [autocrlf, coreEol, attributes] = await Promise.all([
-    gitOutput(cwd, ["config", "--get", "core.autocrlf"], signal),
-    gitOutput(cwd, ["config", "--get", "core.eol"], signal),
+    gitOutput(cwd, ["config", "--get", "core.autocrlf"], signal, "read-config"),
+    gitOutput(cwd, ["config", "--get", "core.eol"], signal, "read-config"),
     lineEndingAttributes(cwd, asked, signal),
   ]);
   const config = { autocrlf: autocrlf?.toLowerCase(), coreEol: coreEol?.toLowerCase() };
@@ -1914,7 +1791,7 @@ function listedPaths(read: GitRead): ChangedPathsListing {
 
 /** Lists the files `gitModifiedOrUntrackedPaths` answers, and says how the listing ended. */
 export async function gitModifiedOrUntrackedListing(cwd: string, options: GitReadOptions = {}): Promise<ChangedPathsListing> {
-  return listedPaths(await readGit(cwd, ["ls-files", "-z", "--modified", "--others", "--exclude-standard"], options.signal, MAX_LISTED_PATH_BYTES));
+  return listedPaths(await readGit(cwd, ["ls-files", "-z", "--modified", "--others", "--exclude-standard"], options.signal, MAX_LISTED_PATH_BYTES, "list-changed-files"));
 }
 
 /** What `gitModifiedOrUntrackedPaths` answers of a listing that ended as `listing` did. */
@@ -1978,7 +1855,7 @@ type IndexEntries = { readonly ended: "printed"; readonly plain: string[]; reado
  * alone, so this is the whole index.
  */
 async function indexEntries(cwd: string, options: GitReadOptions): Promise<IndexEntries> {
-  const listing = listedPaths(await readGit(cwd, ["ls-files", "-z", "-v"], options.signal, MAX_LISTED_PATH_BYTES));
+  const listing = listedPaths(await readGit(cwd, ["ls-files", "-z", "-v"], options.signal, MAX_LISTED_PATH_BYTES, "list-files"));
   if (listing.ended !== "printed") return listing;
   const plain: string[] = [];
   const marked: string[] = [];
@@ -1991,7 +1868,7 @@ async function indexEntries(cwd: string, options: GitReadOptions): Promise<Index
  * (`changed`): undefined once `diff-index --cached` or `ls-files -v` did not print.
  */
 async function headListing(cwd: string, head: string, changed: readonly string[], options: GitReadOptions): Promise<HeadListing | undefined> {
-  const staged = listedPaths(await readGit(cwd, ["diff-index", "-z", "--cached", "--name-only", head, "--"], options.signal, MAX_LISTED_PATH_BYTES));
+  const staged = listedPaths(await readGit(cwd, ["diff-index", "-z", "--cached", "--name-only", head, "--"], options.signal, MAX_LISTED_PATH_BYTES, "list-changed-files"));
   if (staged.ended !== "printed") return undefined;
   const entries = await indexEntries(cwd, options);
   if (entries.ended !== "printed") return undefined;
@@ -2005,7 +1882,7 @@ async function headListing(cwd: string, head: string, changed: readonly string[]
  * where Git could not read the reflog.
  */
 async function headNewestMove(cwd: string, options: GitReadOptions): Promise<"commit" | "other" | undefined> {
-  const newest = await gitOutput(cwd, ["reflog", "show", "-n", "1", "--format=%gs", "HEAD"], options.signal);
+  const newest = await gitOutput(cwd, ["reflog", "show", "-n", "1", "--format=%gs", "HEAD"], options.signal, "read-history");
   if (newest === undefined) return undefined;
   return COMMIT_SUBJECT.test(newest) ? "commit" : "other";
 }
@@ -2033,7 +1910,7 @@ export async function readGitBlobIds(cwd: string, revisions: readonly string[], 
   if (asked.length === 0) return ids;
   const chunks: Buffer[] = [];
   await streamGit(cwd, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], {
-    input: asked.map(revision => `${revision}\n`).join(""), onData: chunk => chunks.push(chunk), signal: options.signal,
+    input: asked.map(revision => `${revision}\n`).join(""), onData: chunk => chunks.push(chunk), signal: options.signal, question: "read-objects",
   });
   // One line per revision, in order: `<oid> <type>`, or `<revision> missing` (or `ambiguous`), which repeats the
   // revision and so may hold any text, spaces included; only a whole line of an object id and `blob` names one.
@@ -2184,6 +2061,7 @@ interface GitStream extends GitReadOptions {
   readonly onData: (chunk: Buffer) => void;
   /** `DEFAULT_TIMEOUT_MS` by default. */
   readonly timeout?: number;
+  readonly question: GitQuestion;
 }
 
 /**
@@ -2195,7 +2073,7 @@ interface GitStream extends GitReadOptions {
 async function streamGit(cwd: string, args: readonly string[], stream: GitStream): Promise<void> {
   await readWithGit({ timeoutMs: stream.timeout ?? DEFAULT_TIMEOUT_MS, signal: stream.signal }, async (executable, limits) => {
     const { promise, resolve: settle } = Promise.withResolvers<void>();
-    const child = startOrError(() => startGit(executable, [...SAFE_CONFIG, "-C", cwd, ...args], { ...gitEnvironment(executable), GIT_TERMINAL_PROMPT: "0" }, "ignore"));
+    const child = startOrError(() => startGit(executable, [...SAFE_CONFIG, "-C", cwd, ...args], { ...gitEnvironment(executable), GIT_TERMINAL_PROMPT: "0" }, "ignore", stream.question));
     if (child instanceof Error) return { answer: undefined, missing: false };
     const missing = startMissing(child);
     child.stdout.on("data", stream.onData);
@@ -2214,7 +2092,7 @@ async function streamGit(cwd: string, args: readonly string[], stream: GitStream
  * timeout, past `MAX_LISTED_PATH_BYTES` of entries, or once `signal` is aborted.
  */
 async function unmergedEntries(cwd: string, signal: AbortSignal | undefined): Promise<ReadonlyMap<string, string> | undefined> {
-  const listed = await gitStdout(cwd, ["ls-files", "--unmerged", "-z"], signal, MAX_LISTED_PATH_BYTES);
+  const listed = await gitStdout(cwd, ["ls-files", "--unmerged", "-z"], signal, MAX_LISTED_PATH_BYTES, "list-changed-files");
   if (listed === undefined) return undefined;
   const entries = new Map<string, string>();
   for (const record of listed.split("\0")) {
@@ -2228,7 +2106,7 @@ async function unmergedEntries(cwd: string, signal: AbortSignal | undefined): Pr
 
 /** The file `cwd`'s checkout keeps its index in (a linked worktree's is under the main `.git`); undefined when Git cannot say. */
 async function gitIndexPath(cwd: string, signal: AbortSignal | undefined): Promise<string | undefined> {
-  const path = await gitOutput(cwd, ["rev-parse", "--git-path", "index"], signal);
+  const path = await gitOutput(cwd, ["rev-parse", "--git-path", "index"], signal, "locate-checkout");
   return path === undefined ? undefined : resolve(cwd, path);
 }
 
@@ -2316,7 +2194,7 @@ export function gitUnmergedReader(): GitIndexReader<ReadonlyMap<string, string>>
  */
 export function gitTrackedIgnoredReader(): GitIndexReader<string> {
   return gitIndexReader(
-    (cwd, signal) => gitStdout(cwd, ["ls-files", "--cached", "--ignored", "--exclude-standard", "-z"], signal, MAX_LISTED_PATH_BYTES),
+    (cwd, signal) => gitStdout(cwd, ["ls-files", "--cached", "--ignored", "--exclude-standard", "-z"], signal, MAX_LISTED_PATH_BYTES, "list-files"),
     (held, now) => held === now,
   );
 }
@@ -2351,6 +2229,7 @@ export async function readGitBlobs(
     onData: batchReader(asked, options.maxBlobBytes, blobs),
     ...(options.timeout === undefined ? {} : { timeout: options.timeout }),
     signal: options.signal,
+    question: "read-objects",
   });
   return blobs;
 }

@@ -75,7 +75,7 @@ import {
 } from "../../src/setup/index.js";
 import { ACTIVE_PROFILE_FILE, DEVICE_SECRETS_DIR, PROFILES_DIR } from "../../src/activation/index.js";
 import { DAEMON_PORT_FILE } from "../../src/daemon/index.js";
-import { INSTALLED_PACKS_DIR, installedKernelsPrefix, KERNELS_STAGING_DIR, LOCKS_DIR, openRerailDatabase, RERAIL_DATABASE_FILE, RR_CHILDREN_FOLDER, RULES_DUMP_FILE, STATUS_LINES_FOLDER, UNTAKEN_EVENTS_DIR } from "../../src/engine/index.js";
+import { INSTALLED_PACKS_DIR, installedKernelsPrefix, KERNELS_STAGING_DIR, LOCKS_DIR, openRerailDatabase, PACK_REFRESH_FOLDER, RERAIL_DATABASE_FILE, RR_CHILDREN_FOLDER, RULES_DUMP_FILE, STATUS_LINES_FOLDER, UNTAKEN_EVENTS_DIR } from "../../src/engine/index.js";
 import { CURSOR_CLOUD_MARKER } from "../../src/hosts/cursor/index.js";
 import {
   AUTOSTART_CLAIM_FILE,
@@ -131,7 +131,7 @@ async function fixture(): Promise<Fixture> {
   temporaryDirectories.push(base);
   const packageRoot = join(base, "checkout", "rerail");
   await mkdir(join(packageRoot, "dist"), { recursive: true });
-  await writeFile(join(packageRoot, "package.json"), JSON.stringify({ name: "@neralabs/rerail", version: "1.0.0" }));
+  await writeFile(join(packageRoot, "package.json"), JSON.stringify({ name: "@neralabs/rerail", version: "1.0.0", rerailCapabilities: { personalRuleFiles: 1 } }));
   const hostConfigHome = join(base, "home");
   await mkdir(join(hostConfigHome, ".claude"), { recursive: true });
   stubUserHome(hostConfigHome);
@@ -490,6 +490,8 @@ describe("rerail install --root", () => {
     // The daemon's folder for the events hooks leave while it does not read, with its mark of the newest one it took.
     await mkdir(join(context.home, UNTAKEN_EVENTS_DIR));
     await writeFile(join(context.home, UNTAKEN_EVENTS_DIR, "taken"), "");
+    await mkdir(join(context.home, PACK_REFRESH_FOLDER));
+    await writeFile(join(context.home, PACK_REFRESH_FOLDER, "0.3.4.json"), "{}\n");
     const written = [CONSENT_FILE, ACTIVE_PROFILE_FILE, DAEMON_ACCESS_TOKEN_FILE, DAEMON_PORT_FILE, DAEMON_LOG_FILE, `${DAEMON_LOG_FILE}.1`, "daemon.json.4242.tmp", RULES_DUMP_FILE, UPDATE_CHECK_FILE];
     for (const name of written) await writeFile(join(context.home, name), "");
     await writeFile(join(context.home, RERAIL_DATABASE_FILE), "rules and history");
@@ -498,7 +500,7 @@ describe("rerail install --root", () => {
 
     expect(await runInstallCommand(["--root", packageRoot, "--remove", "--delete-data", "--dry-run"], context)).toBe(0);
     const planned = output.mock.calls.join("");
-    for (const name of [...written, PROFILES_DIR, DEVICE_SECRETS_DIR, UNTAKEN_EVENTS_DIR, LOCKS_DIR, SEEN_AGENTS_FILE]) {
+    for (const name of [...written, PROFILES_DIR, DEVICE_SECRETS_DIR, UNTAKEN_EVENTS_DIR, LOCKS_DIR, SEEN_AGENTS_FILE, PACK_REFRESH_FOLDER]) {
       expect(planned).toContain(`Would delete ${join(context.home, name)} (Rerail's settings, logs and records).`);
     }
     expect(planned).toContain(`Would delete ${context.home} (the Rerail home).`);
@@ -753,7 +755,7 @@ describe("rerail install --root", () => {
     await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
     const { updater } = context;
     const cache = contentCache(hostConfigHome);
-    const installed = [join(updater.versionsRoot, "1.0.0", "node_modules", "@neralabs", "rerail"), join(context.home, "packs", "node_modules"), cache];
+    const installed = [join(updater.versionsRoot, "1.0.0", "node_modules", "@neralabs", "rerail"), join(context.home, "packs", "node_modules"), join(context.home, "rerail-scan-packs", "a".repeat(64), "packs", "node_modules"), cache];
     for (const path of installed) await mkdir(path, { recursive: true });
     await writeFile(join(context.home, "consent.json"), "{}");
     // What `rerail activate`, the device secret store, `rules export` and a daemon write cut short leave in the home.
@@ -768,7 +770,7 @@ describe("rerail install --root", () => {
 
     expect(await runInstallCommand(["--root", packageRoot, "--remove"], context)).toBe(0);
 
-    for (const path of [updater.currentLink, updater.launcherPath, updater.versionsRoot, updater.statePath, join(context.home, "packs"), cache]) {
+    for (const path of [updater.currentLink, updater.launcherPath, updater.versionsRoot, updater.statePath, join(context.home, "packs"), join(context.home, "rerail-scan-packs"), cache]) {
       expect(existsSync(path), path).toBe(false);
     }
     expect(existsSync(join(packageRoot, "package.json"))).toBe(true);
@@ -794,6 +796,8 @@ describe("rerail install --root", () => {
     await mkdir(join(context.home, "packs", "node_modules"), { recursive: true });
     await mkdir(join(context.home, "packs", ".lock"), { recursive: true });
     await writeFile(join(context.home, "packs", "list.txt"), "mine");
+    await mkdir(join(context.home, "rerail-scan-packs", "a".repeat(64), "packs"), { recursive: true });
+    await writeFile(join(context.home, "rerail-scan-packs", "notes.txt"), "mine");
     await mkdir(join(context.home, "kernels", "node_modules"), { recursive: true });
     await writeFile(join(context.home, "kernels", "notes.txt"), "mine");
     await writeFile(join(context.home, ".bashrc"), "");
@@ -812,10 +816,10 @@ describe("rerail install --root", () => {
 
     expect(await runInstallCommand(["--root", packageRoot, "--remove"], removal)).toBe(0);
 
-    for (const path of [join(bin, "deploy"), join(updater.versionsRoot, "notes"), join(context.home, "packs", "list.txt"), join(context.home, "kernels", "notes.txt"), cache]) {
+    for (const path of [join(bin, "deploy"), join(updater.versionsRoot, "notes"), join(context.home, "packs", "list.txt"), join(context.home, "rerail-scan-packs", "notes.txt"), join(context.home, "kernels", "notes.txt"), cache]) {
       expect(existsSync(path), path).toBe(true);
     }
-    for (const path of [updater.launcherPath, launcherWrite, join(updater.versionsRoot, "1.0.0"), join(context.home, "packs", "node_modules"), join(context.home, "packs", ".lock"), join(context.home, "kernels", "node_modules")]) {
+    for (const path of [updater.launcherPath, launcherWrite, join(updater.versionsRoot, "1.0.0"), join(context.home, "packs", "node_modules"), join(context.home, "packs", ".lock"), join(context.home, "rerail-scan-packs", "a".repeat(64)), join(context.home, "kernels", "node_modules")]) {
       expect(existsSync(path), path).toBe(false);
     }
     const text = output.mock.calls.join("");

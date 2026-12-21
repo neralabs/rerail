@@ -224,6 +224,12 @@ describe("Rerail daemon", () => {
       native: { ok: false, error: "addon missing" },
       ui: "dev",
       installedAt: null,
+      gitStarts: {
+        total: expect.any(Number),
+        blocking: expect.any(Number),
+        nonBlocking: expect.any(Number),
+        byQuestion: expect.any(Object),
+      },
     });
     const query = new URLSearchParams({ repository: root, host: "omp", sessionId: "missing" });
     expect((await getJson(daemon, `/api/presentation?${query}`)).body).toMatchObject({

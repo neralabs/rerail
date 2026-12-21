@@ -9,7 +9,7 @@ const NULL_DEVICE = process.platform === "win32" ? "nul" : "/dev/null";
  * file it was built to read; the engine applies `GIT_CONFIG_SYSTEM` and `GIT_CONFIG_NOSYSTEM` itself. The global file
  * is the null device, as the listing is read for the system and installation files only.
  */
-const ASK: RunGitOptions = { env: { GIT_CONFIG_SYSTEM: undefined, GIT_CONFIG_NOSYSTEM: undefined, GIT_CONFIG_GLOBAL: NULL_DEVICE } };
+const ASK: RunGitOptions = { env: { GIT_CONFIG_SYSTEM: undefined, GIT_CONFIG_NOSYSTEM: undefined, GIT_CONFIG_GLOBAL: NULL_DEVICE }, question: "read-git-install" };
 const OUTSIDE_ANY_REPOSITORY = [`--git-dir=${NULL_DEVICE}`];
 const SYSTEM_ASK: readonly string[] = [...OUTSIDE_ANY_REPOSITORY, "var", "GIT_CONFIG_SYSTEM"];
 const LISTING_ASK: readonly string[] = [...OUTSIDE_ANY_REPOSITORY, "config", "--list", "--show-origin", "--show-scope", "-z", "--name-only", "--no-includes"];

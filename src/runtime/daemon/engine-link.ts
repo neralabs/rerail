@@ -1,6 +1,7 @@
-import { Agent, request, type ClientRequest } from "node:http";
+import type { Agent, ClientRequest } from "node:http";
 import type { AdapterDelivery, AdapterEvent } from "../../engine/adapter-contract.js";
 import { DAEMON_ACCESS_HEADER, ENGINE_ANSWER_WAIT_MS, type EngineEndpoint } from "../daemon-control.js";
+import { nodeHttp } from "./http.js";
 import {
   decodeEngineRefusal,
   decodeRerailEventResult,
@@ -73,7 +74,7 @@ interface EngineCall {
 /** Posts `body` to `path` on the engine socket at `endpoint`, with its capability, as `call` says. The request is the caller's to bound. */
 function postEngine(endpoint: EngineEndpoint, { agent, headers }: EngineCall, path: string, body: string): { sent: ClientRequest; answer: Promise<EngineAnswer> } {
   const answer = Promise.withResolvers<EngineAnswer>();
-  const sent = request(
+  const sent = nodeHttp().request(
     {
       socketPath: endpoint.socketPath,
       method: "POST",
@@ -183,7 +184,8 @@ export interface EngineLink {
 }
 
 export function engineLink(endpoint: EngineEndpoint): EngineLink {
-  const agent = new Agent({ keepAlive: true });
+  const { Agent: HttpAgent } = nodeHttp();
+  const agent = new HttpAgent({ keepAlive: true });
   return {
     ingest: (event, configuration, written) => ingestEngineEventAnswer(endpoint, event, configuration, agent, written),
     handReceipt: (receipt, configuration, signal) => handEngineReceipt((path, body) => postEngine(endpoint, { agent }, path, body), receipt, configuration, signal),

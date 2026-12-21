@@ -431,7 +431,9 @@ export function folderPackIdentity(pack: RepositoryPack, checkoutPath: string, l
 /**
  * The catalog of the declared packs in `directories`, read and checked as installed packs are (`readRuleCatalog`). A
  * repository pack counts as installed from a folder, whatever its `package.json` names, so it never passes as
- * Rerail's own. A pack that fails a check is in `skipped`, with its folder as `path`. A repository pack without
+ * Rerail's own; its core range is read as semver reads it, and its rules are judged one by one
+ * (`RuleCatalogOptions.repositoryPacks`): a rule the engine refuses is in `skipped` with its document's path, and the
+ * pack loads with the others. A pack that fails a check is in `skipped`, with its folder as `path`. A repository pack without
  * `pack.json` is its rule documents (`repositoryPackLayout`), read as a checkout's own rules are, as the pack
  * `folderPackId(path)`: a document that fails is in `skipped` with its own path. `labelOf` names the file that lists each.
  */
@@ -440,8 +442,9 @@ export function declaredPackCatalog(directories: readonly DeclaredPackDirectory[
   const packs = layouts.filter(({ layout }) => layout.kind === "pack").map(({ entry }) => entry);
   const localSources = new Map<string, RulePackLocalSource>(packs.flatMap(({ pack, directory, checkoutPath }) =>
     pack.kind === "repository" ? [[directory, { kind: "folder", path: checkoutPath ?? directory }] as const] : []));
+  const repositoryPacks = new Set(packs.flatMap(({ pack, directory }) => pack.kind === "repository" ? [directory] : []));
   // A published pack two files list is one install, read once.
-  let catalog = readRuleCatalog([...new Set(packs.map(({ directory }) => directory))], { ...options, localSources });
+  let catalog = readRuleCatalog([...new Set(packs.map(({ directory }) => directory))], { ...options, localSources, repositoryPacks });
   for (const { entry, layout } of layouts) {
     if (layout.kind !== "rules" || entry.pack.kind !== "repository") continue;
     const identity = folderPackIdentity(entry.pack, entry.checkoutPath ?? entry.directory, labelOf(entry.pack));

@@ -106,15 +106,15 @@ export async function startForCursorCloud(options: CursorCloudStartOptions): Pro
 
 /** The top folder of the checkout `workspace` is in: Cursor runs project hooks from there and reads its `.cursor/`. */
 function checkoutTop(workspace: string): string {
-  const top = gitText(workspace, ["rev-parse", "--show-toplevel"]);
+  const top = gitText(workspace, ["rev-parse", "--show-toplevel"], { question: "locate-checkout" });
   if (top === undefined || top === "") throw new Error(`${workspace} is not inside a Git checkout, so there is no project for Cursor's hooks.`);
   return resolve(top);
 }
 
 /** Marks a tracked file skip-worktree in `checkout`'s index; returns true when tracked, false when untracked. */
 function skipIfTracked(checkout: string, relativePath: string): boolean {
-  if (runGit(checkout, ["ls-files", "--error-unmatch", "--", relativePath]).status !== 0) return false;
-  const marked = runGit(checkout, ["update-index", "--skip-worktree", "--", relativePath]);
+  if (runGit(checkout, ["ls-files", "--error-unmatch", "--", relativePath], { question: "list-files" }).status !== 0) return false;
+  const marked = runGit(checkout, ["update-index", "--skip-worktree", "--", relativePath], { question: "update-index" });
   if (marked.status !== 0) throw new Error(`Git could not skip ${relativePath} in ${checkout}: ${marked.stderr.trim() || marked.error?.message}`);
   return true;
 }
@@ -145,7 +145,7 @@ async function keepProjectFilesOutOfGit(
   if (untracked.length === 0) {
     return { hooks: { how: "skip-worktree" }, commandsExcluded: 0, commandsSkipped };
   }
-  const listed = gitText(checkout, ["rev-parse", "--git-path", "info/exclude"]);
+  const listed = gitText(checkout, ["rev-parse", "--git-path", "info/exclude"], { question: "read-ignore-files" });
   if (listed === undefined || listed === "") throw new Error(`Git did not name the exclude file of ${checkout}.`);
   const excludeFile = resolve(checkout, listed);
   const text = existsSync(excludeFile) ? await readFile(excludeFile, "utf8") : "";

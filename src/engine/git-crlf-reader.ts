@@ -25,6 +25,7 @@ import {
   type CrlfRule,
   gitCrlfPaths,
   gitHome,
+  type GitQuestion,
   type GitReadOptions,
   type GitResult,
   type LineEndingAttributes,
@@ -75,9 +76,9 @@ const MOVING_VARIABLES = ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_IND
 const SETTINGS = String.raw`^(core\.(autocrlf|eol|attributesfile)|attr\.tree)$`;
 const UNSPECIFIED: LineEndingAttributes = { text: "unspecified", crlf: "unspecified", eol: "unspecified" };
 
-async function gitRun(cwd: string, args: readonly string[], signal?: AbortSignal): Promise<GitResult | undefined> {
+async function gitRun(cwd: string, args: readonly string[], question: GitQuestion, signal?: AbortSignal): Promise<GitResult | undefined> {
   try {
-    return await runGitAsync(cwd, args, { signal });
+    return await runGitAsync(cwd, args, { signal, question });
   } catch {
     return undefined;
   }
@@ -100,7 +101,7 @@ async function stampOf(path: string): Promise<Stamped | undefined> {
 
 /** The settings Git names for `cwd` (`git config --get-regexp`, exit 1 when none is set); undefined when it cannot. */
 async function askSettings(cwd: string, signal: AbortSignal | undefined): Promise<Settings | undefined> {
-  const printed = await gitRun(cwd, ["config", "-z", "--get-regexp", SETTINGS], signal);
+  const printed = await gitRun(cwd, ["config", "-z", "--get-regexp", SETTINGS], "read-config", signal);
   if (printed === undefined || (printed.status !== 0 && !(printed.status === 1 && printed.stdout === ""))) return undefined;
   const values = new Map(printed.stdout.split("\0").filter(entry => entry !== "").map(entry => {
     const [name = "", ...value] = entry.split("\n");
@@ -126,12 +127,12 @@ function globalAttributesFile(cwd: string, configured: string | undefined): stri
 
 /** The system attributes file `git var` names (Git 2.42 and later), none under `GIT_ATTR_NOSYSTEM`, as `NamedFiles`. */
 async function askSystemAttributes(cwd: string): Promise<NamedFiles> {
-  return namedFiles(await gitRun(cwd, ["var", "GIT_ATTR_SYSTEM"]));
+  return namedFiles(await gitRun(cwd, ["var", "GIT_ATTR_SYSTEM"], "read-git-install"));
 }
 
 /** The folders whose `.gitattributes` the index tracks, relative and `/`-separated; undefined when Git cannot list them. */
 async function askTracked(cwd: string, signal: AbortSignal | undefined): Promise<Set<string> | undefined> {
-  const printed = await gitRun(cwd, ["ls-files", "-z", "--cached", "--", ":(glob)**/.gitattributes"], signal);
+  const printed = await gitRun(cwd, ["ls-files", "-z", "--cached", "--", ":(glob)**/.gitattributes"], "read-attributes", signal);
   if (printed?.status !== 0) return undefined;
   return new Set(printed.stdout.split("\0").filter(path => path !== "").map(path => path.split("/").slice(0, -1).join("/")));
 }
