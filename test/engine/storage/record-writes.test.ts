@@ -149,9 +149,10 @@ function boundClock(): { pastTheBound(): void } {
 }
 
 /**
- * Runs `run` and returns the largest SQLite `busy_timeout` (ms) that any write statement (`Statement#{run,get,all,iterate}`),
- * `Database#exec`, `Database#transaction` (including `.deferred`/`.immediate`/`.exclusive`), or `PRAGMA busy_timeout = …`
- * used during `run`: 0 proves no synchronous busy-wait occurred.
+ * Runs `run` and returns the largest SQLite `busy_timeout` (ms) in effect on its connection when any write statement
+ * (`Statement#{run,get,all,iterate}`), `Database#exec` or `Database#transaction` (including
+ * `.deferred`/`.immediate`/`.exclusive`) ran during `run`: 0 proves no synchronous busy-wait occurred. A connection
+ * that sets a wait and puts back another before its next write waited for neither.
  */
 function maxBusyTimeoutDuring(run: () => void): number {
   const probe = new Database(":memory:");
@@ -171,11 +172,6 @@ function maxBusyTimeoutDuring(run: () => void): number {
   };
   const isWriteStatement = (stmt: Database.Statement): boolean =>
     !stmt.reader || /^\s*(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|BEGIN)\b/iu.test(stmt.source);
-  Database.prototype.pragma = function (this: Database.Database, source: string, options?: Database.PragmaOptions) {
-    const match = /^\s*busy_timeout\s*=\s*(\d+)\s*$/iu.exec(source);
-    if (match !== null) maxTimeout = Math.max(maxTimeout, Number(match[1]));
-    return originalPragma.call(this, source, options);
-  };
   Database.prototype.exec = function (this: Database.Database, sql: string) {
     recordConnectionTimeout(this);
     originalExec.call(this, sql);
@@ -216,7 +212,6 @@ function maxBusyTimeoutDuring(run: () => void): number {
     run();
     return maxTimeout;
   } finally {
-    Database.prototype.pragma = originalPragma;
     Database.prototype.exec = originalExec;
     Database.prototype.transaction = originalTransaction;
     statementProto.run = originalRun;
@@ -336,7 +331,110 @@ it("lets SQLite work counters see calls on a connection opened before the counte
   expect(methods.filter((_, i) => counters[i]!.mock.calls.length === 0)).toEqual([]);
 });
 
+it("checks the file for a store that borrows the connection a record writer opened as it is", async () => {
+  const root = await mkdtemp(join(tmpdir(), "rerail-record-writes-"));
+  roots.push(root);
+  const path = join(root, "rerail.sqlite");
+  const { borrowConnection, openRecordWriter } = await recordWrites();
+  borrowConnection(path, "checked").close();
+  const newer = new Database(path);
+  newer.pragma("user_version = 999");
+  newer.close();
+  const records = openRecordWriter(path);
+  closers.push(() => records.close());
+  const checked = () => borrowConnection(path, "checked").close();
+  expect(checked).toThrow(/newer/u);
+  // A refusal must not mark the writer's connection as checked for the next store.
+  expect(checked).toThrow(/newer/u);
+});
+
+it("releases the borrowed connection if preparing the writer's transaction statements throws", async () => {
+  const root = await mkdtemp(join(tmpdir(), "rerail-record-writes-"));
+  roots.push(root);
+  const path = join(root, "rerail.sqlite");
+  const { borrowConnection, openRecordWriter } = await recordWrites();
+  const shared = borrowConnection(path, "checked");
+  const client = shared.database.$client;
+  const prepareFailure = new Error("prepare failed");
+  vi.spyOn(client, "prepare").mockImplementationOnce(() => { throw prepareFailure; });
+  try {
+    expect(() => openRecordWriter(path)).toThrow(prepareFailure);
+  } finally {
+    shared.close();
+  }
+  expect(client.open).toBe(false);
+});
+
+it("keeps a write's error and still notifies listeners if restoring busy_timeout throws", async () => {
+  const { path, sessions } = await stores();
+  const { borrowConnection, onRecordsWritten } = await recordWrites();
+  const shared = borrowConnection(path);
+  closers.push(shared.close);
+  const client = shared.database.$client;
+  const pragma = client.pragma.bind(client);
+  let told = 0;
+  closers.push(onRecordsWritten(path, () => { told += 1; }));
+
+  // Restore throws after a commit: listeners still hear the commit, and the restore error surfaces.
+  let throwOnRestore = true;
+  const spy = vi.spyOn(client, "pragma").mockImplementation((source: string, options?: Database.PragmaOptions) => {
+    if (throwOnRestore && source === `busy_timeout = ${String(BUSY_TIMEOUT_MS)}`) {
+      throwOnRestore = false;
+      throw new Error("restore failed");
+    }
+    return pragma(source, options);
+  });
+  expect(() => sessions.openSession(session, 1_000)).toThrow("restore failed");
+  expect(told).toBe(1);
+  client.pragma(`busy_timeout = ${String(BUSY_TIMEOUT_MS)}`);
+
+  // Restore throws after a write error: the write's error propagates instead of being masked.
+  throwOnRestore = true;
+  expect(() => sessions.append({ sessionId: "no-such-session", eventId: "orphan", kind: "call", payload: {} })).toThrow(/FOREIGN KEY/u);
+  expect(throwOnRestore).toBe(false);
+  expect(told).toBe(1);
+  spy.mockRestore();
+});
+
+it("keeps a record flushed inside an immediate transaction until the transaction ends", async () => {
+  const { path, sessions } = await stores();
+  const { borrowConnection, flushRecordWrites } = await recordWrites();
+  const shared = borrowConnection(path);
+  closers.push(shared.close);
+  const client = shared.database.$client;
+  const record = client.transaction(() => {
+    sessions.openSession(session, 1_000);
+    flushRecordWrites(path);
+    return client.prepare("SELECT session_id FROM sessions").pluck().all();
+  });
+  expect(record.immediate()).toEqual([]);
+  await settled(path);
+  expect(rows(path, "SELECT session_id FROM sessions")).toEqual([[session.sessionId]]);
+});
+
+it("preserves a zero lock wait on the shared connection after a record commits", async () => {
+  const { path, sessions } = await stores();
+  const shared = (await recordWrites()).borrowConnection(path);
+  closers.push(shared.close);
+  const client = shared.database.$client;
+  client.pragma("busy_timeout = 0");
+  sessions.openSession(session, 1_000);
+  expect(rows(path, "SELECT session_id FROM sessions")).toEqual([[session.sessionId]]);
+  expect(client.pragma("busy_timeout", { simple: true })).toBe(0);
+});
+
 describe("record writes while another process holds the write lock", () => {
+  it("restore the shared connection's wait even when the record meets the lock", async () => {
+    const { path, sessions } = await stores();
+    const shared = (await recordWrites()).borrowConnection(path);
+    closers.push(shared.close);
+    const holder = holderHere(path);
+    sessions.openSession(session, 1_000);
+    holder.exec("COMMIT");
+    // Check before the queued write gets a turn to put the wait back itself.
+    expect(shared.database.$client.pragma("busy_timeout", { simple: true })).toBe(BUSY_TIMEOUT_MS);
+  });
+
   it("return at once and are made in the order they were asked for once the lock is given back", async () => {
     const { path, sessions, audits } = await stores();
     const holder = await lockHolder(path);
