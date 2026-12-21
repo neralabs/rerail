@@ -558,25 +558,44 @@ function closeAndRethrow(database: RerailDatabase, path: string, error: unknown,
   throw notADatabase(error) ? new Error(unreadableDatabase(path, "not an SQLite database", supported)) : error;
 }
 
-/** Opens a read-only database lazily so viewers can start before the writer creates it. */
+/** A caller releases its use of the database with `close`, even when other callers share the connection. */
+export interface DatabaseConnection {
+  readonly database: RerailDatabase;
+  close(): void;
+}
+
+export type OpenReader = (path: string) => DatabaseConnection;
+
+function openReadonlyConnection(path: string): DatabaseConnection {
+  const database = openRerailDatabase(path, { readonly: true });
+  return { database, close: () => database.$client.close() };
+}
+
+/**
+ * Viewers wait for the file to exist. The daemon borrows its writer's connection; standalone viewers open read-only.
+ * With `borrowConnection` the connection is writable, so a reader using it must not call `recordedRuleFiles`,
+ * `recordRepositoryRules` or `recordCheckoutRules`.
+ */
 export class LazyReadonlyRerailDatabase {
   readonly path: string;
-  #database: RerailDatabase | undefined;
+  readonly #opener: OpenReader;
+  #connection: DatabaseConnection | undefined;
 
-  constructor(path: string) {
+  constructor(path: string, opener: OpenReader = openReadonlyConnection) {
     this.path = path;
+    this.#opener = opener;
   }
 
   open(): RerailDatabase | undefined {
-    if (this.#database !== undefined) return this.#database;
+    if (this.#connection !== undefined) return this.#connection.database;
     if (!existsSync(this.path)) return undefined;
-    this.#database = openRerailDatabase(this.path, { readonly: true });
-    return this.#database;
+    this.#connection = this.#opener(this.path);
+    return this.#connection.database;
   }
 
   close(): void {
-    this.#database?.$client.close();
-    this.#database = undefined;
+    this.#connection?.close();
+    this.#connection = undefined;
   }
 }
 
