@@ -1,1 +1,1 @@
-Ending a coding-agent session no longer refreshes rules or schedules queued scans before closing the session, keeping session-end hooks fast and avoiding races when clearing history right after a session ends.
+Ending a coding-agent session no longer refreshes rules or starts queued scans first, so the daemon records the session's end sooner.
