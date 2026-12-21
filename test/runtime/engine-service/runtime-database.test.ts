@@ -5,7 +5,7 @@ import { setImmediate } from "node:timers/promises";
 import type Database from "better-sqlite3";
 import { afterEach, expect, it, vi } from "vitest";
 import { DatabaseApiStores } from "../../../src/api/index.js";
-import { BUSY_TIMEOUT_MS, CheckoutCatalogs } from "../../../src/engine/index.js";
+import { BUSY_TIMEOUT_MS, CheckoutCatalogs, openRecordWriter } from "../../../src/engine/index.js";
 import { ingestEngineEvent, startEngineService } from "../../../src/runtime/engine-service.js";
 import * as repositoryStart from "../../../src/runtime/repository-start.js";
 import { RerailRuntime } from "../../../src/runtime/runtime.js";
@@ -233,7 +233,13 @@ it("makes a record asked inside a transaction on the shared connection once that
     expect(() => append()).not.toThrow();
     expect(inside).toEqual([0]);
     // The write waits as for a held lock: the writer's lock wait finds the lock free once the transaction ended.
-    await vi.waitFor(() => expect(events.get()).toBe(1), { timeout: 5_000, interval: 10 });
+    const writer = openRecordWriter(path);
+    try {
+      await writer.settled();
+    } finally {
+      writer.close();
+    }
+    expect(events.get()).toBe(1);
   } finally {
     store.close();
     runtime.close();

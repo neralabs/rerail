@@ -343,9 +343,57 @@ it("checks the file for a store that borrows the connection a record writer open
   const records = openRecordWriter(path);
   closers.push(() => records.close());
   const checked = () => borrowConnection(path, "checked").close();
-  expect(checked).toThrow();
+  expect(checked).toThrow(/newer/u);
   // A refusal must not mark the writer's connection as checked for the next store.
-  expect(checked).toThrow();
+  expect(checked).toThrow(/newer/u);
+});
+
+it("releases the borrowed connection if preparing the writer's transaction statements throws", async () => {
+  const root = await mkdtemp(join(tmpdir(), "rerail-record-writes-"));
+  roots.push(root);
+  const path = join(root, "rerail.sqlite");
+  const { borrowConnection, openRecordWriter } = await recordWrites();
+  const shared = borrowConnection(path, "checked");
+  const client = shared.database.$client;
+  const prepareFailure = new Error("prepare failed");
+  vi.spyOn(client, "prepare").mockImplementationOnce(() => { throw prepareFailure; });
+  try {
+    expect(() => openRecordWriter(path)).toThrow(prepareFailure);
+  } finally {
+    shared.close();
+  }
+  expect(client.open).toBe(false);
+});
+
+it("keeps a write's error and still notifies listeners if restoring busy_timeout throws", async () => {
+  const { path, sessions } = await stores();
+  const { borrowConnection, onRecordsWritten } = await recordWrites();
+  const shared = borrowConnection(path);
+  closers.push(shared.close);
+  const client = shared.database.$client;
+  const pragma = client.pragma.bind(client);
+  let told = 0;
+  closers.push(onRecordsWritten(path, () => { told += 1; }));
+
+  // Restore throws after a commit: listeners still hear the commit, and the restore error surfaces.
+  let throwOnRestore = true;
+  const spy = vi.spyOn(client, "pragma").mockImplementation((source: string, options?: Database.PragmaOptions) => {
+    if (throwOnRestore && source === `busy_timeout = ${String(BUSY_TIMEOUT_MS)}`) {
+      throwOnRestore = false;
+      throw new Error("restore failed");
+    }
+    return pragma(source, options);
+  });
+  expect(() => sessions.openSession(session, 1_000)).toThrow("restore failed");
+  expect(told).toBe(1);
+  client.pragma(`busy_timeout = ${String(BUSY_TIMEOUT_MS)}`);
+
+  // Restore throws after a write error: the write's error propagates instead of being masked.
+  throwOnRestore = true;
+  expect(() => sessions.append({ sessionId: "no-such-session", eventId: "orphan", kind: "call", payload: {} })).toThrow(/FOREIGN KEY/u);
+  expect(throwOnRestore).toBe(false);
+  expect(told).toBe(1);
+  spy.mockRestore();
 });
 
 it("keeps a record flushed inside an immediate transaction until the transaction ends", async () => {

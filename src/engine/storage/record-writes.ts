@@ -89,10 +89,12 @@ export type BorrowedConnection = DatabaseConnection;
 
 /**
  * Borrows this process's one connection to the database at `path`, the record writer's, until `close`; the last close
- * closes it. Each SQLite connection has a page cache of its own, which it empties whole at its next read once another
- * connection committed (WAL), and keeps across its own commits. The record writer commits each hook event, so a store
- * that reads on this connection (a runtime's, `openRuntimeDatabase`) still holds the pages the event did not change,
- * where on a connection of its own it read them from the file again after every event.
+ * closes it. Connections are keyed by `resolve(path)` rather than the real path, so a symlink or a different letter
+ * case can open a second connection to the same file. Each SQLite connection has a page cache of its own, which it
+ * empties whole at its next read once another connection committed (WAL), and keeps across its own commits. The record
+ * writer commits each hook event, so a store that reads on this connection (a runtime's, `openRuntimeDatabase`) still
+ * holds the pages the event did not change, where on a connection of its own it read them from the file again after
+ * every event.
  *
  * `"checked"` asks for a file checked and brought to this build's schema, as `openRerailDatabase` opens it; `"as-is"`
  * opens it as `openSqliteDatabase` does, for a process that only records, as a hook's steer receipt. A connection
@@ -232,8 +234,13 @@ class FileRecordWriter {
   #connection(): RerailDatabase {
     if (this.#borrowed === undefined) {
       const borrowed = borrowConnection(this.#path, "as-is");
-      const statement = (text: string): Database.Statement => borrowed.database.$client.prepare(text);
-      this.#transaction = { begin: statement("BEGIN IMMEDIATE"), commit: statement("COMMIT"), rollback: statement("ROLLBACK") };
+      try {
+        const statement = (text: string): Database.Statement => borrowed.database.$client.prepare(text);
+        this.#transaction = { begin: statement("BEGIN IMMEDIATE"), commit: statement("COMMIT"), rollback: statement("ROLLBACK") };
+      } catch (error) {
+        borrowed.close();
+        throw error;
+      }
       this.#borrowed = borrowed;
     }
     return this.#borrowed.database;
@@ -263,13 +270,23 @@ class FileRecordWriter {
     if (client.inTransaction) return false;
     const previousWaitMs = Number(client.pragma("busy_timeout", { simple: true }));
     client.pragma(`busy_timeout = ${String(lockWaitMs)}`);
-    let made: boolean;
+    let made = false;
+    let writeFailed = false;
+    let restoreError: unknown;
     try {
       made = this.#madeInTransaction(write, database);
+    } catch (error) {
+      writeFailed = true;
+      throw error;
     } finally {
-      client.pragma(`busy_timeout = ${previousWaitMs}`);
+      try {
+        client.pragma(`busy_timeout = ${String(previousWaitMs)}`);
+      } catch (error) {
+        if (!writeFailed) restoreError = error;
+      }
+      if (made) tellWritten(this.#path);
     }
-    if (made) tellWritten(this.#path);
+    if (restoreError !== undefined) throw restoreError;
     return made;
   }
 

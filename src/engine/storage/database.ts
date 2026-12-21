@@ -571,7 +571,11 @@ function openReadonlyConnection(path: string): DatabaseConnection {
   return { database, close: () => database.$client.close() };
 }
 
-/** Viewers wait for the file to exist. The daemon borrows its writer's connection; standalone viewers open read-only. */
+/**
+ * Viewers wait for the file to exist. The daemon borrows its writer's connection; standalone viewers open read-only.
+ * With `borrowConnection` the connection is writable, so a reader using it must not call `recordedRuleFiles`,
+ * `recordRepositoryRules` or `recordCheckoutRules`.
+ */
 export class LazyReadonlyRerailDatabase {
   readonly path: string;
   readonly #opener: OpenReader;
