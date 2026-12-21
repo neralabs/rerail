@@ -247,7 +247,8 @@ packs/<id>/
   - `dimensions` is `{ "risk", "layer", "severity", "hazard"? }`: what goes wrong when the rule is broken, where the
     code it reads lives, the worst realistic outcome, and the hazard id packs share when they catch the same thing in
     different stacks ([rule dimensions](rule-dimensions.md), which lists the values). The dashboard filters a pack's
-    rules by risk, and the rule packs API returns them. Rerail's own rules give it; a port may. Cores before 0.2.2
+    rules by risk, and the rule packs API returns them. Optional in the format; every rule a pack in this repository
+    publishes gives it, ports included (their values assigned by hand), and a test fails one that does not. Cores before 0.2.2
     refuse the field, so once core is at 0.2.2 the pack validation fails a pack using it whose core range admits an
     older core, and the Release pull request raises the range of each such pack it releases to `>=0.2.2-0`.
   - `tags` is a list of topics a person looks for the rule by, from Rerail's fixed list
@@ -382,7 +383,7 @@ translations:check`), shipped by no pack and loaded by no catalog. A candidate i
   through a variable is one the rule's own facts give it (`limit_rule("max", 3).` beside a library's
   `limit_rule(o, d), option(o, v)`); a rule that reads a name no fact gives takes any name from a setting. The engine
   refuses a rule that carries the converter's `.options {…}` declaration. A setting's
-  `config`, a pack's `config` in `.rerail/packs.json` and a port's options in the repository's linter config give them
+  `config`, a pack's `config` in `.rerail/rerail.json` (or `.rerail/packs.json`) and a port's options in the repository's linter config give them
   values, and the run hands the rule its values as those facts: a boolean is `"true"` or `"false"`, a number is written
   as in JSON, and null is `"null"`. A name the rule does not read is refused, as an option a JSON rule does not declare
   is. A value is text, a number, true, false or null, or a list of them; the rule states no type, so it decides what a
@@ -1090,9 +1091,10 @@ Core's `v*` release (`release.yml`) is separate.
   that released its previous version, one entry per rule (each new rule's id, how it starts and its description, or a
   conversation rule's title, under Added, those that start on first; those it no longer ships under Removed; those that
   start differently under Changed), then the changesets' entries in file-name order. A `removed-` changeset opening with
-  a rule replaces that rule's generated entry, so the notes say why it left. Sections already released keep the format
-  they went out in. A pending changeset with no type fails the run, naming the file: one `changeset version` bumps every
-  pack, so no pack can wait for its rename.
+  a rule replaces that rule's generated entry, so the notes say why it left, and so does a `changed-` one opening with
+  the rule's new start (`` `rule-id` now starts off, so … ``), so they say why it starts differently. Sections already
+  released keep the format they went out in. A pending changeset with no type fails the run, naming the file: one
+  `changeset version` bumps every pack, so no pack can wait for its rename.
 - Its description lists every package and version it releases, with changelog entries, then the checklist to tick
   before merging ([release.md](release.md#before-merging)). Review it like any pull request.
 - A newer push cancels an older run; with nothing releasable, an open Release pull request is closed.
@@ -1131,9 +1133,10 @@ Set-up and `rerail packs add <id>` fetch under the update channel: `latest` by d
 is promoted (step 3), and `next` for whoever follows `next`, who gets it straight away. A publish moves no other
 dist-tag, so a pack held at an older `latest` (step 3) stays held.
 
-Packs publish one by one, and a failed publish leaves its tags and Releases standing. A version is released once it is
-tagged and on npm: every run's plan reads npm for each tagged version and publishes again one npm doesn't have, with a
-warning naming it. So re-running the run (all jobs or only the failed ones) or the next push to `main` finishes it,
+Packs publish one by one, and a failed publish leaves its tags and Releases standing, while the others still publish
+([release.md](release.md#a-pack-publish-that-fails-part-way)). A version is released once it is tagged and on npm:
+every run's plan reads npm for each tagged version and publishes again one npm doesn't have, with a warning naming
+it. So re-running the run (all jobs or only the failed ones) or the next push to `main` finishes it,
 with no time limit, and a run whose plan can't read npm fails rather than call the version released. One the registry
 already has counts as published. Never re-run the **Collect the pack tarballs** job alone: it would record the digests
 of the validate jobs' artifacts as an earlier attempt's jobs left them, and a released core could have replaced those.
@@ -1208,6 +1211,21 @@ summaries.
 
 The scripts are in `scripts/release/`. To check a pack's tarball locally:
 `node --import tsx scripts/release/packs-pack.ts --out /tmp/rule-packs <id>`.
+
+### Canary builds
+
+Between releases, the nightly `release-canary.yml` run publishes under `canary` each published pack whose published
+files changed on `main` since its newest published version, and whose changeset is still pending, as
+`<next pack version>-canary.<N>`, `<N>` counting the pack's builds of that version from 1. Which packs, their core
+range, and the checks before and after the publish:
+[release.md](release.md#automatic-canary-builds), **Rule packs**.
+
+- `canary` never moves `latest` or `next`, and a canary build gets no tag, GitHub Release or promotion: the next
+  release of the pack is still the Release pull request's.
+- A repository's `.rerail/packs.json` names one exact version of each pack, so nothing changes for a repository until
+  someone writes a canary version there.
+- A pack a repository keeps by `path` is published by nothing, here or by a release: a change to the rule language that
+  breaks it needs it migrated by hand.
 
 ### Publishing a new pack
 

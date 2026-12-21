@@ -3,13 +3,15 @@ import {
   RERAIL_HOSTS, STEER_STRATEGIES, type AdapterDelivery, type AdapterEvent, type CallEffect, type SessionNoteRules,
 } from "../engine/adapter-contract.js";
 import type { ReportedPreimage } from "../engine/code-rule/tool-result/reported-preimage.js";
+import { databaseFailure } from "../engine/storage/damage/database-damage.js";
 import { RULE_MODES } from "../engine/catalog/rule-mode.js";
 
 export const RERAIL_EVENT_PROTOCOL_PREFACE = "RERAIL-EVENTS/1";
 export const INACTIVE_SESSION = "inactive-session";
+export const DATABASE_CORRUPT = "database-corrupt";
 
 /** The codes an error frame of the event stream may carry. */
-const RERAIL_EVENT_ERROR_CODES = ["invalid-event", INACTIVE_SESSION, "unsupported-version", "internal-error", "overloaded"] as const;
+const RERAIL_EVENT_ERROR_CODES = ["invalid-event", INACTIVE_SESSION, DATABASE_CORRUPT, "unsupported-version", "internal-error", "overloaded"] as const;
 export type RerailEventErrorCode = (typeof RERAIL_EVENT_ERROR_CODES)[number];
 const EventErrorCodeSchema = z.enum(RERAIL_EVENT_ERROR_CODES);
 
@@ -124,6 +126,24 @@ const DeliverySchema: z.ZodType<AdapterDelivery> = z.object({
 
 const EventFrameSchema = z.object({ event: AdapterEventSchema }).strict();
 
+export const EngineConfigurationSchema = z.object({
+  storageRoot: z.string().min(1),
+  modelPath: z.string().min(1),
+  /** Absent selects the engine service's own database. */
+  databasePath: z.string().min(1).optional(),
+  workspaceRoot: z.string().min(1).optional(),
+}).strict();
+export type EngineRuntimeConfiguration = z.infer<typeof EngineConfigurationSchema>;
+
+/** The engine request that hands the daemon a steer receipt. */
+export const ReceiptRequestSchema = z.object({ receipt: SteerReceiptSchema, configuration: EngineConfigurationSchema.optional() }).strict();
+
+/** The HTTP request that hands an event to the daemon, also stored when the daemon could not take it. */
+export const EngineRequestSchema = z.object({
+  event: AdapterEventSchema,
+  configuration: EngineConfigurationSchema.optional(),
+}).strict();
+
 /**
  * The header a hook sends with an event when it reads the answer's `dashboard` and `sessionNote`, with the answer
  * version it reads. The answer schema is strict, so a daemon adds those fields only for a hook that asks: a hook
@@ -182,6 +202,8 @@ export function decodeRerailEventFrame(line: string): RerailEventFrame {
 const EngineRefusalSchema = z.object({ error: z.string(), code: EventErrorCodeSchema.optional() });
 
 export function encodeEngineRefusal(error: unknown): string {
+  const damage = databaseFailure(error);
+  if (damage !== undefined) return JSON.stringify({ error: damage, code: DATABASE_CORRUPT });
   const code = eventErrorCode(error);
   return JSON.stringify({ error: error instanceof Error ? error.message : String(error), ...(code === undefined ? {} : { code }) });
 }

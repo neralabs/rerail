@@ -11,12 +11,12 @@ import {
 import type { RuleCatalog } from "../../../src/engine/catalog/repository-model.js";
 import { exportRulesDump, importRulesDump } from "../../../src/engine/catalog/rule-bootstrap.js";
 import { PACK_COMPILE_CHECKS_FILE } from "../../../src/engine/catalog/pack-compile-checks.js";
-import { activeCoreVersion, installedPackDirectories, installedPacksPrefix, loadRuleCatalog, readRuleCatalog } from "../../../src/engine/catalog/rule-catalog.js";
+import { managedCoreVersion, installedPackDirectories, installedPacksPrefix, loadRuleCatalog, readRuleCatalog } from "../../../src/engine/catalog/rule-catalog.js";
 import { copyRerailRuleToLibrary, getLibraryRule } from "../../../src/engine/catalog/rule-library.js";
 import type { RuleMode } from "../../../src/engine/catalog/rule-mode.js";
 import type { RerailDatabase } from "../../../src/engine/storage/database.js";
 import { ruleSettings } from "../../../src/engine/storage/schema.js";
-import { installPackDirectory, removeInstalledPacks, thirdPartyPack, uninstallPack } from "../../support/installed-packs.js";
+import { COLD_PACK_READ_MS, installPackDirectory, removeInstalledPacks, thirdPartyPack, uninstallPack } from "../../support/installed-packs.js";
 import { fixturesPath, repositoryPath } from "../../support/oracles.js";
 import {
   addRepository,
@@ -99,7 +99,7 @@ describe("the shipped packs", () => {
     const catalog = readRuleCatalog(packs);
     expect(catalog.skipped.map(skip => [skip.packageName, skip.reason.slice(0, 300)])).toEqual([]);
     expect(catalog.documents.has("typescript-eslint-explicit-member-accessibility")).toBe(true);
-  }, 120_000);
+  }, COLD_PACK_READ_MS);
 });
 
 describe("the installed-pack catalog", () => {
@@ -152,14 +152,14 @@ describe("the installed-pack catalog", () => {
       installPackDirectory(VALID, "valid", home);
       const directory = withJsonPythonRule(await copyPack(COMPLEXITY));
       breakPack(directory);
-      return { home, installed: installPackDirectory(directory, "complexity", home) };
+      return { home, installed: installPackDirectory(directory, "complexity", home, COMPLEXITY_VERSION) };
     }
 
     const cases: Array<{ name: string; breakPack: (directory: string) => void; reason: RegExp }> = [
       {
         name: "a core range that excludes the running core",
         breakPack: directory => editJson(directory, "package.json", manifest => ({ ...manifest, peerDependencies: { "@neralabs/rerail": ">=9.0.0" } })),
-        reason: new RegExp(`^it needs a newer Rerail \\(>=9\\.0\\.0\\) than this one \\(${activeCoreVersion().replace(/\./gu, "\\.")}\\); \`rerail update\` installs the newest$`, "u"),
+        reason: new RegExp(`^it needs a newer Rerail \\(>=9\\.0\\.0\\) than this one \\(${managedCoreVersion().replace(/\./gu, "\\.")}\\); \`rerail update\` installs the newest$`, "u"),
       },
       {
         name: "a pack.json the schema refuses",
@@ -224,7 +224,7 @@ describe("the installed-pack catalog", () => {
             forbid: { regex: { pattern: "(", source: "file.content" } },
           }],
         }),
-        reason: new RegExp(`^this Rerail \\(${activeCoreVersion().replace(/\./gu, "\\.")}\\) cannot run its rule ${PYTHON_RULE}, so the pack may need a newer Rerail \\(\`rerail update\` installs the newest\\)\\. The engine says: `, "u"),
+        reason: new RegExp(`^this Rerail \\(${managedCoreVersion().replace(/\./gu, "\\.")}\\) cannot run its rule ${PYTHON_RULE}, so the pack may need a newer Rerail \\(\`rerail update\` installs the newest\\)\\. The engine says: `, "u"),
       },
       {
         name: "a conversation rule whose pattern the engine rejects",
@@ -242,7 +242,7 @@ describe("the installed-pack catalog", () => {
             rules: (pack.rules as Json[]).map(({ examples, ...rule }) => (rule.id === PYTHON_RULE || examples === undefined ? rule : { ...rule, examples })),
           }));
         },
-        reason: new RegExp(`^this Rerail \\(${activeCoreVersion().replace(/\./gu, "\\.")}\\) cannot run its rule ${PYTHON_RULE}, so the pack may need a newer Rerail \\(\`rerail update\` installs the newest\\)\\. The engine says: match\\.regex `, "u"),
+        reason: new RegExp(`^this Rerail \\(${managedCoreVersion().replace(/\./gu, "\\.")}\\) cannot run its rule ${PYTHON_RULE}, so the pack may need a newer Rerail \\(\`rerail update\` installs the newest\\)\\. The engine says: match\\.regex `, "u"),
       },
     ];
 
@@ -275,7 +275,7 @@ describe("the installed-pack catalog", () => {
       installPackDirectory(VALID, "valid");
       const directory = await copyPack(COMPLEXITY);
       editJson(directory, "package.json", manifest => ({ ...manifest, name: "@acme/complexity" }));
-      const installed = installPackDirectory(directory, "@acme/rerail-pack-complexity");
+      const installed = installPackDirectory(directory, "@acme/rerail-pack-complexity", undefined, COMPLEXITY_VERSION);
 
       expect(summary(loadRuleCatalog()).skipped).toEqual([
         { path: installed, reason: "Rule pack complexity: package.json name must be rerail-pack-<id> or @<scope>/rerail-pack-<id>" },
@@ -512,7 +512,7 @@ describe("the installed-pack catalog", () => {
   it("keeps the engine's verdict on each pack in the home, so another process compiles only a pack whose content changed", async () => {
     type Kept = Array<{ build: string; verdicts: Record<string, string | null>; notRun?: Record<string, string[]> }>;
     const readKept = (home: string): Kept => JSON.parse(readFileSync(join(home, PACK_COMPILE_CHECKS_FILE), "utf8")) as Kept;
-    installPackDirectory(COMPLEXITY, "complexity");
+    installPackDirectory(COMPLEXITY, "complexity", undefined, COMPLEXITY_VERSION);
     loadRuleCatalog();
     const [kept] = readKept(process.env.RERAIL_HOME!);
     expect([Object.values(kept!.verdicts), Object.values(kept!.notRun!)]).toEqual([[null], [[]]]);
@@ -522,7 +522,7 @@ describe("the installed-pack catalog", () => {
     // verdicts, a Git checkout's beside the managed installation, stay.
     const other = await temporaryDirectory();
     const copy = await copyPack(COMPLEXITY);
-    installPackDirectory(copy, "complexity", other);
+    installPackDirectory(copy, "complexity", other, COMPLEXITY_VERSION);
     const failing = Object.fromEntries(Object.keys(kept!.verdicts).map(key => [key, "the kept verdict"]));
     const otherBuild = { build: "another build", verdicts: { "0.0.1 sha256:0": null } };
     writeJson(join(other, PACK_COMPILE_CHECKS_FILE), [{ build: kept!.build, verdicts: failing, notRun: kept!.notRun }, otherBuild]);

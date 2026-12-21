@@ -9,12 +9,11 @@
 # means the workflow broke and posted no check. To gate merges, add `rerail (main)` to the ruleset, with the
 # neralabs-reviewer app as its source.
 #
-# The check reads the packs .rerail/packs.json lists (the complexity pack, at the options its entry sets, and
-# packs/rerail), from the base branch only, so a pull request can't change the rules it is judged by. It runs only
-# what npm publishes on `next`, as reviewer.yml's scan does: the core `next` points at, and each listed pack at its
-# `next` version, packs/rerail as @neralabs/rerail-pack-rerail. A pack not on `next` is left out with a notice, so the
-# check never judges with rules nobody has published. No rerail_packs or rerail_repo_packs: either would replace the
-# file's packs. Nothing is sent to the Rerail remote.
+# The check reads the packs .rerail/rerail.json lists (the complexity pack, at the options its entry sets, and
+# packs/rerail), from the base branch only, so a pull request can't change the rules it is judged by. It installs the
+# core and packs as reviewer.yml's scan does, through `rerail config install`: what the base branch's file resolves to
+# on its channel (`next`), and packs/rerail from the base branch. No rerail_packs or rerail_repo_packs: either would
+# replace the file's packs. Nothing is sent to the Rerail remote.
 #
 # Needs the neralabs-reviewer app's Checks (read and write) permission. A Dependabot pull request gets only
 # Dependabot secrets: REVIEWER_APP_PRIVATE_KEY is stored there too, as for reviewer.yml.
@@ -35,19 +34,26 @@ permissions:
 
 jobs:
   check:
-    # Only a base-branch change among `edited` events: GitHub sets `changes.base` on that edit alone.
-    if: github.event.action != 'edited' || github.event.changes.base != null
+    # Only a base-branch change among `edited` events: GitHub sets `changes.base` on that edit alone. Skip Mergify's
+    # temporary merge-queue draft PRs (each queued PR was scanned on its own head; the combined batch is not scanned).
+    if: >-
+      ${{
+        (github.event.action != 'edited' || github.event.changes.base != null) &&
+        !(
+          github.event.pull_request.user.login == 'mergify[bot]' &&
+          github.event.pull_request.draft == true &&
+          startsWith(github.event.pull_request.head.ref, 'mergify/merge-queue/')
+        )
+      }}
     # `reviewer_ref` is where the called workflow loads the reviewer's own code from, so it is the same commit:
     # Dependabot moves `uses:` alone, and `npm run check:pins` fails until `npm run deps:sync` brings `reviewer_ref`
     # along (scripts/deps/sync-pins.mjs). check.yml at this commit was read for the threat model (T13): the app key
     # reaches only its `check` job, which reads no pull request code, and its jobs ask for `contents: read` at most.
-    uses: neralabs/reviewer/.github/workflows/check.yml@f307df49fff98b16f739f7172bbe2263fd10e089 # v0.2.1
+    uses: neralabs/reviewer/.github/workflows/check.yml@10f3c4e740c48da942e05597fab4d9dffa97be76 # v0.3.1-2-g10f3c4e
     with:
       app_client_id: ${{ vars.REVIEWER_APP_CLIENT_ID }}
-      reviewer_ref: f307df49fff98b16f739f7172bbe2263fd10e089
+      reviewer_ref: 10f3c4e740c48da942e05597fab4d9dffa97be76
       modules: rerail
-      rerail_package: "@neralabs/rerail@next"
-      rerail_pack_tag: next
       # The check fails when the change adds an error or warning (a Block or Steer rule) that the merge base doesn't
       # have, in the files it touches. Notes (Log rules) never count.
       rule: no-new

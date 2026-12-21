@@ -6,8 +6,7 @@
  * and fails with `EngineCallTimeout`, which its audit records.
  *
  * A minute: an edit's check takes milliseconds, and a repository audit's batch (32 files or 1 MiB of source) or index
- * chunk takes seconds on a slow machine; a minute is far past either, and as long as a hook waits for a `.rerail`
- * rule file to be read (`DESCRIBE_DEADLINE_MS`).
+ * chunk takes seconds on a slow machine; a minute is far past either.
  */
 export const ENGINE_CALL_DEADLINE_MS = 60_000;
 

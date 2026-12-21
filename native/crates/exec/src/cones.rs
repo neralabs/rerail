@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use rerail_blocks::vector::Vector;
 
 use crate::HeadRole;
-use crate::spec::{ArchivedLine, ArchivedStart, ComponentSpec, Est, Join, JoinItem, JoinSpec, Line, Source, Spec, Start};
+use crate::spec::{ArchivedLine, ArchivedStart, Arg, ComponentSpec, Est, HeadTok, Join, JoinItem, JoinSpec, Line, Source, Spec, Start, Tok};
 
 /// One stratum (SCC) in a program's dependency graph, as `ConeGraph::discover` sees it.
 #[derive(Clone, Debug)]
@@ -320,7 +320,17 @@ pub fn fuse_specs(name: &str, specs: &[&ComponentSpec], exits: &BTreeSet<String>
     let mut has_gate = vec![false; total_heads];
     let mut is_recursive = vec![false; total_heads];
     let mut read_count = vec![0usize; total_heads];
+    let mut seed_count = vec![0usize; total_heads];
+    let mut projects_away = vec![false; total_heads];
+    let mut consumer_has_join = vec![false; total_heads];
     let mut stream_eligible = vec![true; total_heads];
+    for (h, hname) in head_names.iter().enumerate() {
+        // Demand relations exist to deduplicate requested keys before driving the demanded rule; streaming them
+        // without deduplication replays the demanded join once per duplicate demand site.
+        if hname.starts_with("rr_demand_") || hname.starts_with("demand_") {
+            stream_eligible[h] = false;
+        }
+    }
 
     let rewrite_src = |src: &Source, base: usize| -> Source {
         match src {
@@ -334,12 +344,65 @@ pub fn fuse_specs(name: &str, specs: &[&ComponentSpec], exits: &BTreeSet<String>
         }
     };
 
+    let join_projects_away = |js: &JoinSpec| -> bool {
+        let mut head_slots: Vec<usize> = Vec::new();
+        for item in &js.items {
+            if let JoinItem::Head(toks) = item {
+                for ht in toks {
+                    match ht {
+                        HeadTok::Tok(Tok::Slot(s)) => head_slots.push(*s),
+                        HeadTok::Cat(a, b) => {
+                            head_slots.push(*a);
+                            head_slots.push(*b);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        for item in &js.items {
+            if let JoinItem::Atom { neg: false, args, .. } = item {
+                for a in args {
+                    match a {
+                        Arg::Tok(Tok::Wild) => return true,
+                        Arg::Tok(Tok::Slot(s)) if !head_slots.contains(s) => return true,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        false
+    };
+
     let rewrite_join = |j: &Join,
                         base: usize,
                         read_count: &mut [usize],
-                        stream_eligible: &mut [bool]|
-     -> Join {
+                        stream_eligible: &mut [bool],
+                        consumer_has_join: &mut [bool]|
+     -> (Join, bool) {
         let mut js: JoinSpec = j.decode();
+        let proj = join_projects_away(&js);
+        // A consumer expands rows (multiplying any duplicates streamed from its lead) when a later positive atom
+        // introduces a new variable/wildcard not bound by the lead atom, or when it runs an aggregate. A later
+        // positive atom whose args are all already bound by the lead (e.g. `out(x, z) :- b(x, z), c(x)`) is a
+        // pure semi-join filter and keeps streaming safe.
+        let mut lead_slots: Vec<usize> = Vec::new();
+        if let Some(JoinItem::Atom { neg: false, args, .. }) = js.items.first() {
+            for a in args {
+                if let Arg::Tok(Tok::Slot(s)) = a {
+                    lead_slots.push(*s);
+                }
+            }
+        }
+        let does_expanding_join = js.items.iter().enumerate().any(|(idx, it)| match it {
+            JoinItem::Atom { neg: false, args, .. } if idx > 0 => args.iter().any(|a| match a {
+                Arg::Tok(Tok::Wild) => true,
+                Arg::Tok(Tok::Slot(s)) => !lead_slots.contains(s),
+                _ => false,
+            }),
+            JoinItem::Count { .. } | JoinItem::Extreme { .. } | JoinItem::StrJoin { .. } => true,
+            _ => false,
+        });
         for (item_i, item) in js.items.iter_mut().enumerate() {
             match item {
                 JoinItem::Atom { neg, src, .. } => {
@@ -349,6 +412,8 @@ pub fn fuse_specs(name: &str, specs: &[&ComponentSpec], exits: &BTreeSet<String>
                             read_count[*h] += 1;
                             if *neg || item_i != 0 {
                                 stream_eligible[*h] = false;
+                            } else if does_expanding_join {
+                                consumer_has_join[*h] = true;
                             }
                         }
                         Source::Delta(h) => {
@@ -372,7 +437,7 @@ pub fn fuse_specs(name: &str, specs: &[&ComponentSpec], exits: &BTreeSet<String>
                 _ => {}
             }
         }
-        js.encode()
+        (js.encode(), proj)
     };
 
     let shift_vec = |v: &Vector<usize>, base: usize| -> Vector<usize> {
@@ -404,7 +469,11 @@ pub fn fuse_specs(name: &str, specs: &[&ComponentSpec], exits: &BTreeSet<String>
                 Line::Stats(rel) => out_lines.push(Line::Stats(rel + base)),
                 Line::Seed { head, join, est } => {
                     let h = head + base;
-                    let nj = rewrite_join(join, base, &mut read_count, &mut stream_eligible);
+                    seed_count[h] += 1;
+                    let (nj, proj) = rewrite_join(join, base, &mut read_count, &mut stream_eligible, &mut consumer_has_join);
+                    if proj {
+                        projects_away[h] = true;
+                    }
                     out_lines.push(Line::Seed { head: h, join: nj, est: est.clone() });
                 }
                 Line::Join { head, delta, join, whole, est } => {
@@ -414,8 +483,8 @@ pub fn fuse_specs(name: &str, specs: &[&ComponentSpec], exits: &BTreeSet<String>
                     is_recursive[d] = true;
                     stream_eligible[h] = false;
                     stream_eligible[d] = false;
-                    let nj = rewrite_join(join, base, &mut read_count, &mut stream_eligible);
-                    let nw = whole.as_ref().map(|w| rewrite_join(w, base, &mut read_count, &mut stream_eligible));
+                    let (nj, _) = rewrite_join(join, base, &mut read_count, &mut stream_eligible, &mut consumer_has_join);
+                    let nw = whole.as_ref().map(|w| rewrite_join(w, base, &mut read_count, &mut stream_eligible, &mut consumer_has_join).0);
                     out_lines.push(Line::Join { head: h, delta: d, join: nj, whole: nw, est: est.clone() });
                 }
                 Line::Gate { done, src, quiet, after } => {
@@ -455,17 +524,19 @@ pub fn fuse_specs(name: &str, specs: &[&ComponentSpec], exits: &BTreeSet<String>
         }
     }
 
-    // Count how many Seed rules write each head (multi-rule producers stay Local if needed, though single-consumer
-    // streaming handles multiple producers too; keeping multi-producer distinctness safe by requiring single producer
-    // for Streamed unless dedup isn't needed — wait: downstream Exit/Local always deduplicates!).
-    // Even safer: if a head is read by a downstream rule that has an Anti/Agg or multiple consumers, we already set
-    // `stream_eligible = false` or `read_count > 1`. Also avoid streaming if any head is recursive, gated, or lattice.
+    // A head may only be `HeadRole::Streamed` (zero-materialization, no deduplication) when it cannot multiply a
+    // downstream join with duplicate tuples:
+    // - single producer (`seed_count == 1`), not a demand set (`stream_eligible`), single consumer at lead (`read_count == 1`),
+    // - not both projecting away body variables AND feeding a multi-atom/aggregate consumer (`!(projects_away && consumer_has_join)`),
+    // - not recursive, gated, or lattice.
     let mut roles = Vec::with_capacity(total_heads);
     for h in 0..total_heads {
         let role = if exits.contains(&head_names[h]) {
             HeadRole::Exit
         } else if stream_eligible[h]
             && read_count[h] == 1
+            && seed_count[h] == 1
+            && !(projects_away[h] && consumer_has_join[h])
             && !is_recursive[h]
             && !has_lattice[h]
             && !has_gate[h]
@@ -595,5 +666,149 @@ mod tests {
             .expect("s3 seed");
         assert!(matches!(s3_seed.items[0], JoinItem::Atom { src: Source::Full(1), .. }));
         assert!(matches!(s3_seed.items[1], JoinItem::Atom { src: Source::Full(2), .. }));
+    }
+
+    #[test]
+    fn fuse_specs_demotes_demand_multi_seed_and_projecting_expanding_join_to_local() {
+        // 1) Demand head (`rr_demand_agg_x`) is non-projecting and feeds a pure semi-join filter so only the demand
+        //    prefix check demotes it to `Local`.
+        let d0 = ComponentSpec {
+            name: "d0".into(),
+            lines: vec![
+                Line::Rel { name: "rr_demand_agg_x".into(), types: "i".into(), start: Start::Empty },
+                Line::Seed {
+                    head: 0,
+                    join: jspec(vec![
+                        JoinItem::Atom { neg: false, src: Source::Native("base".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0))]),
+                    ]),
+                    est: Est(Vector::new()),
+                },
+            ],
+        };
+        let d1 = ComponentSpec {
+            name: "d1".into(),
+            lines: vec![
+                Line::Rel { name: "out".into(), types: "i".into(), start: Start::Empty },
+                Line::Seed {
+                    head: 0,
+                    join: jspec(vec![
+                        JoinItem::Atom { neg: false, src: Source::Native("rr_demand_agg_x".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                        JoinItem::Atom { neg: false, src: Source::Native("ok".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0))]),
+                    ]),
+                    est: Est(Vector::new()),
+                },
+            ],
+        };
+        let exits: BTreeSet<String> = ["out".to_owned()].into_iter().collect();
+        let fused = fuse_specs("demand_cone", &[&d0, &d1], &exits).expect("fuse");
+        assert_eq!(fused.roles, vec![HeadRole::Local, HeadRole::Exit]);
+
+        // 1b) A non-demand projecting head feeding a pure semi-join filter (`ok(x)` binds no new slot) stays `Streamed`.
+        let s0 = ComponentSpec {
+            name: "s0".into(),
+            lines: vec![
+                Line::Rel { name: "proj_ok".into(), types: "i".into(), start: Start::Empty },
+                Line::Seed {
+                    head: 0,
+                    join: jspec(vec![
+                        JoinItem::Atom { neg: false, src: Source::Native("base".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0))]),
+                    ]),
+                    est: Est(Vector::new()),
+                },
+            ],
+        };
+        let s1 = ComponentSpec {
+            name: "s1".into(),
+            lines: vec![
+                Line::Rel { name: "out".into(), types: "i".into(), start: Start::Empty },
+                Line::Seed {
+                    head: 0,
+                    join: jspec(vec![
+                        JoinItem::Atom { neg: false, src: Source::Native("proj_ok".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                        JoinItem::Atom { neg: false, src: Source::Native("ok".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0))]),
+                    ]),
+                    est: Est(Vector::new()),
+                },
+            ],
+        };
+        let fused_semi = fuse_specs("semi_cone", &[&s0, &s1], &exits).expect("fuse");
+        assert_eq!(fused_semi.roles, vec![HeadRole::Streamed, HeadRole::Exit]);
+
+        // 2) Non-demand projecting head feeding an expanding join (`edge(x, y)` introduces new slot 1) must stay `Local`.
+        let p0 = ComponentSpec {
+            name: "p0".into(),
+            lines: vec![
+                Line::Rel { name: "proj".into(), types: "i".into(), start: Start::Empty },
+                Line::Seed {
+                    head: 0,
+                    join: jspec(vec![
+                        JoinItem::Atom { neg: false, src: Source::Native("base".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0))]),
+                    ]),
+                    est: Est(Vector::new()),
+                },
+            ],
+        };
+        let p1 = ComponentSpec {
+            name: "p1".into(),
+            lines: vec![
+                Line::Rel { name: "out".into(), types: "ii".into(), start: Start::Empty },
+                Line::Seed {
+                    head: 0,
+                    join: jspec(vec![
+                        JoinItem::Atom { neg: false, src: Source::Native("proj".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                        JoinItem::Atom { neg: false, src: Source::Native("edge".into()), args: vec![Arg::Tok(Tok::Slot(0)), Arg::Tok(Tok::Slot(1))] },
+                        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0)), HeadTok::Tok(Tok::Slot(1))]),
+                    ]),
+                    est: Est(Vector::new()),
+                },
+            ],
+        };
+        let fused_proj = fuse_specs("proj_cone", &[&p0, &p1], &exits).expect("fuse");
+        assert_eq!(fused_proj.roles, vec![HeadRole::Local, HeadRole::Exit]);
+
+        // 3) Multi-seed union head must stay `Local` so union duplicates are deduplicated before downstream work.
+        let m0 = ComponentSpec {
+            name: "m0".into(),
+            lines: vec![
+                Line::Rel { name: "u".into(), types: "i".into(), start: Start::Empty },
+                Line::Seed {
+                    head: 0,
+                    join: jspec(vec![
+                        JoinItem::Atom { neg: false, src: Source::Native("a".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0))]),
+                    ]),
+                    est: Est(Vector::new()),
+                },
+                Line::Seed {
+                    head: 0,
+                    join: jspec(vec![
+                        JoinItem::Atom { neg: false, src: Source::Native("b".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0))]),
+                    ]),
+                    est: Est(Vector::new()),
+                },
+            ],
+        };
+        let m1 = ComponentSpec {
+            name: "m1".into(),
+            lines: vec![
+                Line::Rel { name: "out".into(), types: "i".into(), start: Start::Empty },
+                Line::Seed {
+                    head: 0,
+                    join: jspec(vec![
+                        JoinItem::Atom { neg: false, src: Source::Native("u".into()), args: vec![Arg::Tok(Tok::Slot(0))] },
+                        JoinItem::Head(vec![HeadTok::Tok(Tok::Slot(0))]),
+                    ]),
+                    est: Est(Vector::new()),
+                },
+            ],
+        };
+        let fused_multi = fuse_specs("multi_cone", &[&m0, &m1], &exits).expect("fuse");
+        assert_eq!(fused_multi.roles, vec![HeadRole::Local, HeadRole::Exit]);
     }
 }

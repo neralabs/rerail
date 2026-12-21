@@ -3134,7 +3134,7 @@ fn run_planned(node: &Planned, upstream: Facts, upstream_blocks: super::memo::Bl
     crate::code_rule_dsl::logic::profile::decision(&format!("phase {name}: handed on"), || {
         let all: usize = exports.iter().map(|(_, n)| n).sum();
         let each = exports.iter().map(|(e, n)| format!("{e} {n}")).collect::<Vec<_>>().join(", ");
-        let rounds = rounds.iter().map(|r| format!("{} asks, {} of {} files built", r.asks, r.files - r.memo.0, r.files)).collect::<Vec<_>>().join("; ");
+        let rounds = rounds.iter().map(|r| format!("{} asks, {} of {} files built", r.asks, r.files.saturating_sub(r.memo.0), r.files)).collect::<Vec<_>>().join("; ");
         format!("{all} rows: {each}{}", if rounds.is_empty() { String::new() } else { format!("; rounds: {rounds}") })
     });
     // How its readers' relations are keyed in their memo: as the phase declares its exports.
@@ -3529,9 +3529,24 @@ impl Drop for UnderWay {
 /// outside a phase run (preserving the exact outer-run reuse key when nothing is handed down). Avoids formatting
 /// tens of thousands of `sources__document` rows via `format!("{n}\0{f:?}")`.
 pub(super) fn handed_down_digest() -> Option<[u8; 32]> {
+    digest_handed_down(None)
+}
+
+/// Like [`handed_down_digest`], but limited to handed-down relations in `needed`. Returns `None` outside a phase
+/// run or when none of the innermost phase's handed-down relations are in `needed`, so constants that do not read
+/// handed-down facts keep their cache key across unrelated upstream changes and `prepare_planned` ahead runs.
+pub(super) fn handed_down_digest_of(needed: &BTreeSet<String>) -> Option<[u8; 32]> {
+    digest_handed_down(Some(needed))
+}
+
+fn digest_handed_down(needed: Option<&BTreeSet<String>>) -> Option<[u8; 32]> {
     use sha2::Digest as _;
     crate::code_rule_dsl::logic::profile::with_bound(|h: &HandedDown| {
         let (name, facts, blocks) = h.0.last()?;
+        let rels: BTreeSet<&str> = facts.keys().chain(blocks.keys()).map(String::as_str).filter(|r| needed.is_none_or(|n| n.contains(*r))).collect();
+        if needed.is_some() && rels.is_empty() {
+            return None;
+        }
         let mut hasher = sha2::Sha256::new();
         // v3: hash every handed-down relation with the same order-independent row digest whether it arrives as
         // `Vec<Vec<Value>>` (`rel_rows_digest`) or as a zero-copy `BlockExport` (`block_rows_digest`), so Cold
@@ -3542,7 +3557,6 @@ pub(super) fn handed_down_digest() -> Option<[u8; 32]> {
         hasher.update([0]);
         let store = (!blocks.is_empty()).then(reading_store).flatten();
         let atoms = store.as_ref().map(|s| s.atoms_handle());
-        let rels: BTreeSet<&str> = facts.keys().chain(blocks.keys()).map(String::as_str).collect();
         for rel in rels {
             if let Some(block) = blocks.get(rel) {
                 if let Some(a) = &atoms {

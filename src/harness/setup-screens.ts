@@ -530,7 +530,7 @@ export function renderReadRepoQuestion(input: ReadRepoInput, lane: SetupLane): s
 
 // ── T3a · The repository's own configuration ───────────────────────────────
 
-/** One pack the repository's `.rerail/packs.json` lists, as the question shows it. */
+/** One pack the repository's configuration in `.rerail` lists, as the question shows it. */
 export interface ConfiguredPackLine {
   /** `complexity@0.1.9`, or the folder for a pack kept in the repository. */
   readonly label: string;
@@ -548,6 +548,8 @@ export interface RepoConfigInput {
   readonly packs: readonly ConfiguredPackLine[];
   /** Why the configuration cannot be used as it is; "use it" is then not offered. */
   readonly problems: readonly string[];
+  /** The rules of its packs this Rerail leaves out, each with why and what fixes it; the packs run without them. */
+  readonly leftOut?: readonly string[];
   /** Overrides `rerail setup` in the agent lane's answer commands. */
   readonly setupCommand?: SetupCommand;
 }
@@ -580,6 +582,9 @@ export function repoConfigQuestion(input: RepoConfigInput): QuestionForm {
       "  Found in .rerail:",
       ...configurationRows(input),
       "",
+      ...(input.leftOut === undefined || input.leftOut.length === 0
+        ? []
+        : ["  This Rerail leaves these rules out, and runs the rest:", ...input.leftOut.map(line => `    ${clean(line)}`), ""]),
       ...(usable
         ? [
           "  Using it runs these rules and packs only. Rerail suggests no others and",
@@ -589,7 +594,7 @@ export function repoConfigQuestion(input: RepoConfigInput): QuestionForm {
         : [
           "  It can’t be used as it is:",
           ...input.problems.map(problem => `    ${clean(problem)}`),
-          "  Fix .rerail/packs.json and run set-up again, or scan to suggest packs.",
+          "  Fix it in .rerail and run set-up again, or scan to suggest packs.",
         ]),
     ],
     choices: [

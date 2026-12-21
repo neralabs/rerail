@@ -11,6 +11,7 @@ import { openRerailDatabase, RERAIL_DATABASE_FILE } from "../engine/storage/data
 import { addRemote, readRemoteConfig, remoteStateKey, removeRemote, setRepositoryExcluded } from "../runtime/remote-config.js";
 import { RemoteOutbox, type RemoteStatus } from "../runtime/remote-outbox.js";
 import { requireExperiment } from "../engine/experimental-features.js";
+import { hasHelpFlag, isHelpAction, writeCommandUsage } from "./usage/usage.js";
 
 export interface RemoteCliOptions {
   home: string;
@@ -152,12 +153,19 @@ function setExcludedCommand({ rest, options, out }: RemoteSubcommand, excluded: 
   return 0;
 }
 
+const REMOTE_ACTIONS = new Set(["add", "list", "remove", "status", "push", "exclude", "include"]);
+
 export async function runRemoteCommand(args: readonly string[], options: RemoteCliOptions): Promise<number> {
   const [action, ...rest] = args;
+  const out = options.stdout ?? process.stdout;
+  if (isHelpAction(action)) return writeCommandUsage("remote", undefined, out);
+  if (action !== undefined && REMOTE_ACTIONS.has(action) && hasHelpFlag(rest)) {
+    return writeCommandUsage("remote", action, out);
+  }
   // Internal testing: off, nothing is sent, and only `add` and `push` are refused. A remote added earlier can always be
   // seen and taken away, and a repository opted out before the sink is back on, which sends what was recorded meanwhile.
   if (action === "add" || action === "push") requireExperiment("REMOTE_SINK");
-  const subcommand: RemoteSubcommand = { rest, options, out: options.stdout ?? process.stdout, outbox: options.outbox ?? new RemoteOutbox({ home: options.home }) };
+  const subcommand: RemoteSubcommand = { rest, options, out, outbox: options.outbox ?? new RemoteOutbox({ home: options.home }) };
   switch (action) {
     case "add": return addRemoteCommand(subcommand);
     case "list": return listRemotesCommand(subcommand);

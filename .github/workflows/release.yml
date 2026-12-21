@@ -5,6 +5,12 @@ name: Release
 # packages), installs it on Windows, Linux and macOS, and publishes it: the six engine packages first, each read back
 # from npm, and core last (scripts/release/engine/release.mjs).
 #
+# A version goes to `next` only once a canary build carried its core through the release journeys (decision 0808): the
+# `canary-journeys` job refuses, before the publish waits for its approval, unless a canary npm has was built from a
+# commit that ships the same core as this one, the release's version aside, and a run recorded a journeys pass on it
+# (scripts/release/candidates/journeys-record.mjs canary). The `release` environment's approval of the publish is the
+# human review that follows. So `next` holds only canaries' cores that passed the journeys and a person's review.
+#
 # A `v*` tag publishes those tarballs to npmjs under the dist-tag derived from the tag (releaseChannel in
 # scripts/release/dist-tags.mjs): `v1.2.3` -> next, `v1.2.3-next.N` -> next, `v1.2.3-beta.N` -> beta. Nothing a tag
 # publishes reaches `latest` by itself: a plain version's run ends with the promote job, which waits for a person to
@@ -12,9 +18,9 @@ name: Release
 # unless the release journeys (journeys.yml), which the run starts once the version is on `next`, passed on the candidate
 # set npm then holds. The tag must equal package.json's version, and the version must not be older than core's
 # `latest`. Merging the Release pull request makes the tag: release-pr.yml tags the version it set
-# (docs/distribution-model.md, "Release channels"). After publishing, the dist-tags job lists the dist-tags of core
-# and the engine packages in the run summary and fails if a package's dist-tag for the channel is not the version just
-# published, or, for a `next` release, its `next` is older than its `latest`.
+# (docs/distribution-model.md, "Release channels"). After publishing, the dist-tags job lists the dist-tags of core,
+# the engine packages and the GPU kernels packages in the run summary and fails if a package's dist-tag for the
+# channel is not the version just published, or, for a `next` release, its `next` is older than its `latest`.
 #
 # `workflow_dispatch` with no inputs builds and uploads the tarballs as a run artifact without publishing, so a build
 # can be installed and checked by hand. With `latest`, for a put-back or a promotion whose approval GitHub failed after
@@ -122,7 +128,14 @@ jobs:
     name: Package
     needs: metadata
     uses: ./.github/workflows/package.yml
-    # package.yml's native builds read main's compile cache store from its runs' artifacts.
+    # Reuses what main's runs built from the tag's inputs (docs/release.md, "Build"): release-canary.yml's artifacts and
+    # ci.yml's engines from pushes to main alone (no pull request's run), each verified by zip digest and SHA256SUMS;
+    # every check and smoke still runs on them, and what misses is built here from main's compile cache store.
+    with:
+      reuse-engines: true
+      trusted-workflow: .github/workflows/release-canary.yml
+      reuse-ci-engines: true
+    # package.yml's native builds read main's compile cache store and main's runs' artifacts.
     permissions:
       contents: read
       actions: read
@@ -245,6 +258,47 @@ jobs:
           path: results
           if-no-files-found: ignore
 
+  # `next` takes a version only once a canary of its core passed the release journeys (decision 0808): a canary build
+  # npm has, from `<version>-canary.1` on, whose commit (its gitHead) ships the same core as this run's, the Release pull
+  # request's write of the version aside, with a journeys pass recorded on it by a run that counts
+  # (journeys-record.mjs canary). It runs before the publish job waits for its approval, so a refused release is seen
+  # at once; whoever approves the publish then reviews a core the journeys passed. A `beta` release, or a run that
+  # publishes nothing, needs no canary. The checkout has main's whole history, where every canary's commit is.
+  canary-journeys:
+    name: Journeys pass of a canary of this core
+    needs: metadata
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # The journeys' pass records are run artifacts.
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout repository
+        if: needs.metadata.outputs.channel == 'next'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js v24
+        if: needs.metadata.outputs.channel == 'next'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      # journeys-record.mjs compares versions with semver; no install script runs.
+      - name: Install the release scripts' dependencies
+        if: needs.metadata.outputs.channel == 'next'
+        run: npm ci --ignore-scripts
+
+      - name: Require a canary of this core that passed the release journeys
+        if: needs.metadata.outputs.channel == 'next'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.metadata.outputs.version }}
+        run: node scripts/release/candidates/journeys-record.mjs canary --version "$VERSION" --commit "$GITHUB_SHA"
+
   # Publishes seven packages and the GPU kernels packages, core last. Core pins the six engine packages by version and
   # integrity, and npm skips an optional dependency the registry lacks, or whose bytes differ, with exit code 0: a core
   # published before its engine packages, or beside other bytes, installs with no engine. So the six are published first, each one's
@@ -268,17 +322,19 @@ jobs:
   # refused, so a re-run of an older release never moves `next` back.
   publish:
     name: Publish to npmjs
-    needs: [metadata, package, shrinkwrap, windows-install, unix-install]
+    needs: [metadata, canary-journeys, package, shrinkwrap, windows-install, unix-install]
     if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish != '' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-24.04
-    # Seven uploads, six of them 35 to 42 MB, each with its provenance attestation, then up to 5 minutes of reading the
+    # Seven uploads, six of them 35 to 42 MB, each with its provenance attestation, then up to 20 minutes of reading the
     # engine packages back while the registry does not serve them yet; then eleven GPU kernels packages of 2 to 50 MB.
     # Waiting for the approval is not counted.
-    timeout-minutes: 45
+    timeout-minutes: 60
     environment: release
     permissions:
       contents: read
       id-token: write
+    outputs:
+      kernels: ${{ steps.kernels-specs.outputs.specs }}
     steps:
       - name: Set up Node.js v24
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -302,6 +358,18 @@ jobs:
         with:
           name: rerail-package
           path: release
+
+      # For the dist-tags job, which reads each kernels package back: nothing else checks that npm serves them, and a
+      # re-run takes a version npm still has staged as published.
+      - id: kernels-specs
+        name: List GPU kernels package dist-tag specs
+        env:
+          RELEASE_CHANNEL: ${{ needs.metadata.outputs.channel }}
+        run: |
+          set -euo pipefail
+          specs="$(node scripts/release/kernels/packages.mjs specs release "$RELEASE_CHANNEL")"
+          test -n "$specs" || { echo "::error::No GPU kernels packages found in release/kernels-packages.json" >&2; exit 1; }
+          echo "specs=${specs}" >> "$GITHUB_OUTPUT"
 
       # Checked again here, not only in metadata, whose outputs a re-run reuses, so an older run re-run after a newer
       # version shipped must not move the channel back. The engine packages follow core's channel, so core's answer
@@ -347,13 +415,13 @@ jobs:
             echo "::notice::@neralabs/rerail@${RELEASE_VERSION} is already on npm (a re-run): not published again"
           fi
 
-  # Reads the dist-tags of core and of the engine packages published with it back from npm with `npm dist-tag ls`;
-  # they are public, so no token is needed.
+  # Reads the dist-tags of core and of the engine and GPU kernels packages published with it back from npm with
+  # `npm dist-tag ls`; they are public, so no token is needed.
   dist-tags:
     name: Published dist-tags
     needs: [metadata, publish]
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
     steps:
       - name: Set up Node.js v24
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -366,14 +434,16 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Check the dist-tag of core and of each engine package
+      - name: Check the dist-tag of core, each engine package, and each GPU kernels package
         env:
           VERSION: ${{ needs.metadata.outputs.version }}
           CHANNEL: ${{ needs.metadata.outputs.channel }}
+          KERNELS: ${{ needs.publish.outputs.kernels }}
         run: |
           set -euo pipefail
+          test -n "$KERNELS" || { echo "::error::No GPU kernels packages were reported by publish" >&2; exit 1; }
           engines="$(node scripts/release/engine/release.mjs specs "$VERSION" "$CHANNEL")"
-          RELEASED="@neralabs/rerail@${VERSION}:${CHANNEL} ${engines}" node scripts/release/dist-tags-check.mjs
+          RELEASED="@neralabs/rerail@${VERSION}:${CHANNEL} ${engines} ${KERNELS}" node scripts/release/dist-tags-check.mjs
 
   # The release journeys (journeys.yml) on the candidate set of the version just published: core at that version and
   # each published pack at its `next`, installed from npm. A plain version's promotion needs their pass on the set npm
@@ -425,7 +495,7 @@ jobs:
         )
       }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     environment: release
     permissions:
       contents: read

@@ -1,17 +1,23 @@
 import { rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { AdapterDelivery, AdapterEvent, AdapterSession, EventAnswerFacts, EventHandover, RerailHost } from "../engine/adapter-contract.js";
 import { steers } from "../engine/catalog/rule-mode.js";
 import { resolveSessionPaths } from "../runtime/session-paths.js";
 import { readRepositoryState } from "../presentation/session-presentation.js";
-import { isRerailStarted } from "../runtime/repository-start.js";
-import { RerailRuntime } from "../runtime/runtime.js";
-import { engineLink, engineRequestBody, type EngineLink, type EngineRuntimeConfiguration } from "../runtime/engine-service.js";
-import { RERAIL_EVENT_MAX_FRAME_BYTES } from "../runtime/event-protocol.js";
+import {
+  engineLink,
+  engineRequestBody,
+  type EngineLink,
+  type EngineRuntimeConfiguration,
+} from "../runtime/daemon/engine-link.js";
+import { DATABASE_CORRUPT, eventErrorCode, RERAIL_EVENT_MAX_FRAME_BYTES } from "../runtime/event-protocol.js";
+import { databaseFailure, DATABASE_RECOVERY_ADVICE } from "../engine/storage/damage/database-damage.js";
 import { leaveUntaken, UntakenFolderFullError } from "../engine/storage/hook-records/untaken-events.js";
 import { scrubValue } from "../engine/secret-scrub.js";
 import { WITHHELD_OUTPUT, type Withheld } from "../engine/transcript-boundary.js";
-import { defaultRerailHome } from "../engine/storage/rerail-home.js";
+import { defaultRerailDatabasePath, defaultRerailHome } from "../engine/storage/rerail-home.js";
+import { ENTRY_POINTS, PACKAGE_ROOT } from "../engine/package-root.js";
 import {
   autostartDaemon,
   autostartOff,
@@ -39,57 +45,52 @@ import {
   type SessionLock,
 } from "./hook-adapter.js";
 import type { SemanticEmbedder } from "../engine/native/semantic-types.js";
-import { steerReceiptWrite } from "../runtime/session-store.js";
-import type { SteerReceipt } from "../runtime/event-protocol.js";
-import { openRecordWriter } from "../engine/storage/record-writes.js";
-import { defaultRerailDatabasePath } from "../engine/storage/database.js";
 import { rerailRunsIn } from "../engine/catalog/repository-model.js";
+import type * as HookFallback from "./hook-fallback.js";
 
 export * from "./hook-adapter.js";
 
+let fallbackModule: Promise<typeof HookFallback> | undefined;
+
 /**
- * Records the receipt of a steer the hook's answer carried, once that answer is written, never holding the hook on
- * another connection's write lock longer than its own record did. While the lock is free the hook records it at once
- * (`RecordWriter.writeNow`), as before. While another connection holds it, the hook hands the receipt to the daemon
- * that answered the event, which keeps it until the lock is given back, and meanwhile tries the lock again as SQLite's
- * busy wait did (`RecordWriter.writeWhenFree`): the hook ends once the daemon takes the receipt, once a try records it,
- * or at the busy timeout. A daemon that does not take it (one from before receipts were handed over, one gone, one
- * whose record failed) leaves the tries to run, as the hook's own wait did; once they reach the busy timeout too, the
- * hook fails with why, as SQLite's busy error failed it before. One that read it and has not answered by then keeps it.
+ * Like OMP's `builtReader`, assemble the specifier at run time so esbuild leaves the module out of the hook bundle.
+ * Unlike OMP, hooks also run from source in tests, and a missing built module is an error rather than a signal to use the CLI.
  */
-async function recordReceipt(link: EngineLink, configuration: EngineRuntimeConfiguration, databasePath: string, receipt: SteerReceipt): Promise<void> {
-  const write = steerReceiptWrite(databasePath, receipt);
-  const writer = openRecordWriter(databasePath);
-  const stop = new AbortController();
-  let refused = false;
-  try {
-    if (writer.writeNow(write)) return;
-    const written = writer.writeWhenFree(write, stop.signal);
-    const handed = link.handReceipt(receipt, configuration, stop.signal).then(taken => {
-      refused = !taken;
-      return taken || written;
-    });
-    if (!await Promise.race([written, handed]) && refused) {
-      throw new Error("the steer's receipt was not recorded: another process held the database's write lock past the busy timeout, and the Rerail daemon did not take it");
-    }
-  } finally {
-    stop.abort();
-    writer.close();
-  }
+function hookModulePath(source: string, entryPoint: string): string {
+  return fileURLToPath(import.meta.url).startsWith(`${join(PACKAGE_ROOT, "src")}${sep}`)
+    ? source : pathToFileURL(join(PACKAGE_ROOT, entryPoint)).href;
+}
+
+function loadHookFallback(): Promise<typeof HookFallback> {
+  return fallbackModule ??= (import(hookModulePath("./hook-fallback.js", ENTRY_POINTS.hookFallback)) as Promise<typeof HookFallback>).catch((error: unknown) => {
+    // An update can briefly leave the built module missing. Let the next call try again.
+    fallbackModule = undefined;
+    throw error;
+  });
+}
+
+type ReadLocalStart = (workspace: string, databasePath?: string) => boolean | Promise<boolean>;
+
+async function readHookStart(workspace: string, databasePath?: string): Promise<boolean> {
+  return (await loadHookFallback()).isRerailStarted(workspace, databasePath);
 }
 
 /**
- * Records the receipt of a steer the answer of a hook that runs its own runtime (tests, embedded hosts) carried, once
- * that answer is written: through the record writer, whose use's close makes it, waiting for another connection's write
- * lock no longer than the busy timeout, as the hook's own record always did.
+ * What a session starting in `workspace` where Rerail is off tells the person (`offHereNote`). Like `offHereNote` it never
+ * throws: where the module that holds the note does not load, the person is told nothing.
  */
-function recordOwnReceipt(databasePath: string, receipt: SteerReceipt): void {
-  const writer = openRecordWriter(databasePath);
-  try {
-    writer.write(steerReceiptWrite(databasePath, receipt));
-  } finally {
-    writer.close();
-  }
+export async function hookOffHereNote(host: RerailHost, workspace: string, databasePath?: string): Promise<string | undefined> {
+  const fallback = await loadHookFallback().catch(() => undefined);
+  return fallback?.offHereNote(host, workspace, databasePath);
+}
+
+/** A plain stop note for hosts that show it as a system message. Later hooks need not load the note reader. */
+export async function hookOffHereOutput(
+  host: RerailHost, workspace: string, databasePath: string | undefined, shouldAnnounce: () => boolean,
+): Promise<HookOutput> {
+  if (!shouldAnnounce()) return {};
+  const note = await hookOffHereNote(host, workspace, databasePath);
+  return note === undefined ? {} : { systemMessage: note };
 }
 
 /**
@@ -97,14 +98,16 @@ function recordOwnReceipt(databasePath: string, receipt: SteerReceipt): void {
  * database; without one, the hook reads the database itself, which never starts a daemon. An
  * explicit database path (tests, embedded hosts) is always read directly, and so is the database while the daemon has
  * left an earlier hook's event untaken (`daemonLeftEventUntaken`): it is not reading, and the read would wait out its
- * limit for nothing.
+ * limit for nothing. The event stream supplies its own reader, since its bundle already links the database.
  */
-export async function hookRerailStarted(host: RerailHost, workspace: string, databasePath?: string): Promise<boolean> {
+export async function hookRerailStarted(
+  host: RerailHost, workspace: string, databasePath?: string, readStarted: ReadLocalStart = readHookStart,
+): Promise<boolean> {
   if (databasePath === undefined && await daemonLeftEventUntaken() === undefined) {
     const answered = await readRepositoryState(workspace, host);
     if (answered !== null) return rerailRunsIn(answered);
   }
-  return isRerailStarted(workspace, databasePath);
+  return await readStarted(workspace, databasePath);
 }
 
 export interface HookOptions {
@@ -167,26 +170,24 @@ export function autostartTurnedOff(error: unknown): boolean {
   return error instanceof DaemonUnreachableError && error.cause instanceof AutostartOffError;
 }
 
-/**
- * The session-start hook's answer when `RERAIL_AUTOSTART` kept it from reaching a daemon it may use: `answer` given the
- * line that says why (`autostartLine`), so the person learns as the session starts that nothing is recorded or checked
- * until such a daemon runs, and what to run. The answer rests on one lookup, and a daemon can come up later in the same
- * session (a start in flight, a restart at the heap ceiling, the person following the line) and record its later
- * events, so it says nothing of the rest of the session. A later hook can meet the same errors; that hook
- * (`startsSession` false), and any other failure, is rethrown, so it answers as any failed hook does.
- */
-export function answerAutostartOff<Output>(error: unknown, startsSession: boolean, answer: (line: string) => Output): Output {
-  const line = startsSession ? autostartLine(error) : undefined;
-  if (line === undefined) throw error;
-  return answer(line);
+export type SessionStartFailure = "autostart-off" | typeof DATABASE_CORRUPT;
+
+/** The daemon sends its refusal over the socket. A local checkout read throws the original SQLite error. */
+function sessionStartDamage(error: unknown): string | undefined {
+  return error instanceof Error && eventErrorCode(error) === DATABASE_CORRUPT ? error.message : databaseFailure(error);
 }
 
 /**
- * What a session's start tells the person when `RERAIL_AUTOSTART` kept its hook from reaching a daemon it may use
- * (`autostartOffLine`: none runs, or one runs that the hook may neither use nor replace); undefined for any other failure.
+ * Show recovery advice at session start for disabled autostart or a refusal due to database damage. Cursor also
+ * needs the reason: a daemon that encountered damage can still check other events. Later hooks still throw.
  */
-function autostartLine(error: unknown): string | undefined {
-  return error instanceof DaemonUnreachableError ? autostartOffLine(error.cause) : undefined;
+export function answerAutostartOff<Output>(error: unknown, startsSession: boolean, answer: (line: string, reason: SessionStartFailure) => Output): Output {
+  if (!startsSession) throw error;
+  const damage = sessionStartDamage(error);
+  if (damage !== undefined) return answer(`${damage}. ${DATABASE_RECOVERY_ADVICE}`, DATABASE_CORRUPT);
+  const line = error instanceof DaemonUnreachableError ? autostartOffLine(error.cause) : undefined;
+  if (line === undefined) throw error;
+  return answer(line, "autostart-off");
 }
 
 /**
@@ -234,23 +235,12 @@ async function runHostHookOnce(
   const { storageRoot, modelPath } = resolveSessionPaths(workspace, options);
   const databasePath = options.databasePath ?? defaultRerailDatabasePath();
   const session: AdapterSession = { host, sessionId, cwd: workspace };
-  const { embedder } = options;
-  if (embedder !== undefined) {
-    return withSessionLock(storageRoot, host, sessionId, async lock => {
-      const runtime = new RerailRuntime({ storageRoot, databasePath, workspaceRoot: workspace, embedder });
-      try {
-        const output = await handle(runtime, storageRoot, lock);
-        return bindSteerReceipt(output, (receiptId, ruleIds) => recordOwnReceipt(databasePath, { session, receiptId, ruleIds: [...ruleIds] }));
-      } finally {
-        await runtime.dispose();
-      }
-    });
-  }
   const hook: HookRun = {
     host, session, event, storageRoot, databasePath, handle,
     configuration: { storageRoot, databasePath, modelPath, workspaceRoot: workspace },
     arrivedAt: options.arrivedAt ?? Date.now(),
   };
+  if (options.embedder !== undefined) return await runWithEmbedder(hook, options.embedder);
   // A daemon upgrading in its start answers nothing for minutes, so every hook, a session's start too, leaves its event
   // for it at once instead of waiting and losing it.
   const upgrading = upgradingDaemon(options);
@@ -269,7 +259,7 @@ async function runHostHookOnce(
 }
 
 /** What one hook run needs to hand its event on and answer its coding agent. */
-interface HookRun {
+export interface HookRun {
   host: HookHost;
   session: AdapterSession;
   /** The hook's event as the coding agent names it, for the hook failure log. */
@@ -342,6 +332,17 @@ function lostEvent(daemon: Exclude<HookDaemon, { status: "running" | "absent" }>
   return {};
 }
 
+async function runWithEmbedder(hook: HookRun, embedder: SemanticEmbedder): Promise<HookOutput> {
+  const { session, storageRoot, databasePath } = hook;
+  const target = hookModulePath("./hook-embedded.js", ENTRY_POINTS.hookEmbedded);
+  const { runEmbeddedHook, recordOwnReceipt } = await import(target) as typeof import("./hook-embedded.js");
+  return withSessionLock(storageRoot, hook.host, session.sessionId, async lock => {
+    const output = await runEmbeddedHook(hook, embedder, lock);
+    // The adapter that prepared the output also holds the receipt callback that the emitter will use.
+    return bindSteerReceipt(output, (receiptId, ruleIds) => recordOwnReceipt(databasePath, { session, receiptId, ruleIds: [...ruleIds] }));
+  });
+}
+
 /** Runs the hook with the daemon at `link` as its event loop. Only Cursor takes its session lock before handling it. */
 async function runWithDaemon(hook: HookRun, link: EngineLink): Promise<HookOutput> {
   const { session, storageRoot, databasePath, configuration } = hook;
@@ -368,7 +369,9 @@ async function runWithDaemon(hook: HookRun, link: EngineLink): Promise<HookOutpu
         throw unreachable(error);
       });
     const output = await hook.handle({ ingest, answerFacts: () => facts, sessionLock: lock }, storageRoot, lock);
-    return bindSteerReceipt(output, (receiptId, ruleIds) => recordReceipt(link, configuration, databasePath, { session, receiptId, ruleIds: [...ruleIds] }));
+    return bindSteerReceipt(output, async (receiptId, ruleIds) => {
+      await (await loadHookFallback()).recordReceipt(link, configuration, databasePath, { session, receiptId, ruleIds: [...ruleIds] });
+    });
   }, { lazy: hook.host !== "cursor" });
 }
 

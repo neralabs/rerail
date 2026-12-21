@@ -11,6 +11,7 @@
  * it did not start by then, each owner waiting for it records its gathered edits as not checked (`missed`).
  */
 import { resolve } from "node:path";
+import { checkoutRecords } from "../catalog/checkouts/checkout-removal.js";
 import { turnWaitMs } from "./rr-budgets.js";
 import type { RrRun } from "./rr-runner.js";
 import { LEFT_RUN, PROCESS_SLOTS, type RrRunEnd, type RrRunSlots, type RrWaited } from "./rr-run-slots.js";
@@ -178,6 +179,8 @@ function report(what: string, error: unknown): void {
 }
 
 const queues = new Map<string, RrRunQueue>();
+// Drop the lookup, not the claims. Their owners still settle them through the queue they joined.
+checkoutRecords(queues);
 
 /**
  * The queue of the checkout at `root` in this process, made on first use with `timing`; every session of this process

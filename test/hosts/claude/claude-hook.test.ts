@@ -32,8 +32,8 @@ import { testEngineEndpoint } from "../../support/platform/engine-endpoint.js";
  * sets it, as for a hook slow to reach the daemon.
  */
 const links = vi.hoisted(() => ({ beforeSendMs: 0 }));
-vi.mock("../../../src/runtime/engine-service.js", async () => {
-  const actual = await vi.importActual<typeof import("../../../src/runtime/engine-service.js")>("../../../src/runtime/engine-service.js");
+vi.mock("../../../src/runtime/daemon/engine-link.js", async () => {
+  const actual = await vi.importActual<typeof import("../../../src/runtime/daemon/engine-link.js")>("../../../src/runtime/daemon/engine-link.js");
   return {
     ...actual,
     engineLink: (...args: Parameters<typeof actual.engineLink>) => {
@@ -129,6 +129,15 @@ function receiptServer(storageRoot: string) {
 }
 
 describe("Claude Code hook without a daemon", () => {
+  it.each(["", "\n"])("starts a new line after another hook's export ending in %j", async ending => {
+    const root = await temporaryDirectory({ started: false });
+    const file = join(root, "env");
+    await writeFile(file, `export FOO=bar${ending}`);
+    const start = { session_id: "s", cwd: root, hook_event_name: "SessionStart", source: "startup" };
+    await handleClaudeEvent(start, scriptedLoop({}), join(root, "sessions"), { CLAUDE_ENV_FILE: file });
+    expect(await readFile(file, "utf8")).toBe("export FOO=bar\nexport RERAIL_SESSION_ID=s\n");
+  });
+
   it("answers {} at once after the session's start, without starting a daemon, so no tool call shows a hook error", async () => {
     const root = await temporaryDirectory();
     vi.stubEnv("RERAIL_ENGINE_SOCKET", undefined);

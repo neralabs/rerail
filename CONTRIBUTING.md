@@ -486,9 +486,10 @@ Open a pull request against `main` that links its issue, if it has one. Changes 
 - A change to what the core package ships adds an entry as a file of its own in `.changelog/`, its name opening with
   its change type ([.changelog/README.md](.changelog/README.md)), never under `## Unreleased` in `CHANGELOG.md`.
 - A changeset summary or changelog entry is a release note, and goes out as it is on the GitHub Release: it says what
-  changed for the person upgrading, in plain language, in a sentence or two (at most 60 words), and leaves out commit
-  hashes, ticket ids, pull request numbers and repository-internal maintenance; CI fails a pull request whose entry or
-  summary says otherwise ([release notes](docs/release.md#release)).
+  changed for the person upgrading from the stable release, npm's `latest` (a fix for something that release did not
+  have needs no note; [.changelog/README.md](.changelog/README.md)), in plain language, in a sentence or two (at most
+  60 words), and leaves out commit hashes, ticket ids, pull request numbers and repository-internal maintenance; CI
+  fails a pull request whose entry or summary says otherwise ([release notes](docs/release.md#release)).
 - Tests cover the behavior you changed ([writing and reviewing tests](docs/testing.md)).
 - Docs are updated in the same pull request, not a later one. A change to commands, coding agents or setup updates
   `README.md` and the pages under `docs/` that describe it, and `context7.json` where its rules or folders name what

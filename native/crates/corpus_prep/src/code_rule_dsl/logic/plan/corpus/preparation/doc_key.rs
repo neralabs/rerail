@@ -85,23 +85,81 @@ pub fn keyed(v: &Version, f: &Fields<'_>) -> BTreeSet<String> {
     // The engine's requests (`rr_value_req`, `rr_dir_req`, under a program's prefix too): read by their names.
     let engine_request = |h: &str| h.ends_with("_req") && (h.starts_with("rr_") || h.split_once("_rr_").is_some_and(|(p, _)| p.len() > 1 && p[1..].bytes().all(|b| b.is_ascii_digit())));
     // The findings' places no file holds (`rr_unplaced*`, `rr_placed*`, decision 0431 R9): a node of no document's.
+    // They read every finding, so their cone (`findings`, below) is a policy's every relation: it is not held whole.
     let unplaced = |h: &str| h.contains("rr_unplaced") || h.contains("rr_placed");
-    held.extend(v.rules().map(|r| v.rel_name(r.head().rel())).filter(|h| f.request(h) || engine_request(h) || unplaced(h)).map(str::to_owned));
+    held.extend(v.rules().map(|r| v.rel_name(r.head().rel())).filter(|h| f.request(h) || engine_request(h)).map(str::to_owned));
     held.extend(crate::code_rule_dsl::logic::program_image::fields::ProgramFields::settings(v).into_iter().filter(|(k, _)| k == super::callable::SETTING).filter_map(|(_, t)| t.split_whitespace().next().map(str::to_owned)));
     let reaches: Vec<String> = f.decls_by_name().into_iter().filter(|(r, _)| f.qualified(r, "reach")).map(|(r, _)| r.to_owned()).collect();
     held.extend(reaches.iter().cloned());
-    let mut todo: Vec<String> = held.iter().cloned().collect();
-    while let Some(x) = todo.pop() {
-        for r in rules_of(&x) {
-            for a in r.reads() {
-                let y = v.rel_name(a.rel());
-                if f.derives(y) && !held.contains(y) {
-                    held.insert(y.to_owned());
-                    todo.push(y.to_owned());
+    // The cone of `seeds` past `held`: each derived relation their rules read, transitively.
+    let cone = |seeds: Vec<String>, held: &BTreeSet<String>| {
+        let mut out: BTreeSet<String> = BTreeSet::new();
+        let mut todo = seeds;
+        while let Some(x) = todo.pop() {
+            for r in rules_of(&x) {
+                for a in r.reads() {
+                    let y = v.rel_name(a.rel());
+                    if f.derives(y) && !held.contains(y) && out.insert(y.to_owned()) {
+                        todo.push(y.to_owned());
+                    }
                 }
             }
         }
-    }
+        out
+    };
+    let reached = cone(held.iter().cloned().collect(), &held);
+    held.extend(reached);
+    // The findings' cone (decision 0431 R9's checks read every finding): its relations keep where their rules read, as
+    // written, but one whose rows name no place or document (placeless) and whose rule binds a document beside a
+    // placeless relation it shares no variable with (`seen(d, x) :- doc(d, _, _), local_def(x)`) is keyed, and so is
+    // that relation, with the placeless relations it reads (`within_doc`). Unkeyed, `local_def` held the rows of every
+    // file its chunk held, and `seen` matched by the chunk's other files: its results moved with the chunk size. A
+    // join of placeless relations by a value (`pmi_copy(q, x, qi, l) :- pmi_target(q, x), pmi_imp_at(qi, q, x, l)`)
+    // is a question of other files by symbol (decision 0677), and stays unkeyed.
+    let checks: Vec<String> = by_head.keys().copied().filter(|h| unplaced(h)).map(str::to_owned).collect();
+    let findings = cone(checks.clone(), &held);
+    held.extend(checks);
+    let placeless = |h: &str| {
+        f.declared(h) && crate::code_rule_dsl::typing::file_local::document_column(h).is_none() && !f.types(h).iter().any(|t| is_place(t) || *t == "doc")
+    };
+    let within_doc: BTreeSet<&str> = {
+        let local = |x: &str| findings.contains(x) && placeless(x) && per_file(x);
+        // A positive read's variables, and whether it binds a document: a document's fact, or a derived relation with
+        // a place or a `doc` column.
+        let binds_doc = |x: &str| document_facts(f, x) || (f.derives(x) && f.declared(x) && !placeless(x));
+        let mut seeds: Vec<&str> = Vec::new();
+        for (&h, rules) in &by_head {
+            if !local(h) {
+                continue;
+            }
+            for r in rules {
+                let atoms: Vec<AtomRef<'_>> = r.body().filter_map(|l| match l.view() {
+                    L::Atom(a) if !a.neg() => Some(a),
+                    _ => None,
+                }).collect();
+                let doc_vars: BTreeSet<Slot> = atoms.iter().filter(|a| binds_doc(v.rel_name(a.rel()))).flat_map(|a| a.args().filter_map(|x| x.var())).collect();
+                if doc_vars.is_empty() {
+                    continue;
+                }
+                for a in &atoms {
+                    let y = v.rel_name(a.rel());
+                    if local(y) && a.args().filter_map(|x| x.var()).all(|x| !doc_vars.contains(&x)) {
+                        seeds.extend([h, y]);
+                    }
+                }
+            }
+        }
+        // Each seed read relation's placeless sources: its rows are its document's only once theirs are.
+        let mut out: BTreeSet<&str> = BTreeSet::new();
+        while let Some(x) = seeds.pop() {
+            if out.insert(x) {
+                for r in rules_of(x) {
+                    seeds.extend(r.reads().map(|a| v.rel_name(a.rel())).filter(|y| local(y)));
+                }
+            }
+        }
+        out
+    };
     // A view of one document's fact (`under(x, y) :- within(x, y)`), holding a place: each row is its node's
     // document's already, and it is held in place (decisions 0329, 0353), not made a relation of each document.
     let view = |h: &str| {
@@ -114,14 +172,27 @@ pub fn keyed(v: &Version, f: &Fields<'_>) -> BTreeSet<String> {
                 matches!(body.as_slice(), [l] if matches!(l.view(), L::Atom(a) if !a.neg() && document_facts(f, v.rel_name(a.rel())) && a.args().all(|t| matches!(t, TermRef::Var(_) | TermRef::Wild))))
             })
     };
-    // A relation with a rule that reads a `staged` relation (a route into each file, decision 0729 rule 4): until a
-    // stage has made the route, its rows are every file's (`assoc(e, y, "variant", v) :- variant(e, y, v)`), and a key
-    // over every document would put `doc` in the cross part.
+    // A relation with a rule that reads a `staged` relation (a route into each file, decision 0729 rule 4) and binds no
+    // document by a document's facts: until a stage has made the route, its rows are every file's (`assoc(e, y,
+    // "variant", v) :- variant(e, y, v)`), and a key over every document would put `doc` in the cross part. One whose
+    // rule binds its document (`limit(d, x) :- doc(d, "b.py", _), web_lim(x)`) is keyed as any other: the staged rows
+    // are each file's, and its other rules' reads of per-file relations stay its own document's.
     let staged = |x: &str| f.qualified(x, crate::code_rule_dsl::typing::file_local::STAGED);
-    let routed: BTreeSet<&str> = v.rules().filter(|r| r.reads().any(|a| staged(v.rel_name(a.rel())))).map(|r| v.rel_name(r.head().rel())).collect();
+    let routed: BTreeSet<&str> = v
+        .rules()
+        .filter(|r| r.reads().any(|a| staged(v.rel_name(a.rel()))) && !r.body().any(|l| matches!(l.view(), L::Atom(a) if !a.neg() && document_facts(f, v.rel_name(a.rel())))))
+        .map(|r| v.rel_name(r.head().rel()))
+        .collect();
     // Each head that may be keyed, decided once; then the least set, by a worklist over the readers: a head is keyed
-    // once one of its rules reads a document's facts or a keyed relation.
-    let eligible: BTreeSet<&str> = by_head.keys().copied().filter(|h| per_file(h) && !held.contains(*h) && !view(h) && !routed.contains(h)).collect();
+    // once one of its rules reads a document's facts or a keyed relation. In the findings' cone, only one of
+    // `within_doc` whose rules each read one document (`spans`): a rule written across documents (`a_names(x) :-
+    // kind(n, "module"), doc(d, "a.py", _), …`) reads them as written.
+    let eligible: BTreeSet<&str> = by_head
+        .keys()
+        .copied()
+        .filter(|h| per_file(h) && !held.contains(*h) && !view(h) && !routed.contains(h))
+        .filter(|h| !findings.contains(*h) || (within_doc.contains(h) && !rules_of(h).iter().any(|&r| spans(v, f, r))))
+        .collect();
     let mut readers: std::collections::HashMap<&str, Vec<&str>> = std::collections::HashMap::new();
     let mut out: BTreeSet<String> = BTreeSet::new();
     let mut todo: Vec<&str> = Vec::new();
@@ -153,6 +224,63 @@ pub fn keyed(v: &Version, f: &Fields<'_>) -> BTreeSet<String> {
         }
     }
     out
+}
+
+/// Whether rule `r` reads more than one document as written: its positive document facts fall in two groups no place
+/// or document variable joins (a per-file relation's place joins them too), or it reads a link to another document
+/// (`LINKS`). Keyed, each group would be read at the rule's one document.
+fn spans(v: &Version, f: &Fields<'_>, r: RuleRef<'_>) -> bool {
+    let place_vars = |a: AtomRef<'_>| -> Vec<Slot> {
+        let rel = v.rel_name(a.rel());
+        let types = if f.declared(rel) { f.types(rel) } else { Vec::new() };
+        a.args()
+            .enumerate()
+            .filter(|(c, _)| types.get(*c).is_some_and(|t| is_place(t) || *t == "doc") || crate::code_rule_dsl::typing::file_local::document_column(rel) == Some(*c))
+            .filter_map(|(_, x)| x.var())
+            .collect()
+    };
+    // Each read holding a place: (its variables, whether it is a document's fact). A derived per-file relation's row
+    // is one document's, so it joins the groups it shares variables with.
+    let mut reads: Vec<(BTreeSet<Slot>, bool)> = Vec::new();
+    for l in r.body() {
+        match l.view() {
+            L::Atom(a) if !a.neg() => {
+                let rel = v.rel_name(a.rel());
+                if LINKS.iter().any(|(n, _)| *n == rel) {
+                    return true;
+                }
+                let fact = document_facts(f, rel);
+                let joins = fact
+                    || (f.derives(rel)
+                        && !f.qualified(rel, crate::code_rule_dsl::typing::file_local::CROSS_FILE)
+                        && !f.qualified(rel, crate::code_rule_dsl::typing::file_local::STAGED));
+                let vs: BTreeSet<Slot> = place_vars(a).into_iter().collect();
+                if joins && !vs.is_empty() {
+                    reads.push((vs, fact));
+                }
+            }
+            L::Ast { document, node, .. } => reads.push(([document, node].into(), true)),
+            L::Nearest { n, a, .. } => reads.push(([n, a].into(), true)),
+            _ => {}
+        }
+    }
+    // Merge the reads sharing a variable, to a fixed point; then count the groups holding a document's fact.
+    let mut groups: Vec<(BTreeSet<Slot>, bool)> = Vec::new();
+    for (mut vs, mut fact) in reads {
+        let mut i = 0;
+        while i < groups.len() {
+            if groups[i].0.is_disjoint(&vs) {
+                i += 1;
+            } else {
+                let (g, gf) = groups.swap_remove(i);
+                vs.extend(g);
+                fact |= gf;
+                i = 0;
+            }
+        }
+        groups.push((vs, fact));
+    }
+    groups.iter().filter(|(_, fact)| *fact).count() > 1
 }
 
 /// Whether `rel` holds a document's facts: an input with a document column or a place column, not one of the run's

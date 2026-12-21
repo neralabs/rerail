@@ -17,6 +17,7 @@ import { arch, homedir, hostname, platform, release, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { and, asc, count, desc, eq, inArray, sql } from "drizzle-orm";
 import { parseArguments } from "../daemon/daemon.js";
+import { hasHelpFlag, writeCommandUsage } from "./usage/usage.js";
 import { SqliteAuditReader } from "../engine/audit/audit-store.js";
 import type { AuditAttribution, AuditRecord, LogReason } from "../engine/audit/audit.js";
 import { repositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
@@ -29,7 +30,7 @@ import {
   repositoryHistoryIds,
   type RepositoryListing,
 } from "../engine/catalog/repository-registry.js";
-import { activeCoreVersion, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
+import { managedCoreVersion, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { listRepositoryRules } from "../engine/catalog/rule-configuration.js";
 import {
   contentStoreOverride,
@@ -41,7 +42,7 @@ import {
 } from "../engine/native/rerail-build.js";
 import { PACKAGE_ROOT } from "../engine/package-root.js";
 import { sensitiveByName } from "../engine/path-boundary.js";
-import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
+import { defaultRerailDatabasePath, openRerailDatabase, upgradeNoticeLines, type RerailDatabase } from "../engine/storage/database.js";
 import { defaultRerailHome } from "../engine/storage/rerail-home.js";
 import { events, policySessionOwners, sessions } from "../engine/storage/schema.js";
 import {
@@ -54,6 +55,7 @@ import {
 } from "../runtime/daemon-control.js";
 import { workspaceStartState } from "../runtime/repository-start.js";
 import { defaultStorageRoot } from "../runtime/session-paths.js";
+import { SESSION_LEDGER } from "../runtime/session-records.js";
 import { sayLeftOut, SqliteSessionReader, type SessionGaps } from "../runtime/session-store.js";
 import { storedItems, type StoredListLog } from "../engine/storage/stored-list.js";
 import { seenCodingAgents } from "../setup/coding-agents.js";
@@ -516,7 +518,7 @@ function readTimeline(database: RerailDatabase, sessionId: string, stderr: Store
 function readSteers(roots: readonly string[], sessionId: string): { steers: SupportBundleSteer[]; total: number; found: boolean } {
   const directory = createHash("sha256").update(sessionId).digest("hex");
   for (const root of roots) {
-    const steers = ledgerSteers(join(defaultStorageRoot(root), directory, "events.jsonl"));
+    const steers = ledgerSteers(join(defaultStorageRoot(root), directory, SESSION_LEDGER.file));
     if (steers !== undefined) return { steers: steers.slice(-MAX_STEERS), total: steers.length, found: true };
   }
   return { steers: [], total: 0, found: false };
@@ -836,7 +838,7 @@ export async function collectSupportBundle(input: CollectInput): Promise<Collect
   const build = attempt("install", () => installBuild(packageRoot, home), undefined);
   const rerail: SupportBundle["rerail"] = {
     version: packageVersion,
-    activeVersion: attempt("active version", () => activeCoreVersion(home), null),
+    activeVersion: attempt("active version", () => managedCoreVersion(home), null),
     managedInstall: build?.kind === "main",
     installedPacks: [...(catalog?.packs.values() ?? [])].map(pack => ({ id: pack.id, version: pack.version })),
     skippedPacks: (catalog?.skipped ?? []).map(pack => ({ package: pack.packageName, version: pack.version, reason: pack.reason })),
@@ -899,6 +901,7 @@ function readDatabaseSections(context: DatabaseReadContext, repository: SupportB
 
 function readOpenDatabase(database: RerailDatabase, context: DatabaseReadContext, repository: SupportBundle["repository"]): DatabaseSections {
   const { attempt, knownValues } = context;
+  for (const line of attempt("database upgrade", () => upgradeNoticeLines(database), [])) context.problems.push(line);
   const repositories = attempt("repositories", () => listRepositories(database, context.stderr), []);
   knownValues.push(...repositories.flatMap(repositoryLiterals));
   knownValues.push(...attempt("session owners", () => database.select({ token: policySessionOwners.token }).from(policySessionOwners).all(), [])
@@ -988,6 +991,7 @@ export interface SupportBundleCommandIo {
 /** `rerail support-bundle [--session <id>] [--repo <dir>] [--output <file>] [--json]`. */
 export async function runSupportBundleCommand(args: readonly string[], usage: () => string, io: SupportBundleCommandIo): Promise<number> {
   const stdout = io.stdout ?? process.stdout;
+  if (hasHelpFlag(args)) return writeCommandUsage("support-bundle", undefined, stdout);
   const { flags, options } = parseArguments(
     args,
     { flags: ["--json"], options: ["--repo", "--session", "--output"] },

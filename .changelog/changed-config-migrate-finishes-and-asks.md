@@ -1,0 +1,1 @@
+`rerail config migrate` finishes a move that stopped between its two files, sets a `core` that admits releases before 0.3.2 to `>=0.3.2-0`, and removes `.rerail/packs.json` only with `--every-scanner-updated`, since Rerail 0.2.x scans without the moved packs. `--dry-run` prints the diff; `--add-home-packs` lists the packs your machine runs in the repository.

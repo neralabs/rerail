@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync }
 import { homedir, tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import semver from "semver";
+import { lockChangesCore, shipsWithCore } from "./core-paths.mjs";
 import { enginePackageFor, hasEnginePackages } from "./engine/release.mjs";
 import { CHANGE_TYPES, changeType, changeTypeRefusal, changeTypeSections, releaseNoteEntry } from "./release-notes.mjs";
 
@@ -249,6 +250,33 @@ export function setRustEngineVersion(text, version) {
     throw new Error(`${RUST_ENGINE_VERSION_FILE} has no CURRENT constant to set`);
   }
   return updated;
+}
+
+/**
+ * The files core ships that the Release pull request writes core's version into, each with whether its `head` text
+ * differs from its `base` text by more than that write of `version` (setPackageVersion, setLockVersion beside the pack
+ * workspace entries the packs' release moves, setRustEngineVersion).
+ */
+const VERSION_FILES = {
+  "package.json": (base, head, version) => setPackageVersion(base, version) !== head,
+  "package-lock.json": (base, head, version) => lockChangesCore(JSON.stringify(setLockVersion(JSON.parse(base), version)), head),
+  [RUST_ENGINE_VERSION_FILE]: (base, head, version) => setRustEngineVersion(base, version) !== head,
+};
+
+/**
+ * The paths among `changed` (repository paths that differ between a base commit and a head commit) that change what
+ * core ships (`shipsWithCore`), apart from the Release pull request's write of `version` (the head's core version):
+ * a file it writes the version into counts only when it differs by more than that. A Release pull request's merge
+ * changes nothing else core ships, so a canary build of a commit with the same answer here carried the core a release
+ * of the merge ships (release.yml's gate on `next`, decision 0808). `read(side, path)` reads `path` at the base
+ * (`"base"`) or the head (`"head"`), called only for the files the version is written into.
+ */
+export function coreChangesBesideVersion(changed, read, version) {
+  return changed.filter((path) => {
+    if (!shipsWithCore(path)) return false;
+    const differs = VERSION_FILES[path];
+    return differs === undefined || differs(read("base", path), read("head", path), version);
+  });
 }
 
 /**
@@ -752,17 +780,42 @@ export function packedPackRefusals(folder, { commit, coreVersion, published = pu
   return entries.flatMap((entry) => packedRefusals(folder, entry, { published, commit, coreVersion, tagCommitOf }));
 }
 
-/** Why the tarball of manifest entry `entry` in `folder` can't be published (packedPackRefusals), each naming the pack. */
-function packedRefusals(folder, entry, context) {
+/** `refusalsOf(directory)` for the tarball of manifest entry `entry` in `folder`, unpacked at `directory` meanwhile. */
+function inUnpacked(folder, entry, refusalsOf) {
   const unpacked = mkdtempSync(join(tmpdir(), `rerail-packed-${entry.id}-`));
   try {
     // The archive on standard input, unpacked in the working folder: GNU tar on Windows reads a drive letter's colon
     // as a remote host, and fails on an absolute path given to -C.
     execFileSync("tar", ["-xzf", "-"], { cwd: unpacked, input: readFileSync(join(folder, entry.file)) });
-    return unpackedRefusals(join(unpacked, "package"), entry, context);
+    return refusalsOf(join(unpacked, "package"));
   } finally {
     rmSync(unpacked, { recursive: true, force: true });
   }
+}
+
+/** Why the tarball of manifest entry `entry` in `folder` can't be published (packedPackRefusals), each naming the pack. */
+const packedRefusals = (folder, entry, context) => inUnpacked(folder, entry, (directory) => unpackedRefusals(directory, entry, context));
+
+/**
+ * Why the one core `coreVersion` refuses the pack tarballs in `folder` (packs-pack.ts's, with their manifest.json): a
+ * core range that does not admit it, or what it refuses of the pack as packed (coreRefusals). release-canary.yml
+ * checks each pack `canary` build so against the core `canary` build it ships beside, before publishing it. Installs
+ * and runs that core, so it belongs in a job holding no write token. Returns the failures, each naming its pack; none
+ * when the core loads every pack.
+ */
+export function packedCoreRefusals(folder, coreVersion) {
+  const entries = JSON.parse(readFileSync(join(folder, "manifest.json"), "utf8"));
+  return entries.flatMap((entry) =>
+    inUnpacked(folder, entry, (directory) => {
+      const pack = `${entry.name}@${entry.version}`;
+      const range = JSON.parse(readFileSync(join(directory, "package.json"), "utf8")).peerDependencies?.[CORE_NAME];
+      if (range === undefined) return [`${pack}: its package.json has no core range`];
+      if (!semver.satisfies(coreVersion, range, { includePrerelease: true })) return [`${pack}: its core range ${range} does not admit core ${coreVersion}`];
+      const refusals = coreRefusals(coreVersion, { [entry.id]: packToCheck(directory) })[entry.id] ?? [];
+      if (refusals.length === 0) console.log(`${pack}: core ${coreVersion} loads it`);
+      return refusals.length === 0 ? [] : [`${pack}: core ${coreVersion} refuses ${refusals.join("; ")}`];
+    }),
+  );
 }
 
 /** Why the pack unpacked at `directory` from manifest entry `entry` can't be published (packedRefusals). */
@@ -781,3 +834,21 @@ function unpackedRefusals(directory, { id, name, version }, context) {
 
 /** The core range that leaves out every core older than `floor`: what the Release pull request writes. */
 export const raisedCoreRange = (floor) => `>=${floor}-0`;
+
+/**
+ * The core range a pack `canary` build ships with beside core `canary` build `core` (packs-pack.ts --core), given its
+ * own `range`. Rerail reads a range with prereleases included, npm without them past the comparator's own release, so
+ * `>=0.3.0-0` admits `0.3.1-canary.2` in Rerail and refuses it in npm, which then refuses to install the two in one
+ * project. Where Rerail admits `core` and npm does not, the range gains `|| >=<core's release>-0`, which admits that
+ * core in npm's reading too and no core older than `range`'s floor in Rerail's: npm and Rerail read a prerelease of
+ * the floor's own release alike, so the two differ only for a core on a later release, which the added bound starts
+ * at. Otherwise it is left as it is: npm admits `core` already, or Rerail refuses it, which the canary run's check
+ * (packedCoreRefusals) then reports. Throws for a range other than one open lower bound (isOpenRange), whose upper
+ * bound the added alternative would lift.
+ */
+export function canaryCoreRange(range, core) {
+  if (semver.satisfies(core, range) || !semver.satisfies(core, range, { includePrerelease: true })) return range;
+  if (!isOpenRange(range)) throw new Error(`core range ${range} is not one open lower bound, so it can't be widened to admit core ${core} in npm's reading`);
+  const { major, minor, patch } = semver.parse(core);
+  return `${range} || >=${major}.${minor}.${patch}-0`;
+}

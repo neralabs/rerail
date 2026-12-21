@@ -1,6 +1,6 @@
 {
   "name": "@neralabs/rerail-pack-php",
-  "version": "0.3.0",
+  "version": "0.3.2",
   "description": "Rerail rule pack: PHP_CodeSniffer, PHPStan and Psalm rules ported to Rerail code rules.",
   "keywords": [
     "rerail",
@@ -27,7 +27,7 @@
     "README.md"
   ],
   "peerDependencies": {
-    "@neralabs/rerail": ">=0.3.0-0"
+    "@neralabs/rerail": ">=0.3.1-0"
   },
   "peerDependenciesMeta": {
     "@neralabs/rerail": {

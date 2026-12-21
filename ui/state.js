@@ -79,6 +79,10 @@ export const data = {
   packs: [],
   /** The installed packs left out, and the scoped checkout's `.rerail/rules` files left out, with why (`GET /api/rule-packs` `skipped`). */
   packsSkipped: [],
+  /** What `rerail migrate` has pending for this computer and the scoped checkout (`/api/migrations`): `{ step, scope, summary }`. */
+  migrations: [],
+  /** Quarantined custom library rules attached to the scoped repository that failed validation (`GET /api/library-rules` `quarantined`). */
+  quarantinedRules: [],
   /** `/healthz`: version, database path; `null` until the daemon answers once. */
   health: null,
   /** Coding agents found and connected (`GET /api/coding-agents`); loaded for Settings. */
@@ -149,7 +153,7 @@ export const ui = {
   askIntent: "ask",
   /** History: the rule chosen (a `?rule=` link or a click); null shows the top-ranked one. */
   actRule: null,
-  /** History by rule's chip ("all", "logged" read Log, "steered", "declined"): what it counts (`?outcome=`). */
+  /** History by rule's chip ("all", "logged" read Log only, "steered", "declined"): what it counts (`?outcome=`). */
   histOutcome: "all",
   /** History: "unattributed" lists only the shown rule's violations no agent claimed (`?attribution=`); null lists them all. */
   histAttribution: null,

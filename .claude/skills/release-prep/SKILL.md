@@ -192,12 +192,12 @@ same item, evidence "not applied: <why>", to `<out>/findings/<name>-not-applied.
 ## 5. Lead
 
 Every run that reaches this step writes and updates the lead in the same run, never as a separate step: start one
-`release-prep-lead`, `lead-release` (mode `release`, for the version released), once every other agent has answered
-and its edits are applied, so it reads the notes as this run leaves them. Give it the baseline path, its two answer
-files, the current lead verbatim (with none, the candidate lead verbatim, named as `<version>`'s lead, or `none`), and
-the pull requests in `prs`, the ones merged since the last run (`none` when it is empty). It checks the lead against
-every entry since stable, those pull requests' first, and writes the new lead (a high-level summary: the release's one
-main idea and what it means for a user, never a list of its changes) to its edits file when the lead must change, and
+`release-prep-lead`, `lead-release` (mode `release`, for the version released), once every other agent has answered and
+its edits are applied, so it reads the notes as this run leaves them. Give it the baseline path, its two answer files,
+the current lead verbatim (with none, the candidate lead verbatim, named as `<version>`'s lead, or `none`), and the pull
+requests in `prs`, the ones merged since the last run (`none` when it is empty). It checks the lead against every entry
+since stable, those pull requests' first, and writes the new lead (a high-level summary: the one main idea of everything
+since stable and what it means for a user, never a list of its changes) to its edits file when the lead must change, and
 no edit when it keeps it: apply that file as in step 4. Step 6's notes check counts its words.
 
 When the `promote` input in `plan.json` names a version, also start one `release-prep-lead`, `lead-promote`, in mode

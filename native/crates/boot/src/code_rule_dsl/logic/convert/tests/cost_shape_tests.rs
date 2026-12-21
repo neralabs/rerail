@@ -768,9 +768,12 @@ fn freed_blocks_are_given_back() {
     assert!(resident <= 4 << 20, "{} MB of blocks free on their lists and resident after the run ({} MB free, {} MB held)", resident >> 20, free >> 20, held >> 20);
 }
 
-/// A run bound to the CPU leases no device memory (`all`'s CPU run held 190 MB of the Metal pool).
+/// A run bound to the CPU leases no device memory (`all`'s CPU run held 190 MB of the Metal pool). On a machine of its
+/// own (decision 0442): the device's leases are counted by machine, and the tests' machine counts those of every test
+/// beside this one (a device run's, its pool's idle slabs).
 #[test]
 fn a_cpu_run_leases_no_device_memory() {
+    let _own = crate::code_rule_dsl::logic::profile::within(crate::code_rule_dsl::logic::run::Shared::new());
     let (_c, _) = case();
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     {

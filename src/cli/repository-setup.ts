@@ -29,7 +29,7 @@ import {
 } from "../runtime/repository-start.js";
 import { recordSetUp } from "../engine/catalog/rule-configuration.js";
 import { loadRulePacks, packIdOfPackage, recommendRulePacks, RERAIL_PUBLISHER, rulePackShortName, rulesStartingOn, type NoFitExplanation, type RulePack, type RulePackRecommendation } from "../engine/catalog/rule-packs.js";
-import { activeCoreVersion, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
+import { managedCoreVersion, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import type { RuleCatalog } from "../engine/catalog/repository-model.js";
 import { readRepositoryLintConfig } from "../engine/catalog/lint-config/repository-lint-config.js";
 import {
@@ -37,10 +37,13 @@ import {
   installedPackVersion,
   installPackVersions,
   parsePackVersions,
+  npmResolutionRegistry,
   type PackDiscovery,
   type PackStore,
   type PackVersion,
+  type ResolutionRegistry,
 } from "../setup/rule-pack-store.js";
+import { resolvePackVersion } from "../setup/configuration-resolution.js";
 import semver from "semver";
 import { ruleAttachments, ruleSettings } from "../engine/storage/schema.js";
 import { setupReviewOffered } from "../engine/catalog/setup-review.js";
@@ -87,9 +90,9 @@ import {
   type RecommendedPacksInput,
   type SetupCommand,
 } from "../harness/setup-screens.js";
-import { configurationProblems, repositoryConfiguration, type ConfiguredPack, type RepositoryConfiguration } from "../setup/repository-configuration.js";
+import { configurationLeftOut, configurationProblems, repositoryConfiguration, type ConfiguredPack, type RepositoryConfiguration } from "../setup/repository-configuration.js";
 import { declaredPackRuleConfigs, type DeclaredRuleConfig } from "../engine/catalog/packs-file/pack-config.js";
-import { packAttachmentFolders, PACKS_FILE, PacksFileError } from "../engine/catalog/packs-file/packs-file.js";
+import { packAttachmentFolders, PacksFileError } from "../engine/catalog/packs-file/packs-file.js";
 import { listedPackCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
 import { sentence } from "../engine/diagnostics/sentence.js";
 import type { SetupQuestion, SetupQuestionId, SetupStep } from "../harness/setup-step.js";
@@ -191,6 +194,8 @@ export interface SetupEnvironment {
   dashboard(scope: RulesDashboardScope, page: DashboardPage, open: DashboardOpen, daemon: DashboardDaemon): Promise<DashboardLink>;
   /** Where rule packs are fetched from and installed to: npm, into the Rerail home. */
   readonly packs: PackStore;
+  /** Where the version of a pack that follows the repository's channel is read (Decision 0807); npm when absent. */
+  readonly resolutionRegistry?: ResolutionRegistry;
   /** Progress for steps that wait on npm (pack discovery); silent when absent. */
   readonly progress?: Progress;
 }
@@ -661,9 +666,9 @@ function lintConfigSettings(database: RerailDatabase, home: string, root: string
     .map(({ ruleId, folder, on, config }) => ({ owner: { kind: "repository", repositoryKey }, folder, targetKind: "rule", targetId: ruleId, on, mode: null, config, origin: "lint-config" }));
 }
 
-/** The packs `.rerail/packs.json` at `root` keeps in the repository, as its sessions run them. */
+/** The packs the configuration at `root` keeps in the repository, as its sessions run them. */
 function listedPacks(home: string, root: string): RulePack[] {
-  return [...listedPackCatalog(loadRuleCatalog(home), root, activeCoreVersion(home)).packs.values()].filter(pack => pack.checkoutFolders !== undefined);
+  return [...listedPackCatalog(loadRuleCatalog(home), root, managedCoreVersion(home)).packs.values()].filter(pack => pack.checkoutFolders !== undefined);
 }
 
 /**
@@ -701,7 +706,7 @@ async function summary(run: Run, repository: Repository, firstStart: boolean, ag
   const { packNames, ruleCount, others, notRun } = readDatabase(run, database => {
     const checkout = lookupCheckout(database, repository.root);
     return {
-      // The packs the repository's `.rerail/packs.json` keeps in it run without an attachment row (`checkout-packs.ts`).
+      // The packs the repository's configuration keeps in it run without an attachment row (`checkout-packs.ts`).
       packNames: packLabels(attachedPacks(database, scope.repositoryKey), listedPacks(packsHome(run), repository.root)),
       ruleCount: checkout === undefined ? 0 : onRuleCount(database, checkout),
       others: startedRepositoryNames(database, scope.repositoryKey),
@@ -768,8 +773,9 @@ type StartWith =
    */
   | { readonly kind: "chosen"; readonly packs: readonly RulePackRecommendation[]; readonly readRepository: boolean }
   /**
-   * The repository's own `.rerail/packs.json`: each published pack it lists at its folders, with the option values it
-   * sets for their rules. The repository is not read for them; its packs kept in the repository need no attachment.
+   * The repository's own configuration (`.rerail/rerail.json` or `.rerail/packs.json`): each published pack it lists
+   * at its folders, with the option values it sets for their rules. The repository is not read for them; its packs
+   * kept in the repository need no attachment.
    */
   | { readonly kind: "configured"; readonly attachments: readonly { packId: string; folder: string }[]; readonly configs: readonly DeclaredRuleConfig[] };
 
@@ -1154,15 +1160,18 @@ async function setUpOneRepository(run: Run, repository: Repository, chosen: bool
  */
 const namedByAnswer = (answer: string | undefined): boolean => answer !== "allow" && answer !== "scan";
 
-/** How the question shows a pack the configuration lists. */
-function configuredPackLine(configured: ConfiguredPack): ConfiguredPackLine {
+/** How the question shows a pack the configuration lists, which follows `channel` when it names no version. */
+function configuredPackLine(configured: ConfiguredPack, channel: string): ConfiguredPackLine {
   const folders = configured.pack.folders === undefined ? {} : { folders: configured.pack.folders };
   if (configured.kind === "published") {
     const options = configured.pack.config === undefined ? "" : ` · ${Object.entries(configured.pack.config).map(([option, value]) => `${option} ${JSON.stringify(value)}`).join(", ")}`;
-    return { label: `${rulePackShortName(configured.pack.packageName)}@${configured.pack.version}`, detail: `from npm${options}`, ...folders };
+    const { packageName, version } = configured.pack;
+    const label = version === undefined ? rulePackShortName(packageName) : `${rulePackShortName(packageName)}@${version}`;
+    return { label, detail: `from npm${version === undefined ? `, ${channel}` : ""}${options}`, ...folders };
   }
-  const rules = configured.ruleCount === undefined ? "can’t be read" : configured.ruleCount === 1 ? "1 rule" : `${configured.ruleCount} rules`;
-  return { label: configured.pack.path, detail: `${configured.id === undefined ? "" : `pack ${configured.id} · `}${rules}`, ...folders };
+  const rules = configured.ruleCount === undefined ? "doesn’t run" : configured.ruleCount === 1 ? "1 rule" : `${configured.ruleCount} rules`;
+  const left = configured.leftOut === undefined ? "" : ` · ${configured.leftOut.length} left out`;
+  return { label: configured.pack.path, detail: `${configured.id === undefined ? "" : `pack ${configured.id} · `}${rules}${left}`, ...folders };
 }
 
 /** Step 3a: the repository keeps its own configuration in `.rerail`; use it, or scan for packs to suggest? */
@@ -1173,8 +1182,9 @@ async function askToUseConfiguration(run: Run, repository: Repository, chosen: b
     repoName: repository.name,
     repoPath: repository.root,
     ownRules: configuration.ownRules,
-    packs: configuration.packs.map(configuredPackLine),
+    packs: configuration.packs.map(configured => configuredPackLine(configured, configuration.channel)),
     problems,
+    leftOut: configurationLeftOut(configuration),
     ...(run.request.setupCommand === undefined ? {} : { setupCommand: run.request.setupCommand }),
   }), problems.length === 0 ? REPO_CONFIG_ANSWERS : (["scan"] as const), repository);
   if (picked.kind === "external") return externalAlreadySetUp(run, repository);
@@ -1184,7 +1194,8 @@ async function askToUseConfiguration(run: Run, repository: Repository, chosen: b
 }
 
 /**
- * "Yes, use this configuration": the published packs `.rerail/packs.json` lists are installed at their versions and
+ * "Yes, use this configuration": the published packs the repository's configuration lists are installed at their
+ * versions and
  * added at their folders, with the option values it sets; the packs it keeps in the repository and `.rerail/rules/`
  * run without being added. Nothing else is suggested, and the repository's code and lint config are not read. A pack
  * that cannot be installed, or an option its rules refuse, adds nothing to the repository: the question again, with
@@ -1195,19 +1206,29 @@ async function useConfiguration(run: Run, repository: Repository, chosen: boolea
   const configuration = repositoryConfiguration(repository.root, { home: packsHome(run) });
   if (configuration === undefined) return setUpOneRepository(run, repository, chosen, undefined, true);
   if (configurationProblems(configuration).length > 0) return askToUseConfiguration(run, repository, chosen, configuration);
-  const published = configuration.packs.flatMap(configured => configured.kind === "published" ? [configured.pack] : []);
-  const problem = published.length === 0 ? undefined : await installAnswered(run, published.map(({ packageName, id, version }) => ({ packageName, id, version })));
+  const listed = configuration.packs.flatMap(configured => configured.kind === "published" ? [configured] : []);
+  const published = listed.map(({ pack }) => pack);
+  // A pack two files list is one install, at the one version they agree on (`treeConfiguration`); one that follows the
+  // channel at the version it gives for this core, as a scan resolves it.
+  const core = managedCoreVersion(packsHome(run));
+  const registry = run.request.environment.resolutionRegistry ?? npmResolutionRegistry();
+  const unique = [...new Map(listed.map(entry => [entry.pack.packageName, entry] as const)).values()];
+  const resolved = await Promise.all(unique.map(async ({ pack, file }) =>
+    pack.version === undefined ? { pack, found: await resolvePackVersion(pack, configuration.channel, core, registry, file) } : { pack, found: { version: pack.version } }));
+  const unresolved = resolved.flatMap(({ found }) => "problem" in found ? [found.problem.message] : []);
+  const installs = resolved.flatMap(({ pack: { packageName, id }, found }) => "version" in found ? [{ packageName, id, version: found.version }] : []);
+  const problem = unresolved.length > 0 ? unresolved.join("; ") : published.length === 0 ? undefined : await installAnswered(run, installs);
   if (problem !== undefined) return askToUseConfiguration(run, repository, chosen, configuration, problem);
   const catalog = loadRuleCatalog(packsHome(run));
   let configs: DeclaredRuleConfig[];
   try {
-    configs = published.flatMap(pack => declaredPackRuleConfigs(catalog, pack, pack.id, PACKS_FILE));
+    configs = [...new Map(listed.flatMap(({ pack, file }) => declaredPackRuleConfigs(catalog, pack, pack.id, file)).map(config => [config.ruleId, config] as const)).values()];
   } catch (error) {
     if (!(error instanceof PacksFileError)) throw error;
     return askToUseConfiguration(run, repository, chosen, configuration,
       `${sentence(error.message)} The packs it lists are installed in Rerail, but none was added to ${repository.name}.`);
   }
-  const attachments = published.flatMap(pack => packAttachmentFolders(pack).map(folder => ({ packId: pack.id, folder })));
+  const attachments = [...new Map(published.flatMap(pack => packAttachmentFolders(pack).map(folder => [`${pack.id}\0${folder}`, { packId: pack.id, folder }] as const))).values()];
   return start(run, repository, { kind: "configured", attachments, configs });
 }
 

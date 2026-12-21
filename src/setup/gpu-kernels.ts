@@ -14,7 +14,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { removeWithRetry, renameWithRetry } from "../engine/file-replace.js";
 import { withHomeLock } from "../engine/native/file-lock.js";
-import { installedKernelsPrefix } from "../engine/native/gpu-kernels.js";
+import { installedKernelsPrefix, KERNELS_ASIDE_DIR, KERNELS_STAGING_DIR } from "../engine/native/gpu-kernels.js";
 import { loadNativeBinding } from "../engine/native/native.js";
 import { auditSignatures, prefixInstallNpm, runNpm, type NpmRunner } from "../runtime/npm.js";
 
@@ -100,7 +100,7 @@ export const KERNELS_LOCK = "kernels";
  */
 async function installKernels(home: string, spec: string, runner: NpmRunner): Promise<string> {
   const prefix = installedKernelsPrefix(home);
-  const staging = `${prefix}.staging`;
+  const staging = join(home, KERNELS_STAGING_DIR);
   // One a run that was stopped left behind.
   await removeWithRetry(staging);
   await mkdir(staging, { recursive: true, mode: 0o700 });
@@ -112,17 +112,16 @@ async function installKernels(home: string, spec: string, runner: NpmRunner): Pr
     const left = await removeWithRetry(staging).then(() => "", (removal: unknown) => ` ${staging} could not be removed (${firstLine(removal)}); the next set-up removes it.`);
     return `GPU kernels: could not install ${spec} (${firstLine(error)}). ${COMPILED_INSTEAD}${left}`;
   }
-  await swapIntoPlace(staging, prefix);
+  await swapIntoPlace(staging, prefix, join(home, KERNELS_ASIDE_DIR));
   return `GPU kernels: installed ${spec} for this machine's GPU${unsigned}`;
 }
 
 /**
- * Puts `staging` in `prefix`'s place. The prefix is moved aside first and moved back where the swap fails, so a swap
+ * Puts `staging` in `prefix`'s place. The prefix is moved `aside` first and moved back where the swap fails, so a swap
  * that fails (a file Windows holds past the retries) keeps the package installed before; the package of another GPU
  * or version it held is removed only once the new one is in place. Throws where the swap fails.
  */
-async function swapIntoPlace(staging: string, prefix: string): Promise<void> {
-  const aside = `${prefix}.old`;
+async function swapIntoPlace(staging: string, prefix: string, aside: string): Promise<void> {
   // One a swap that was stopped left behind.
   await removeWithRetry(aside);
   const moved = await renameWithRetry(prefix, aside).then(() => true, (error: unknown) => {

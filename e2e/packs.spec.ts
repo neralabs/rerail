@@ -60,7 +60,7 @@ test.describe("rule pack pages and the catalog over mature", () => {
     await page.goto(url);
 
     await expect(page.getByRole("heading", { name: "TypeScript", exact: true })).toBeVisible();
-    await expect(page.locator("#content .ppage .n2")).toContainText(`${rules.length - on} off`);
+    await expect(page.locator("#content .ppage .n2")).toContainText(`${rules.length - on} Off`);
     // The sections stay listed in full once opened, under a filter too, until the page is left.
     await listEveryRule(page);
     await expect(ruleSwitches(page)).toHaveCount(rules.length);

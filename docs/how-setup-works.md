@@ -591,23 +591,24 @@ as before with no working-tree changes.
   unchanged, so an older Rerail can still open the database, read and write its own tables, and delete checkouts cleanly
   ([Database compatibility](#database-compatibility)).
 - **Repository version manifest (`.rerail/rerail.json`):** An optional top-level `.rerail/rerail.json` manifest (`{ "core": ">=0.4.0" }`,
-  beside `.rerail/packs.json`) lets a repository declare the semver range of Rerail core versions its `.rerail/` folder needs
+  which from 0.3.2 may also list the repository's packs, [repository packs](repository-packs.md#the-file)) lets a repository declare the semver range of Rerail core versions its `.rerail/` folder needs
   (a regular file of at most 16 KiB, never following symlinks). When absent, no version constraint applies, and `rerail update`
   never creates or edits it. When present and the running Rerail is outside `core`, sessions skip `.rerail/` (`.rerail/rules/`
-  and `.rerail/packs.json` repository packs), `rerail scan` fails, and `rerail packs list` and the dashboard Overview report
+  and the packs the repository keeps in it), `rerail scan` fails, and `rerail packs list` and the dashboard Overview report
   `"This repository needs Rerail <range> (you have <current>)."` — plus `Run rerail update.` when the running version is older
   than `<range>`; an invalid or unreadable manifest reports why. Main checkouts' requirements propagate to linked worktrees
   on older branches (recorded in `checkout_manifests`) while leaving `checkout_rule_files` rows intact.
-- **Breaking rule-format changes (`rerail.policy/v1` → `v2`, planned):** When a future release introduces a breaking rule format,
-  Rerail keeps reading both formats for at least one release and ships an explicit `rerail rules migrate` command (planned). One
-  person runs `rerail rules migrate` in a single checkout of the repository — updating `.rerail/rules/` (preserving rule
-  IDs) and raising `.rerail/rerail.json`'s `"core"` minimum in the same commit — and merges it through normal Git
-  review; teammates and other checkouts pick up the change via `git pull`, never through an automatic rewrite across
-  checkouts.
-- **Personal rules on this computer (`$RERAIL_HOME`, planned):** Unlike team repositories (which `rerail update` never
-  writes), machine-local personal rules are planned to live under `$RERAIL_HOME` using the same `.rerail` folder layout
-  and loader (#1608), with upgrades/migrations running automatically on them once on first run if they have not already
-  been migrated. Until then, personal library rules remain experimental behind `RERAIL_EXPERIMENTAL_PERSONAL_RULES=1`.
+- **Format changes: `rerail migrate`:** After an update, `rerail migrate` shows what this computer's Rerail and the
+  repository need, and `rerail migrate --apply` applies this computer's part, with a backup first
+  ([upgrading](upgrading.md)). A repository's files (its `.rerail/rules/`, its packs, its configuration) move only with
+  `rerail migrate --apply --repository-files`: one person runs it in a single checkout once everyone who scans the
+  repository runs the new release, preserving rule IDs, and merges it through normal Git review; teammates and other
+  checkouts pick up the change via `git pull`, never through an automatic rewrite across checkouts. `rerail update` and
+  `rerail status` say when a migration is pending.
+- **Personal rules on this computer (`$RERAIL_HOME`):** Personal rules live in files in the Rerail home. Existing
+  database-stored rules move there on first use after an upgrade, or with `rerail migrate --apply`, with a backup
+  first; repositories are untouched ([upgrading](upgrading.md)). Personal-rule authoring remains experimental behind
+  `RERAIL_EXPERIMENTAL_PERSONAL_RULES=1`.
 - **Verification across releases:** Release journeys (`journeys/flows/update-and-leave.journey.ts`) verify `rerail update`
   across a rolling window of recent published stable releases plus the oldest supported updater release (`0.2.1`),
   checking that updates never touch repository files and keep rules, history, and worktree steering working.
@@ -841,10 +842,12 @@ run `rerail daemon start`.
 
 A scan request or an audit whose stored JSON is not a JSON array, which only a damaged file or a hand edit leaves,
 fails no step. A step that reads that JSON (a scan request's audit ids, an audit's violations and rule revisions)
-leaves the row out of what it derives, and the process that ran the step names the row once on its error output, which
-is `daemon.log` for the daemon and the terminal for a `rerail` command; a hook's error output reaches no one. The
-audits such a scan request names stay in its session's history, even once the row is mended, since each step runs
-once.
+leaves the row out of what it derives. The process that ran the step names the row once on its error output. The step
+also saves the notice in the database. Even if a hook ran it first, `rerail status` shows the notice and the support
+bundle includes it under `problems`, scrubbed. A notice records what the upgrade skipped, not whether the row still
+needs repair. The audits such a scan request names stay in its session's history even once the row is mended, since
+each step runs once. `rerail reset` removes the notices for the requests and audits it deletes. Notices for another
+repository stay with its history.
 
 Storing each new audit's rule provenance once sets no floor, so coding agents on different Rerail versions keep
 sharing the file. An older Rerail reads an empty rule provenance for each audit a newer one wrote or moved, in its
@@ -928,7 +931,7 @@ it cannot reach, and names each in its output with the command that deletes it:
 - **A held cache:** the content cache, or the `RERAIL_CONTENT_STORE_PATH` store, while another Rerail home's daemon
   holds it.
 - **A shared home:** in a Rerail home shared with other files (`RERAIL_HOME=$HOME`), those files, with any `bin`,
-  `versions` or `packs` folder that holds some of them.
+  `versions`, `packs` or `kernels` folder that holds some of them.
 
 <details>
 <summary>What it removes</summary>
@@ -945,7 +948,8 @@ it cannot reach, and names each in its output with the command that deletes it:
   nothing: `rerail.sqlite` stays in the Rerail home.
 - **Removes the `PATH` entry** set-up added from every shell startup file (or the Windows user `Path`).
 - **Deletes the installation**, last: `~/.rerail/current`, the launcher's `~/.rerail/bin`, every version under
-  `~/.rerail/versions` with `update-state.json`, the rule packs in `~/.rerail/packs`, and the cache `~/.cache/rerail`
+  `~/.rerail/versions` with `update-state.json`, the rule packs in `~/.rerail/packs`, the GPU kernels in `~/.rerail/kernels` (with a `kernels.staging` or `kernels.old` an
+  install that was stopped left), and the cache `~/.cache/rerail`
   (on Windows `%USERPROFILE%\AppData\Local\rerail`, and the `~/.cache/rerail` an earlier release used there; left alone, and said so, while
   another Rerail home's daemon holds it).
 
@@ -954,7 +958,7 @@ it cannot reach, and names each in its output with the command that deletes it:
 <details>
 <summary>What it keeps</summary>
 
-In `bin`, `versions` and `packs` it deletes only what Rerail put there. A folder that also holds other files (a Rerail
+In `bin`, `versions`, `packs` and `kernels` it deletes only what Rerail put there. A folder that also holds other files (a Rerail
 home shared with them, as with `RERAIL_HOME=$HOME`) is kept with those files, and named.
 
 It prints each path it removed and, keeping your data, ends on where it is: the Rerail home, `rerail.sqlite` and

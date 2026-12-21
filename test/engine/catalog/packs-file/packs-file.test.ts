@@ -5,8 +5,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { checkPackFolders, folderPackId, parsePacksFile, readPacksFile, repositoryPackDirectory, repositoryPackLayout } from "../../../../src/engine/catalog/packs-file/packs-file.js";
 import { linkFolder, symlinkOrSkip } from "../../../support/platform/links.js";
 import { removeFolderSync } from "../../../support/platform/remove-folder.js";
-import { repositoryPath } from "../../../support/oracles.js";
 
+/** The file the packs in these tests are listed in, which every message about one names. */
+const LISTED_IN = ".rerail/rerail.json";
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) removeFolderSync(root);
@@ -29,9 +30,9 @@ describe(".rerail/packs.json", () => {
     ]);
   });
 
-  it("reads this repository's own .rerail/packs.json, as main commits it, as packs for the whole repository", () => {
-    // The file already in use in this and other repositories; a change that refuses it breaks them.
-    expect(readPacksFile(repositoryPath())).toEqual([
+  it("reads the .rerail/packs.json this repository committed before it moved to .rerail/rerail.json, as packs for the whole repository", () => {
+    // The file still in use in other repositories; a change that refuses it breaks them.
+    expect(parsePacksFile(file([{ id: "complexity", version: "0.1.9", config: { ceiling: 50 } }, { path: "packs/rerail" }]))).toEqual([
       { kind: "published", packageName: "@neralabs/rerail-pack-complexity", id: "complexity", version: "0.1.9", config: { ceiling: 50 } },
       { kind: "repository", path: "packs/rerail" },
     ]);
@@ -89,11 +90,11 @@ describe(".rerail/packs.json", () => {
   it("finds a pack folder inside the checkout, and refuses one reached through a symbolic link or missing", () => {
     const root = checkout();
     mkdirSync(join(root, "packs", "acme"), { recursive: true });
-    expect(repositoryPackDirectory(root, { kind: "repository", path: "packs/acme" })).toBe(join(root, "packs", "acme"));
+    expect(repositoryPackDirectory(root, { kind: "repository", path: "packs/acme" }, LISTED_IN)).toBe(join(root, "packs", "acme"));
     const outside = checkout();
     linkFolder(outside, join(root, "linked"));
-    expect(() => repositoryPackDirectory(root, { kind: "repository", path: "linked" })).toThrow("whose path goes through a symbolic link");
-    expect(() => repositoryPackDirectory(root, { kind: "repository", path: "packs/gone" })).toThrow("which is not in the repository");
+    expect(() => repositoryPackDirectory(root, { kind: "repository", path: "linked" }, LISTED_IN)).toThrow("whose path goes through a symbolic link");
+    expect(() => repositoryPackDirectory(root, { kind: "repository", path: "packs/gone" }, LISTED_IN)).toThrow("which is not in the repository");
   });
 
   it("refuses a pack folder whose rules are reached through a symbolic link, as a scan at a ref would not read them", () => {
@@ -101,7 +102,7 @@ describe(".rerail/packs.json", () => {
     mkdirSync(join(root, "packs", "acme"), { recursive: true });
     const outside = checkout();
     linkFolder(outside, join(root, "packs", "acme", "rules"));
-    expect(() => repositoryPackDirectory(root, { kind: "repository", path: "packs/acme" })).toThrow("packs/acme, which holds a symbolic link at rules");
+    expect(() => repositoryPackDirectory(root, { kind: "repository", path: "packs/acme" }, LISTED_IN)).toThrow("packs/acme, which holds a symbolic link at rules");
   });
 
   it("checks a pack's folders as it checks a pack's path: in the checkout, a folder, reached through no symbolic link", () => {
@@ -110,10 +111,10 @@ describe(".rerail/packs.json", () => {
     writeFileSync(join(root, "README.md"), "");
     linkFolder(checkout(), join(root, "linked"));
     const pack = (folders: string[]) => ({ kind: "published" as const, packageName: "@neralabs/rerail-pack-typescript", id: "typescript", version: "0.1.8", folders });
-    expect(() => checkPackFolders(root, pack(["web"]))).not.toThrow();
-    expect(() => checkPackFolders(root, pack(["web", "admin"]))).toThrow("the folder admin for @neralabs/rerail-pack-typescript@0.1.8, which is not in the repository");
-    expect(() => checkPackFolders(root, pack(["README.md"]))).toThrow("which is not a folder");
-    expect(() => checkPackFolders(root, pack(["linked"]))).toThrow("whose path goes through a symbolic link");
+    expect(() => checkPackFolders(root, pack(["web"]), LISTED_IN)).not.toThrow();
+    expect(() => checkPackFolders(root, pack(["web", "admin"]), LISTED_IN)).toThrow(".rerail/rerail.json lists the folder admin for @neralabs/rerail-pack-typescript@0.1.8, which is not in the repository");
+    expect(() => checkPackFolders(root, pack(["README.md"]), LISTED_IN)).toThrow("which is not a folder");
+    expect(() => checkPackFolders(root, pack(["linked"]), LISTED_IN)).toThrow("whose path goes through a symbolic link");
   });
 
   it.each([
@@ -145,6 +146,6 @@ describe(".rerail/packs.json", () => {
     const outside = checkout();
     writeFileSync(join(outside, "other.json"), "{}");
     symlinkOrSkip(context, join(outside, "other.json"), join(root, "loose", "linked.json"), "file");
-    expect(() => repositoryPackDirectory(root, { kind: "repository", path: "loose" })).toThrow("loose, which holds a symbolic link at linked.json");
+    expect(() => repositoryPackDirectory(root, { kind: "repository", path: "loose" }, LISTED_IN)).toThrow("loose, which holds a symbolic link at linked.json");
   });
 });

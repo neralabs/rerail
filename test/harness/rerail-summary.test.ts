@@ -86,4 +86,25 @@ describe("/rerail without a session", () => {
       "  Manage rules → http://127.0.0.1:4737/#rules",
     ]);
   });
+
+  it("renders audit failure items from presentation when the session is on", () => {
+    const text = renderRerailSummary({
+      presentation: {
+        status: "on",
+        text: "",
+        parts: [],
+        presence: "compact",
+        repositoryState: "started",
+        counts: { rules: 109, steered: 0 },
+        health: ["audit failed: policy rule local:test-timeout-within-suite (library) is skipped: line 46: RR324"],
+        url: "http://127.0.0.1:4737/#sessions",
+      },
+      repositoryState: null,
+      ruleCount: null,
+      rulesUrl: null,
+      repositoryName: "acme-web",
+      sigil: "/",
+    });
+    expect(text).toContain("  ! audit failed: policy rule local:test-timeout-within-suite (library) is skipped: line 46: RR324");
+  });
 });

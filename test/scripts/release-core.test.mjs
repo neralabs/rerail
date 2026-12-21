@@ -12,9 +12,10 @@ import { fileURLToPath } from "node:url";
 import semver from "semver";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { changesPackage, coreChanges, lockChangesCore, matrixChanges, publishRetryRefusal, retrySummary, shipsWithCore } from "../../scripts/release/core-paths.mjs";
-import { admitsRefusingCore, CHANGE_TYPES, changelogEntries, changelogEntryFileRefusal, changelogEntryType, changelogEntryTypeRefusal, changelogLead, changelogLeadRefusal, changelogSection, coreBeforeFloor, coreFloor, coreTagRefusal, DIMENSIONS_SINCE, firstChangelogSection, handWrittenChangelogEntries, HELD_OFF_SINCE, heldOffRules, isOpenRange, LANGUAGE_SINCE, newChangelogEntries, nextCoreVersion, NO_CHANGELOG_ENTRIES, PACK_FIELD_SINCE, packFieldsUsed, PLUGIN_PINS, raisedCoreRange, readChangelogEntries, releaseChangelog, RERAIL_DOCUMENTS_SINCE, rerailRules, RULE_KEY_SINCE, RUST_ENGINE_VERSION_FILE, setLockVersion, setPackageVersion, setPluginVersion, setRustEngineVersion, shippedLanguages, shippedRuleKeys, statedCore, unreleasedChangelogEntries } from "../../scripts/release/core.mjs";
+import { admitsRefusingCore, canaryCoreRange, CHANGE_TYPES, coreChangesBesideVersion, changelogEntries, changelogEntryFileRefusal, changelogEntryType, changelogEntryTypeRefusal, changelogLead, changelogLeadRefusal, changelogSection, coreBeforeFloor, coreFloor, coreTagRefusal, DIMENSIONS_SINCE, firstChangelogSection, handWrittenChangelogEntries, HELD_OFF_SINCE, heldOffRules, isOpenRange, LANGUAGE_SINCE, newChangelogEntries, nextCoreVersion, NO_CHANGELOG_ENTRIES, PACK_FIELD_SINCE, packFieldsUsed, PLUGIN_PINS, raisedCoreRange, readChangelogEntries, releaseChangelog, RERAIL_DOCUMENTS_SINCE, rerailRules, RULE_KEY_SINCE, RUST_ENGINE_VERSION_FILE, setLockVersion, setPackageVersion, setPluginVersion, setRustEngineVersion, shippedLanguages, shippedRuleKeys, statedCore, unreleasedChangelogEntries } from "../../scripts/release/core.mjs";
 import { RELEASE_NOTE_WORDS, releaseNoteRefusal } from "../../scripts/release/release-notes.mjs";
 import { CANARY_TAG, compareVersions, distTagReport, nextTrails, parseDistTagList, parseExpectation, publishRefusal, raiseNext, readDistTagsOrNone, releaseChannel } from "../../scripts/release/dist-tags.mjs";
+import { admitsPreBreakingCore, isOlderThanCoreRange, satisfiesCoreRange } from "../../src/engine/index.ts";
 import { linkFolder } from "../support/platform/links.ts";
 import { removeFolderSync } from "../support/platform/remove-folder.ts";
 
@@ -440,6 +441,30 @@ describe("setPackageVersion and setLockVersion", () => {
   });
 });
 
+// release.yml's gate on next (decision 0808): a canary of the commit before a Release pull request's merge carried the
+// core the release ships, though the merge wrote the new version into three files core ships.
+describe("coreChangesBesideVersion", () => {
+  const manifest = (version, extra = "") => `{\n  "name": "@neralabs/rerail",\n  "version": "${version}",\n  "dependencies": {\n    "x": "^1.0.0"${extra}\n  }\n}\n`;
+  const lock = (version, x = "1.0.0", pack = "0.1.4") => `${JSON.stringify({ name: "@neralabs/rerail", version, packages: { "": { name: "@neralabs/rerail", version }, "node_modules/x": { version: x }, "packs/python": { version: pack } } }, null, 2)}\n`;
+  const engine = (triple) => `pub const CURRENT: &str = "${triple}";\n`;
+  const files = (version, { x, extra, triple = version } = {}) => ({ "package.json": manifest(version, extra), "package-lock.json": lock(version, x, version === "0.3.3" ? "0.1.5" : "0.1.4"), [RUST_ENGINE_VERSION_FILE]: engine(triple) });
+  const diff = (base, head, changed) => coreChangesBesideVersion(changed, (side, path) => (side === "base" ? base : head)[path], "0.3.3");
+
+  it("counts nothing for the Release pull request's own writes: the version, the packs' lock entries, and what core does not ship", () => {
+    const changed = ["package.json", "package-lock.json", RUST_ENGINE_VERSION_FILE, "CHANGELOG.md", ".changeset/a.md", "packs/python/package.json", "docs/installation.md"];
+    expect(diff(files("0.3.2"), files("0.3.3"), changed)).toEqual([]);
+  });
+
+  it("counts any other change to a file the version is written into, and every other path core ships", () => {
+    const base = files("0.3.2");
+    expect(diff(base, files("0.3.3", { extra: ',\n    "y": "^2.0.0"' }), ["package.json"])).toEqual(["package.json"]);
+    expect(diff(base, files("0.3.3", { x: "1.0.1" }), ["package-lock.json"])).toEqual(["package-lock.json"]);
+    // The engine's version is the release's triple; another one is a change.
+    expect(diff(base, files("0.3.3", { triple: "0.3.4" }), [RUST_ENGINE_VERSION_FILE])).toEqual([RUST_ENGINE_VERSION_FILE]);
+    expect(diff(base, files("0.3.3"), ["src/cli/cli.ts", "docs/rule-syntax/lib/x.rerail", "docs/x.md"])).toEqual(["src/cli/cli.ts", "docs/rule-syntax/lib/x.rerail"]);
+  });
+});
+
 describe("the installer plugins' pins of core", () => {
   const read = (path) => readFileSync(join(ROOT, path), "utf8");
 
@@ -734,6 +759,44 @@ describe("isOpenRange", () => {
     [">0.1.0", false],
   ])("%s: %s", (range, open) => {
     expect(isOpenRange(range)).toBe(open);
+  });
+});
+
+describe("canaryCoreRange", () => {
+  // npm reads a range without prereleases past a comparator's own release; Rerail reads it with them (satisfiesCoreRange).
+  const npmAdmits = (core, range) => semver.satisfies(core, range);
+
+  it.each([
+    ["a canary core on a later release than the floor: its release is added", ">=0.3.0-0", "0.3.1-canary.2", ">=0.3.0-0 || >=0.3.1-0"],
+    ["one on a later major", ">=0.3.0-0", "1.0.0-canary.4", ">=0.3.0-0 || >=1.0.0-0"],
+    ["a canary core on the floor's own release, which npm admits: left", ">=0.3.1-0", "0.3.1-canary.2", ">=0.3.1-0"],
+    ["a plain core, which npm admits: left", ">=0.3.0-0", "0.3.1", ">=0.3.0-0"],
+    ["a core Rerail refuses too: left, for the canary run's check to report", ">=0.4.0-0", "0.3.1-canary.2", ">=0.4.0-0"],
+    ["a canary core before a plain floor, which Rerail refuses too: left", ">=0.3.1", "0.3.1-canary.2", ">=0.3.1"],
+  ])("%s", (_, range, core, stamped) => {
+    expect(canaryCoreRange(range, core)).toBe(stamped);
+    // npm admits the core under the range shipped exactly when Rerail admits it under the pack's own.
+    expect(npmAdmits(core, stamped)).toBe(satisfiesCoreRange(core, range));
+  });
+
+  it("leaves Rerail's reading of the range as it was: no core below the pack's floor is admitted, and every check reads it alike", () => {
+    const range = ">=0.3.0-0";
+    const stamped = canaryCoreRange(range, "0.3.1-canary.2");
+    for (const core of ["0.2.9", "0.2.99-canary.9", "0.3.0-0", "0.3.0", "0.3.1-canary.0", "0.3.1-canary.2", "0.3.1", "1.0.0-canary.1"]) {
+      expect(satisfiesCoreRange(core, stamped), core).toBe(satisfiesCoreRange(core, range));
+      expect(isOlderThanCoreRange(core, stamped), core).toBe(isOlderThanCoreRange(core, range));
+    }
+    expect(satisfiesCoreRange("0.2.9", stamped)).toBe(false);
+    expect(satisfiesCoreRange("0.2.99-canary.9", stamped)).toBe(false);
+    expect(admitsPreBreakingCore(stamped)).toBe(admitsPreBreakingCore(range));
+    // Check 5 of the pack validation, at and past each floor it knows.
+    for (const floor of ["0.2.5", "0.3.0", "0.3.1"]) {
+      for (const core of ["0.3.0", "0.3.1-canary.2", "0.3.1"]) expect(admitsRefusingCore(stamped, floor, core), `${floor} ${core}`).toBe(admitsRefusingCore(range, floor, core));
+    }
+  });
+
+  it("refuses to widen a range with an upper bound, which the added alternative would lift", () => {
+    expect(() => canaryCoreRange(">=0.3.0-0 <0.4.0-0", "0.3.1-canary.2")).toThrow("is not one open lower bound");
   });
 });
 

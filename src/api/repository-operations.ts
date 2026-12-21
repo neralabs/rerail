@@ -7,7 +7,7 @@
  * edited; they may never turn Follow .gitignore off; people may change anything.
  */
 import { existsSync } from "node:fs";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { and, eq, sql } from "drizzle-orm";
 import { z, ZodError } from "zod";
 import { resetRepositoryHistoryIn, type RerailDatabase } from "../engine/storage/database.js";
@@ -108,7 +108,9 @@ import {
   tryAgainBodySchema,
   tryAgainResultSchema,
 } from "./repository-contracts.js";
-import { publishedRulePacksSchema, rulePackRecommendationsSchema } from "./rule-pack-contracts.js";
+import { pendingMigrationsSchema, publishedRulePacksSchema, rulePackRecommendationsSchema } from "./rule-pack-contracts.js";
+import { pendingMigrations } from "../engine/migration/pending-migrations.js";
+import { runningCoreVersion } from "../engine/catalog/rule-catalog.js";
 import { rulesDashboardUrl } from "./session-contracts.js";
 
 interface TargetInput {
@@ -237,7 +239,7 @@ function guardAgentRepository(stores: RerailApiStores, caller: ApiCaller, target
 }
 
 /**
- * The catalog an operation reads. On `checkout`: the installed packs, the packs its `.rerail/packs.json` keeps in the
+ * The catalog an operation reads. On `checkout`: the installed packs, the packs its `.rerail` configuration keeps in the
  * repository and its own rules, with those its repository's main checkouts hold (`sessionRuleCatalog`). On the
  * repository `repositoryKey` alone: the installed packs and the rules its main checkouts hold, as pack `worktree`
  * (`recordedRuleCatalog`). Either records what the main checkouts hold first, so the dashboard's repository view shows a
@@ -850,15 +852,18 @@ export async function checkoutOnDisk(target: Target): Promise<string> {
 
 /**
  * The first of `present` recorded as a main/primary checkout (including bare-clone primaries), else the first Git
- * reads as a main checkout, asking about one at a time.
+ * reads as a main checkout. Fall back to recency only when Git ruled out every candidate.
  */
 async function mainCheckout<C extends { readonly checkoutPath: string; readonly main?: boolean }>(present: readonly C[]): Promise<C | undefined> {
   const recordedMain = present.find(checkout => checkout.main === true);
   if (recordedMain !== undefined) return recordedMain;
+  let unanswered: Error | undefined;
   for (const checkout of present) {
     const location = await placeWithoutBlocking(checkout.checkoutPath) ?? await repositoryIdentityLocationAsync(checkout.checkoutPath);
-    if (location.main) return checkout;
+    if (location.unanswered !== undefined) unanswered = location.unanswered;
+    else if (location.main) return checkout;
   }
+  if (unanswered !== undefined) throw new ApiError(503, "git-could-not-answer", unanswered.message);
   return undefined;
 }
 
@@ -1186,6 +1191,26 @@ export const repositoryOperations: readonly Operation[] = [
       }
       await writtenWhenFree(stores, database => acceptCheckout(database, checkout.checkoutPath));
       return { checkoutPath: checkout.checkoutPath, repositoryKey: checkout.repositoryKey };
+    },
+  }),
+  defineOperation({
+    id: "migrations_pending",
+    method: "GET",
+    path: "/api/migrations",
+    summary: "List the migrations rerail migrate has pending after an update, for this computer's Rerail and a checkout of a repository: each step with its scope (machine: applied by rerail migrate --apply; repository: the checkout's files, for the team to apply later with --repository-files) and what it has to do. Told without compiling a rule or using the network; changes nothing.",
+    query: z.object({ ...targetShape }).strict(),
+    output: pendingMigrationsSchema,
+    handler: async (stores, input, caller) => {
+      const target = resolveTarget(stores, input, caller, false);
+      const checkoutPath = await checkoutOnDisk(target);
+      // The home is the folder the database is in: the one whose rules and settings the steps would move.
+      const home = dirname(stores.database().$client.name);
+      return {
+        repositoryKey: target.repository.repositoryKey,
+        checkoutPath,
+        pending: pendingMigrations({ home, repository: checkoutPath, coreVersion: runningCoreVersion() }),
+        command: "rerail migrate",
+      };
     },
   }),
   defineOperation({

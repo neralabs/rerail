@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MIGRATION_NOTICE_ORDER } from "../engine/migration/pending-migrations.js";
 import { RULE_MODES } from "../engine/catalog/rule-mode.js";
 import { RULE_PACK_CATEGORIES, RULE_RISKS, ruleDimensionsSchema } from "../engine/catalog/rule-packs.js";
 import { RULE_TAGS } from "../engine/catalog/rule-schema.js";
@@ -26,7 +27,7 @@ export const rulePackSchema = z.object({
   installedFrom: z.enum(["folder", "tarball"]).optional()
     .describe("Set when the pack was installed from a folder or a tarball on this computer (rerail packs add <folder>), not from the npm registry: its package.json names it, and no one published it."),
   repositoryPath: z.string().optional()
-    .describe("Set for a pack the repository keeps and lists in its .rerail/packs.json (a custom pack), with a checkout: the path the file's entry gives, relative to the repository's root (api/.rerail), whether the folder has its own pack.json or not. Absent for every other pack, a published pack the file lists by id included."),
+    .describe("Set for a pack the repository keeps and lists in its .rerail configuration, .rerail/rerail.json or .rerail/packs.json (a custom pack), with a checkout: the path the file's entry gives, relative to the repository's root (api/.rerail), whether the folder has its own pack.json or not. Absent for every other pack, a published pack the file lists by id included."),
   category: z.enum(RULE_PACK_CATEGORIES),
   languages: packLanguagesSchema,
   covers: z.string(),
@@ -86,6 +87,17 @@ export const publishedRulePacksSchema = z.object({
     folder: z.string().optional().describe("Folder to add the pack in, as for the recommendations; absent when it does not fit."),
   }).strict()),
 });
+
+export const pendingMigrationsSchema = z.object({
+  repositoryKey: z.string(),
+  checkoutPath: z.string().describe("The checkout looked at: the target's, else the main checkout on disk, else the most recently seen."),
+  pending: z.array(z.object({
+    step: z.enum(MIGRATION_NOTICE_ORDER).describe("The source-migration step, or installed-packs for the global first-use pack refresh; --only excludes that refresh."),
+    scope: z.enum(["machine", "repository"]).describe("machine: this computer's Rerail home and database, applied by rerail migrate --apply; repository: the checkout's files the team commits, applied with --repository-files once everyone who scans the repository runs this Rerail."),
+    summary: z.string().describe("What the step has to do, in one line."),
+  }).strict()),
+  command: z.string().describe("The command that shows the plan, run in the checkout: rerail migrate."),
+}).strict();
 
 export const rulePackRecommendationsSchema = z.object({
   repositoryKey: z.string(),

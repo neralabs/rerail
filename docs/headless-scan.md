@@ -26,7 +26,7 @@ The scan can retain analysis results in the content cache beside the Rerail home
 
 ```sh
 rerail scan [--repo <dir>] [--scope repository|git-diff] [--base <ref>] [--revision <commit-or-tree> --analysis-scope <name>] [--rules-ref <ref>] [--pack <id>]... [--rr <file>]...
-            [--path <p>]... [--paths-from <file>] [--json] [--fail-on-violations] [--no-send]
+            [--channel <latest|next|canary>] [--path <p>]... [--paths-from <file>] [--json] [--fail-on-violations] [--no-send]
 ```
 
 | Option | Does |
@@ -36,7 +36,8 @@ rerail scan [--repo <dir>] [--scope repository|git-diff] [--base <ref>] [--revis
 | `--scope git-diff` | Changed, staged and untracked files against `HEAD`, or against the merge base with `--base <ref>`. |
 | `--revision <commit-or-tree>` | Read one Git snapshot in repository scope. Accepts a hash or a single revision expression. |
 | `--analysis-scope <name>` | Retain cache entries for revision scans under this name. Required with `--revision`. |
-| `--rules-ref <ref>` | Run `.rerail/rules/` and `.rerail/packs.json` **at that Git ref**, so a change cannot edit the rules judging it. |
+| `--rules-ref <ref>` | Run `.rerail/rules/` and the packs `.rerail/rerail.json` (or `.rerail/packs.json`) lists **at that Git ref**, so a change cannot edit the rules judging it. |
+| `--channel <channel>` | The release channel for a pack the repository lists without a `version` when `.rerail/rerail.json` names no `channel`; `RERAIL_CHANNEL` sets the same, and without either it is `latest`. It never overrides a channel the file names ([resolving and installing](repository-packs.md#resolving-and-installing)). |
 | `--pack <id>` | Run an installed pack. Repeatable. Replaces the packs the repository [lists](#packs-the-repository-lists). |
 | `--rr <file>` | Run this local `.rerail` policy. Repeatable. |
 | `--path <path>` | Select a repository-relative path. Repeat for multiple paths. Use `--path=--alpha.py` for a name that starts with two dashes. |
@@ -65,12 +66,16 @@ rerail scan [--repo <dir>] [--scope repository|git-diff] [--base <ref>] [--revis
   If a Git object prevents path lookup, the scan reports the path and fails.
 - `--scope git-diff`: the merge base is of `<ref>` and `HEAD`, so `--base` gives a pull request's changes. Deleted
   files are not scanned. No changed files is a completed scan with nothing in it.
-- `--rules-ref`: replaces the working tree's rules, its `.rerail/packs.json` and every pack that file keeps in the
-  repository, so a change cannot edit the rules that judge it (see [Which rules run](#which-rules-run)).
+- With `--scope git-diff`, `--path` or `--paths-from`, a rule pack's rule that judges each file on its own reads only
+  the selected files, and a rule that reads across files still reads the whole repository. Either way the report
+  keeps only the findings in the selected files.
+- `--rules-ref`: replaces the working tree's rules, the packs its `.rerail/rerail.json` or `.rerail/packs.json` lists
+  and every pack that file keeps in the repository, so a change cannot edit the rules that judge it (see
+  [Which rules run](#which-rules-run)).
 - `--pack`: the pack must be installed in the Rerail home first (`rerail packs add <id>`). It takes an id
   (`complexity`) or package name (`@neralabs/rerail-pack-complexity`). A pack that is not installed is an error. When
-  the scan's tree has a `.rerail/packs.json`, `--pack` replaces its packs: the scan runs only the `--pack` packs and the
-  tree's own rules, and does not read the file ([below](#packs-the-repository-lists)).
+  the scan's tree lists packs, `--pack` replaces them: the scan runs only the `--pack` packs and the tree's own rules,
+  and none of the listed ones ([below](#packs-the-repository-lists)).
 - `--fail-on-violations`: exits 3 only when the scan completed with violations.
 
 </details>
@@ -88,8 +93,9 @@ otherwise a throwaway one.
 It reads the home settings, attachments, library rules, and approvals from one database snapshot.
 A change committed after that read begins applies to a subsequent scan.
 
-- **Listed**: the packs in `.rerail/packs.json` and the checkout's `.rerail/rules/`, both from the working tree or from
-  `--rules-ref`. Used whenever that file exists and no `--pack` is given ([below](#packs-the-repository-lists)).
+- **Listed**: the packs `.rerail/rerail.json` or `.rerail/packs.json` lists and the checkout's `.rerail/rules/`, both
+  from the working tree or from `--rules-ref`. Used whenever the tree lists packs and no `--pack` is given
+  ([below](#packs-the-repository-lists)).
 - **Home**: the repository's packs, rules and settings. Used when Rerail is set up here, the repository
   lists no packs, and no `--pack` or `--rules-ref` is given.
 - **Throwaway**: the checkout's `.rerail/rules/` or the rules at `--rules-ref`, plus every `--pack`, in place of any
@@ -115,20 +121,21 @@ ran: the scan fails, and a `checkout-not-audited` failure for each checkout it m
 the only paths asked for are in a submodule Rerail has no record of). A scan given an empty `paths` list has nothing to
 scan: it completes with no rules and keeps its `rulesSource`.
 
-Without `--rules-ref`, the scan reads the working tree's `.rerail/rules/` and `.rerail/packs.json`, and every pack
-that file keeps in the repository. A change that edits them changes the rules that judge it. To judge a change with
+Without `--rules-ref`, the scan reads the working tree's `.rerail/rules/`, `.rerail/rerail.json` and
+`.rerail/packs.json`, and every pack they keep in the repository. A change that edits them changes the rules that judge it. To judge a change with
 rules it cannot edit, give `--rules-ref` the base branch ([In CI](#in-ci)).
 
 </details>
 
 ### Packs the repository lists
 
-`.rerail/packs.json`, beside `.rerail/rules/`, names the packs a repository runs, so every machine scanning a commit
-runs the same rules ([design](repository-packs.md)):
+`packs` in `.rerail/rerail.json`, beside `.rerail/rules/`, names the packs a repository runs, so every machine scanning
+a commit runs the same rules ([design](repository-packs.md)). A file that lists packs needs a `core` that admits no
+Rerail before 0.3.2, the first that reads them there:
 
 ```json
 {
-  "schema": "rerail.packs/1",
+  "core": ">=0.3.2-0",
   "packs": [
     { "id": "complexity", "version": "0.1.9", "config": { "ceiling": 10 } },
     { "id": "typescript", "version": "0.1.8", "folders": ["web"] },
@@ -137,6 +144,11 @@ runs the same rules ([design](repository-packs.md)):
   ]
 }
 ```
+
+A repository that lists them in the earlier `.rerail/packs.json` (`"schema": "rerail.packs/1"`, the same entries) is
+read the same way while its `.rerail/rerail.json` has no `packs`; a tree that lists packs in both is refused.
+`rerail config migrate` moves them into `.rerail/rerail.json`, and `rerail config check` says whether the
+configuration is valid without scanning ([checking the configuration](repository-packs.md#checking-the-configuration)).
 
 - **`id` and `version`**: a published pack, by Rerail pack id or any pack's package name, at one exact version.
 - **`path`**: a pack kept in the repository, its folder relative to the repository's root.
@@ -263,7 +275,7 @@ A replacement store at the old path keeps its own scopes.
 ### In CI
 
 A CI runner starts with an empty Rerail home. Judge the change with **the base branch's rules** (`--rules-ref`), never
-the rules of the change under review. With `.rerail/packs.json`, scan the change:
+the rules of the change under review. With packs listed in `.rerail`, scan the change:
 
 ```sh
 # Scan the change with the packs and rules the base branch lists.
@@ -306,9 +318,9 @@ A detached HEAD has a null ref and no `refHex`.
   "paths": null | ["src/a.ts"],          // the files scanned, when not the whole checkout
   "rulesSource": { "kind": "home" } | { "kind": "worktree" } | { "kind": "ref", "ref": "origin/main", "commit": "<sha>" } | { "kind": "rr" } | null,
   "packs": [                             // the rule packs it ran, besides the tree's own rules
-    { "id": "complexity", "packageName": "@neralabs/rerail-pack-complexity", "version": "0.1.9", "from": "npm", "config": { "ceiling": 10 } },
-    { "id": "typescript", "packageName": "@neralabs/rerail-pack-typescript", "version": "0.1.8", "from": "npm", "folders": ["web"] },
-    { "id": "acme", "packageName": "@acme/rerail-pack-acme", "version": "1.0.0", "from": "repository", "path": "packs/acme" }
+    { "id": "complexity", "packageName": "@neralabs/rerail-pack-complexity", "version": "0.1.9", "from": "npm", "file": ".rerail/rerail.json", "config": { "ceiling": 10 } },
+    { "id": "typescript", "packageName": "@neralabs/rerail-pack-typescript", "version": "0.1.8", "from": "npm", "file": "web/.rerail/rerail.json", "folders": ["web"] },
+    { "id": "acme", "packageName": "@acme/rerail-pack-acme", "version": "1.0.0", "from": "repository", "file": ".rerail/rerail.json", "path": "packs/acme" }
   ],
   "status": "completed" | "failed",
   "rules": [
@@ -332,9 +344,11 @@ A detached HEAD has a null ref and no `refHex`.
   is set to. A scan never steers.
 - **`payloadHash`**: digest of the exact rule text that produced the finding.
 - **`fingerprint`**: stable across scans, so you can tell new findings from existing ones.
-- **`packs`**: `npm` and `repository` for packs `.rerail/packs.json` lists, `home` for the home's installed packs that
-  ran (its configuration, or `--pack`, which replaces the file's packs); `folders` when the file keeps a pack to some
-  folders, and `config` when it sets the pack's options. Each rule's `source.packId` names its pack.
+- **`packs`**: `npm` and `repository` for packs the repository lists, `home` for the home's installed packs that
+  ran (its configuration, or `--pack`, which replaces the file's packs); `file`, for `npm` and `repository`, the
+  configuration file that lists the pack, relative to the top level (a pack two files list is reported once for each);
+  `folders` when the file keeps a pack to some folders, and `config` when it sets the pack's options. Each rule's
+  `source.packId` names its pack.
 - **`failures`**: execution failures and coverage gaps, as an audit records them ([reference](reference.md#scan-and-settings-controls)).
   The scan adds its own: `rule-left-out` for a rule file at `--rules-ref` that does not load, and
   `checkout-not-audited` for each checkout it meant to audit, when it had files to scan and no audit ran.

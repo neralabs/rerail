@@ -19,7 +19,7 @@ import { checkoutStatus, lookupCheckout, lookupCheckoutAt, recordCheckout, refus
 import { packCoreRange, type CheckoutContext, type RuleCatalog } from "../engine/catalog/repository-model.js";
 import { addAttachment, recordSetUp } from "../engine/catalog/rule-configuration.js";
 import { ruleAttachments } from "../engine/storage/schema.js";
-import { activeCoreVersion, installedPackDirectories, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
+import { managedCoreVersion, installedPackDirectories, loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { isRepositoryManifestPath, REPOSITORY_MANIFEST_FILE } from "../engine/catalog/repository-rules/repository-manifest.js";
 import { isWorktreePack, WORKTREE_PACK_ID, worktreeRuleCatalog, worktreeRulesDirectory, type RuleFile } from "../engine/catalog/worktree-pack.js";
 import { recordedRepositoryRules, recordedRuleFiles } from "../engine/catalog/repository-rules/recorded-rules.js";
@@ -55,9 +55,12 @@ import {
   type PackUpdateRun,
   type PackVersion,
 } from "../setup/rule-pack-store.js";
+import { checkoutChannel, packsUpdateChannelSlot } from "../setup/configuration-resolution.js";
 import { withPacksLock } from "../setup/packs-lock.js";
+import { refreshInstalledPacks } from "../setup/installed-pack-refresh.js";
 import { runPacksCalibrateCommand } from "./packs-calibrate.js";
 import { folderFromAnswer } from "./repository-setup.js";
+import { hasHelpFlag, isHelpAction, writeCommandUsage } from "./usage/usage.js";
 
 /**
  * A version (`0.1.1`, `0.1.2-next.0`), a range (`^0.1.0`) or a dist-tag (`next`): what may follow a pack's name. Not
@@ -218,7 +221,7 @@ function worktreeSkippedLabel(checkoutRoot: string, directory: string, skippedPa
  * such rules.
  */
 function worktreeLines(home: string, checkoutRoot: string): string[] {
-  const coreVersion = activeCoreVersion(home);
+  const coreVersion = managedCoreVersion(home);
   const installed = loadRuleCatalog(home);
   const recorded = recordedFor(home, checkoutRoot, installed, coreVersion);
   const catalog = worktreeRuleCatalog(installed, checkoutRoot, undefined, recorded.files, coreVersion);
@@ -317,6 +320,7 @@ function recommendNextSteps(recommended: readonly DiscoveredPack[], here: Worksp
 const HOME_FOLDER_REFUSED = "Run rerail packs recommend inside a repository, or name one with --repo <dir>. It does not read your home folder, so nothing was read.";
 
 async function recommend(args: readonly string[], usage: () => string, store: PackStore): Promise<number> {
+  if (hasHelpFlag(args)) return writeCommandUsage("packs", "recommend");
   const { options } = parseArguments(args, { flags: [], options: ["--repo"] }, argument => `Unknown packs recommend option: ${argument}\n\n${usage()}`);
   // `~` read as set-up reads a folder named to it: Windows PowerShell passes it to `rerail` as it is.
   const repo = options.get("--repo");
@@ -657,6 +661,7 @@ function addToCheckout(packs: readonly NamedPack[], args: readonly string[], hom
  * warning of each pack Rerail has not reviewed. It fails, after that list, when the database kept it from adding the packs.
  */
 async function add(args: readonly string[], usage: () => string, store: PackStore): Promise<number> {
+  if (hasHelpFlag(args)) return writeCommandUsage("packs", "add");
   if (args.length === 0) throw new Error(`Name a rule pack to add, for example rerail packs add typescript\n\n${usage()}`);
   const specs = args.map(packAddSpec);
   // Checked as set-up's install is: a pack that installs but is left out is put back, and the command fails.
@@ -700,6 +705,7 @@ function leftOutNamedPacks(specs: readonly string[], catalog: RuleCatalog): stri
 
 /** `rerail packs remove`: uninstalls the packs named under the packs lock, then lists what is installed. */
 async function remove(args: readonly string[], usage: () => string, store: PackStore): Promise<number> {
+  if (hasHelpFlag(args)) return writeCommandUsage("packs", "remove");
   if (args.length === 0 || !args.every(isRemovalTarget)) {
     throw new Error(`Name the rule packs to remove by id or package, for example rerail packs remove typescript\n\n${usage()}`);
   }
@@ -716,6 +722,7 @@ async function remove(args: readonly string[], usage: () => string, store: PackS
 
 /** `rerail packs list`: the packs installed, and the rules of this checkout's own `.rerail/rules`. */
 function list(args: readonly string[], usage: () => string, store: PackStore): number {
+  if (hasHelpFlag(args)) return writeCommandUsage("packs", "list");
   parseArguments(args, { flags: [], options: [] }, argument => `Unknown packs list option: ${argument}\n\n${usage()}`);
   write([...installedLines(store.home), ...worktreeLines(store.home, repositoryIdentityLocation(process.cwd()).workspaceRoot)]);
   return 0;
@@ -765,29 +772,45 @@ function mergedPackLines(merged: readonly MergedPack[]): string[] {
 
 /**
  * `rerail packs update`: moves each installed pack to the newest version on the update channel that the active core
- * loads, one at a time, each step on stderr as it starts. A pack npm could not be asked about is a warning; one that
- * could not be installed, or does not load, is put back and fails the command, naming why.
+ * loads, one at a time, each step on stderr as it starts. A registry check that failed fails the explicit command too,
+ * so it stays pending for retry. A pack that could not be installed or does not load is put back, with why.
  */
-async function update(args: readonly string[], usage: () => string, store: PackStore): Promise<number> {
+async function update(args: readonly string[], usage: () => string, store: PackStore, restricted: boolean, force = true): Promise<number> {
+  if (hasHelpFlag(args)) return writeCommandUsage("packs", "update");
   parseArguments(args, { flags: [], options: [] }, argument => `Unknown packs update option: ${argument}\n\n${usage()}`);
   if (installedPackDirectories(store.home).length === 0) {
     write(["No rule packs are installed. `rerail packs recommend` suggests them for what a repository is built with."]);
     return 0;
   }
-  const run = await updatePacks(store, streamProgress(process.stderr));
+  // The channel slot (Decision 0807): this checkout's `.rerail/rerail.json`'s, else `RERAIL_CHANNEL`, else the update
+  // channel `rerail update` recorded; under a signed profile, the recorded one.
+  const channel = packsUpdateChannelSlot(restricted ? undefined : checkoutChannel(process.cwd()), process.env, updateChannel(store.home), restricted);
+  return await refreshInstalledPacks(store.home, store.coreVersion ?? managedCoreVersion(store.home), async () => await updateInstalled(store, channel, force ? process.stdout : process.stderr), { force });
+}
+
+/** First use of a core: the same update and channel policy as packs update, once after success. */
+export async function refreshPacksForCore(store: PackStore, restricted: boolean): Promise<number> {
+  if (installedPackDirectories(store.home).length === 0) return 0;
+  return await update([], () => "", store, restricted, false);
+}
+
+/** Reports the existing pack update's failures as failures, including an offline registry. */
+async function updateInstalled(store: PackStore, channel: string, out: NodeJS.WritableStream): Promise<number> {
+  const run = await updatePacks(store, streamProgress(process.stderr), undefined, channel);
   if (run.problems.length > 0) {
     process.stderr.write(`warning: could not check every rule pack for a newer version: ${run.problems.map(clean).join("; ")}\n`);
   }
-  write(packUpdateLines(run, updateChannel(store.home), activeCoreVersion(store.home)));
+  const lines = packUpdateLines(run, channel, store.coreVersion ?? managedCoreVersion(store.home));
+  if (lines.length > 0) out.write(`${lines.join("\n")}\n`);
   for (const { update: pack, problem } of run.failed) {
     process.stderr.write(`rerail: could not update ${clean(rulePackShortName(pack.packageName))} to ${clean(pack.available)}: ${clean(problem)}\n`);
   }
-  if (run.failed.length === 0) return 0;
+  if (run.failed.length === 0 && run.problems.length === 0) return 0;
   process.stderr.write("Run `rerail packs update` to try again.\n");
   return 1;
 }
 
-type PacksSubcommand = (args: readonly string[], usage: () => string, store: PackStore) => number | Promise<number>;
+type PacksSubcommand = (args: readonly string[], usage: () => string, store: PackStore, restricted: boolean) => number | Promise<number>;
 
 /** By the word a person types: a Map, so a word like `toString` is no subcommand. */
 const PACKS_SUBCOMMANDS: ReadonlyMap<string, PacksSubcommand> = new Map<string, PacksSubcommand>([
@@ -801,11 +824,14 @@ const PACKS_SUBCOMMANDS: ReadonlyMap<string, PacksSubcommand> = new Map<string, 
 
 /**
  * `rerail packs list|add|remove|update|recommend|calibrate`, on `store`'s home (`list` without a subcommand). `add`,
- * `remove` and `update` hold the packs lock while npm installs or removes.
+ * `remove` and `update` hold the packs lock while npm installs or removes. `restricted`: a signed profile restricts
+ * updates to a channel, which `packs update` then keeps (the channel `rerail update` recorded) whatever a checkout's
+ * file or the environment names.
  */
-export async function runPacksCommand(args: readonly string[], usage: () => string, store: PackStore = npmPackStore()): Promise<number> {
+export async function runPacksCommand(args: readonly string[], usage: () => string, store: PackStore = npmPackStore(), restricted = false): Promise<number> {
   const [subcommand = "list", ...rest] = args;
+  if (isHelpAction(subcommand)) return writeCommandUsage("packs");
   const run = PACKS_SUBCOMMANDS.get(subcommand);
   if (run === undefined) throw new Error(`Unknown packs command: ${subcommand}\n\n${usage()}`);
-  return await run(rest, usage, store);
+  return await run(rest, usage, store, restricted);
 }

@@ -1,4 +1,4 @@
-.policy "clippy-inconsistent-digit-grouping" revision 3
+.policy "clippy-inconsistent-digit-grouping" revision 4
 .engine "0.3.0"
 .description "Group the digits of Rust decimal literals with underscores in equal-size groups, the same way in the integer part and the fraction."
 .language rust
@@ -6,7 +6,7 @@
 .scope include "**/*"
 
 #include "rust/syntax-literals.rerail"
-//   grouping_lint(n, w, fractions)   Clippy's LiteralDigitGrouping verdict on number literal n
+//   inconsistent_digit_grouping_all(n)   Clippy's inconsistent_digit_grouping verdict (fractions enabled)
 
 // Clippy's inconsistent_digit_grouping (style): the `_` groups of a decimal literal differ in size, a first
 // group is longer than the rest, or the integer part and the fraction are grouped differently.
@@ -16,4 +16,4 @@
 .violation inconsistent_digit_grouping(at: node) code "inconsistent_digit_grouping"
     "Regroup this literal's digits with underscores into equal-size groups, e.g. 1_000_000 instead of 1_0000_00."
     suppress clippy "clippy::inconsistent_digit_grouping", "clippy::all", "clippy::style", "warnings"
-inconsistent_digit_grouping(n) :- grouping_lint(n, "inconsistent_digit_grouping", "true").
+inconsistent_digit_grouping(n) :- inconsistent_digit_grouping_all(n).

@@ -133,6 +133,8 @@ describe("publishedEnginePackages and rebuildRefusal", () => {
 
 describe("publishEnginePackages", () => {
   const CONFLICT = { ok: false, output: "npm error 403 You cannot publish over the previously published versions: 1.2.0." };
+  // An earlier attempt's publish that npm still validates: a re-run while the registry does not serve it yet gets this.
+  const STAGED = { ok: false, output: 'npm error code E409\nnpm error 409 Conflict - PUT https://registry.npmjs.org/@neralabs%2frerail-engine-win32-arm64-msvc - Cannot publish over previously staged version "1.2.0".' };
   const packedAs = (manifest, name) => manifest.packages.find((packed) => packed.name === name).integrity;
 
   /**
@@ -211,9 +213,12 @@ describe("publishEnginePackages", () => {
     expect(kinds(run.events).filter((kind) => kind === "read")).toHaveLength(12);
   });
 
-  it("takes a version npm refuses as already published for published, where the registry did not serve it yet, and still reads it back", async () => {
+  it.each([
+    ["published", CONFLICT],
+    ["staged", STAGED],
+  ])("takes a version npm refuses as already %s for published, where the registry did not serve it yet, and still reads it back", async (_, refusal) => {
     const manifest = manifestOf();
-    const run = steps({ manifest, publish: () => CONFLICT, served: (name, reading, packed) => (reading === 1 ? null : packedAs(packed, name)) });
+    const run = steps({ manifest, publish: () => refusal, served: (name, reading, packed) => (reading === 1 ? null : packedAs(packed, name)) });
     await publishEnginePackages(manifest, "next", run);
     expect(kinds(run.events)).toEqual([...Array(6).fill("exists"), ...Array(6).fill("read"), ...Array(6).fill("publish"), ...Array(6).fill("read")]);
   });
@@ -244,8 +249,8 @@ describe("publishEnginePackages", () => {
     const manifest = manifestOf();
     const run = steps({ manifest, served: (name, reading, packed) => (reading === 1 || name === macArm.name ? null : packedAs(packed, name)) });
     await expect(publishEnginePackages(manifest, "next", run)).rejects.toThrow(`npm does not serve ${macArm.name}@1.2.0 yet`);
-    // Once before anything is published, then the read-back's twenty.
-    expect(run.events.filter((event) => event === `read ${macArm.name}@1.2.0`)).toHaveLength(21);
+    // Once before anything is published, then the read-back's eighty.
+    expect(run.events.filter((event) => event === `read ${macArm.name}@1.2.0`)).toHaveLength(81);
   });
 });
 

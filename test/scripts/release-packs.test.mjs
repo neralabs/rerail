@@ -263,6 +263,19 @@ describe("the rule summary of a released pack version", () => {
     expect(text).toContain("### Removed\n\n- `left`: no longer shipped.\n- `gone`: it reported every template.\n\n### Fixed");
   });
 
+  it("takes the reason a rule starts differently from the changeset that opens with it, in place of the generated entry", () => {
+    const notes = { lead, entries: [{ type: "Changed", entry: "- `quiet` now starts off (was in Steer)." }, { type: "Changed", entry: "- `y` now starts in Log (was in Steer)." }] };
+    const text = released("", notes, [{ type: "Changed", entry: "- `quiet` now starts off, so it does not duplicate `loud`." }, { type: "Fixed", entry: "- `y` reads comments." }]);
+    expect(text).not.toContain("- `quiet` now starts off (was in Steer).");
+    expect(text).toContain("### Changed\n\n- `y` now starts in Log (was in Steer).\n- `quiet` now starts off, so it does not duplicate `loud`.\n\n### Fixed");
+  });
+
+  it("keeps a restarted rule's generated entry beside a changeset about something else it does", () => {
+    const notes = { lead, entries: [{ type: "Changed", entry: "- `quiet` now starts off (was in Steer)." }] };
+    const text = released("", notes, [{ type: "Changed", entry: "- `quiet` now also reports `0x1_0000`." }]);
+    expect(text).toContain("### Changed\n\n- `quiet` now starts off (was in Steer).\n- `quiet` now also reports `0x1_0000`.");
+  });
+
   it("refuses a changeset entry with no type, which no heading could hold", () => {
     expect(() => released("", { lead, entries: [] }, [{ type: null, entry: "- Lost." }])).toThrow("a changeset has no change type: - Lost.");
   });
@@ -780,10 +793,57 @@ describe("releasePacks", () => {
     expect(released.map(({ name }) => name)).toEqual(["@neralabs/rerail-pack-a", "@neralabs/rerail-pack-b"]);
   });
 
-  it("stops at any other publish failure", async () => {
-    const { calls, steps } = recording({ "a-0.2.0.tgz": { ok: false, output: "npm error code ENEEDAUTH" } });
-    await expect(releasePacks([entry("a", "0.2.0"), entry("b", "0.2.0")], steps)).rejects.toThrow("npm publish @neralabs/rerail-pack-a@0.2.0 failed");
-    expect(calls).toEqual(["publish a-0.2.0.tgz next"]);
+  // What published before or after a failure is still named, so the run reads it back and proves it.
+  it("names any other publish failure as failed and goes on, still naming what did publish", async () => {
+    const { calls, steps } = recording({ "b-0.2.0.tgz": { ok: false, output: "npm error code ENEEDAUTH" } });
+    const { released, failed } = await releasePacks([entry("a", "0.2.0"), entry("b", "0.2.0"), entry("c", "0.2.0")], steps);
+    expect(calls).toEqual(["publish a-0.2.0.tgz next", "publish b-0.2.0.tgz next", "publish c-0.2.0.tgz next"]);
+    expect(released.map(({ name }) => name)).toEqual(["@neralabs/rerail-pack-a", "@neralabs/rerail-pack-c"]);
+    expect(failed).toEqual([{ name: "@neralabs/rerail-pack-b", version: "0.2.0" }]);
+  });
+
+  describe("under canary", () => {
+    /** Steps whose packs have `distTags` by name, `{ latest: "0.2.0", next: "0.2.0" }` for the rest. */
+    function canarySteps(distTags = {}) {
+      const calls = [];
+      return {
+        calls,
+        steps: {
+          publish: (file, distTag) => (calls.push(`publish ${file} ${distTag}`), { ok: true, output: "" }),
+          readDistTags: async (name) => distTags[name] ?? { latest: "0.2.0", next: "0.2.0" },
+          log: () => {},
+        },
+      };
+    }
+
+    it("publishes each canary build under canary alone, never under next", async () => {
+      const { calls, steps } = canarySteps();
+      const { released, superseded } = await releasePacks([entry("a", "0.2.1-canary.7"), entry("b", "0.3.0-canary.7")], steps, "canary");
+      expect(calls).toEqual(["publish a-0.2.1-canary.7.tgz canary", "publish b-0.3.0-canary.7.tgz canary"]);
+      expect(released).toEqual([
+        { name: "@neralabs/rerail-pack-a", version: "0.2.1-canary.7", distTag: "canary" },
+        { name: "@neralabs/rerail-pack-b", version: "0.3.0-canary.7", distTag: "canary" },
+      ]);
+      expect(superseded).toEqual([]);
+    });
+
+    it.each([
+      ["older than the pack's canary, which it would move back", "0.2.1-canary.6", "0.2.1-canary.6 is older than canary 0.2.1-canary.7: publishing it under canary would move canary back"],
+      ["older than its latest", "0.1.9-canary.9", "0.1.9-canary.9 is older than latest 0.2.0: a release on canary must not trail latest"],
+      ["a release's version, which only release-packs.yml publishes", "0.2.1", "0.2.1 is not a canary build's version (<version>-canary.<N>), so it is never published under canary"],
+    ])("leaves out a version %s, and publishes the rest", async (_, version, why) => {
+      const { calls, steps } = canarySteps({ "@neralabs/rerail-pack-a": { latest: "0.2.0", next: "0.2.0", canary: "0.2.1-canary.7" } });
+      const { released, superseded } = await releasePacks([entry("a", version), entry("b", "0.2.1-canary.8")], steps, "canary");
+      expect(calls).toEqual(["publish b-0.2.1-canary.8.tgz canary"]);
+      expect(superseded).toEqual([{ name: "@neralabs/rerail-pack-a", version, why }]);
+      expect(released.map(({ name }) => name)).toEqual(["@neralabs/rerail-pack-b"]);
+    });
+
+    it("refuses any channel but next and canary, before publishing anything", async () => {
+      const { calls, steps } = canarySteps();
+      await expect(releasePacks([entry("a", "0.2.1")], steps, "latest")).rejects.toThrow("packs are published under next or canary, not latest");
+      expect(calls).toEqual([]);
+    });
   });
 });
 

@@ -871,3 +871,216 @@ def top():
     }
     assert!(wrong.is_empty(), "{wrong}");
 }
+
+#[test]
+fn cone_vm_virtual_span_cmp_is_or_within_scope_and_keyed_walk_match_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    std::fs::create_dir_all(src.join("in_scope")).unwrap();
+    std::fs::create_dir_all(src.join("out_scope")).unwrap();
+    // Adjacent tokens (`g` immediately followed by `(1)`) guarantee `end(a) == start(b)` boundary rows for `e <= s`,
+    // nested calls/identifiers exercise `is_or_in(c, c)` and `is_or_in(c, anc)`, and sequential calls exercise both
+    // `hook_before` / `!hook_before` and the recursive shapes that must bail out of keyed walk when referencing
+    // virtual step/guard relations.
+    std::fs::write(
+        src.join("in_scope/a.rs"),
+        "fn f() {\n    let a = g(1);\n    let b = h(a);\n    let c = k(b);\n    let _ = c;\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        src.join("out_scope/b.rs"),
+        "fn z() {\n    let x = m(2);\n    let y = n(x);\n    let _ = y;\n}\n",
+    )
+    .unwrap();
+
+    let program = r#"
+.policy "cone-vm-virtual-parity" revision 1
+.description "parity test for virtual span_cmp, is_or_within, scope_not fast path, and keyed_walk"
+.language rust
+.mode steer
+.scope include "in_scope/**/*.rs"
+.decl node(d: doc, n: node, k: symbol, s: number, e: number)
+.decl doc(d: doc, p: symbol, l: symbol)
+.decl kind(n: node, k: symbol)
+.decl within(n: node, a: node)
+.decl line(n: node, l: number)
+.decl col(n: node, c: number)
+.decl docof(n: node, d: doc)
+.input node, doc, kind, within, line, col, docof
+
+.decl hook_before(x: node, n: node)
+hook_before(x, n) :- node(d, x, _, _, e), node(d, n, _, s, _), e <= s, sd = @doc(x), !rr_scope_not(sd).
+
+.decl node_end_pos(n: node, e: number)
+node_end_pos(n, e) :- node(_, n, _, _, e), sd = @doc(n), !rr_scope_not(sd).
+
+.decl is_or_in(c: node, e: node)
+is_or_in(c, c) :- kind(c, _), d = @doc(c), !rr_scope_not(d).
+is_or_in(c, e) :- within(c, e), d = @doc(c), !rr_scope_not(d).
+
+.decl call_node(n: node)
+call_node(n) :- kind(n, "call_expression"), d = @doc(n), !rr_scope_not(d).
+
+.decl fn_node(n: node)
+fn_node(n) :- kind(n, "function_item"), d = @doc(n), !rr_scope_not(d).
+
+.decl id_node(n: node)
+id_node(n) :- kind(n, "identifier"), d = @doc(n), !rr_scope_not(d).
+
+.decl args_node(n: node)
+args_node(n) :- kind(n, "arguments"), d = @doc(n), !rr_scope_not(d).
+
+.decl touch_before(a: node, b: node, e: number)
+touch_before(a, b, e) :-
+    id_node(a), args_node(b), hook_before(a, b), !hook_before(b, a),
+    node_end_pos(a, e), node(d, b, _, s, _), e = s, !rr_scope_not(d).
+
+.decl call_order(a: node, b: node)
+call_order(a, b) :- call_node(a), call_node(b), hook_before(a, b), !hook_before(b, a).
+
+.decl call_in_fn(c: node, e: node)
+call_in_fn(c, e) :- call_node(c), is_or_in(c, e), call_node(e).
+call_in_fn(c, e) :- call_node(c), is_or_in(c, e), fn_node(e).
+
+.decl reach_step(m: node, e: node)
+reach_step(m, m) :- call_node(m).
+reach_step(m, e) :- reach_step(m, c), is_or_in(c, e).
+
+.decl call_pair(a: node, b: node)
+call_pair(a, b) :- call_node(a), call_node(b), a != b.
+
+.decl reach_guard(m: node, n: node)
+reach_guard(m, m) :- call_node(m).
+reach_guard(m, n) :- reach_guard(m, c), call_pair(c, n), hook_before(c, n), !hook_before(n, c).
+
+.decl o_touch(p: symbol, s1: number, e1: number, s2: number, e2: number)
+o_touch(p, s1, e1, s2, e2) :- touch_before(a, b, _), node(d, a, _, s1, e1), node(d, b, _, s2, e2), doc(d, p, _).
+.decl o_order(p: symbol, s1: number, s2: number)
+o_order(p, s1, s2) :- call_order(a, b), node(d, a, _, s1, _), node(d, b, _, s2, _), doc(d, p, _).
+.decl o_in_fn(p: symbol, s1: number, s2: number)
+o_in_fn(p, s1, s2) :- call_in_fn(c, e), node(d, c, _, s1, _), node(d, e, _, s2, _), doc(d, p, _).
+.decl o_reach_step(p: symbol, s1: number, s2: number)
+o_reach_step(p, s1, s2) :- reach_step(m, e), node(d, m, _, s1, _), node(d, e, _, s2, _), doc(d, p, _).
+.decl o_reach_guard(p: symbol, s1: number, s2: number)
+o_reach_guard(p, s1, s2) :- reach_guard(m, n), node(d, m, _, s1, _), node(d, n, _, s2, _), doc(d, p, _).
+.violation dummy_hit(at: node) code "dummy" "dummy"
+dummy_hit(n) :- call_node(n).
+.output o_touch, o_order, o_in_fn, o_reach_step, o_reach_guard
+"#;
+
+    let outs = ["o_touch", "o_order", "o_in_fn", "o_reach_step", "o_reach_guard"];
+    let widths = [5usize, 3, 3, 3, 3];
+    let run = |out: &std::path::Path| -> BTreeMap<&str, BTreeSet<Vec<String>>> {
+        crate::code_rule_dsl::logic::plan::corpus::run(program, &src, None, out, "program", Binding::Cpu, 64).unwrap();
+        let outputs = crate::code_rule_dsl::logic::plan::output::Outputs::open(out).unwrap();
+        outs.iter()
+            .zip(widths)
+            .map(|(&n, w)| {
+                (
+                    n,
+                    outputs
+                        .rows(n)
+                        .iter()
+                        .map(|r| (0..w).map(|c| r.get(c).to_string()).collect())
+                        .collect(),
+                )
+            })
+            .collect()
+    };
+
+    // Verify that `hook_before`, `node_end_pos`, and `is_or_in` are actually virtualized into VM ops for this program
+    // and that `reach_step` / `reach_guard` bail out of keyed walk to `StratumPlan::Recursive`.
+    {
+        use crate::code_rule_dsl::logic::plan::corpus::cone_vm::{
+            compile::{compile_cone, discover_per_file_cones},
+            ir::{Op, StratumPlan},
+        };
+        use crate::code_rule_dsl::logic::program_image::{About, analyses};
+        let v = crate::code_rule_dsl::logic::rr::parse_version(program).expect("parse parity program");
+        let about = About::of(&v);
+        let strata = analyses::strata(&v, &about).expect("strata");
+        let cones = discover_per_file_cones(&v, &about, &strata, &BTreeSet::new());
+        assert!(!cones.is_empty(), "expected cone_vm to discover a per-file cone");
+        let mut materialized: BTreeSet<String> = BTreeSet::new();
+        let mut recursive_rels: BTreeSet<String> = BTreeSet::new();
+        let mut has_pos_span_cmp = false;
+        let mut has_neg_span_cmp = false;
+        let mut has_node_end = false;
+        let mut has_is_or_within = false;
+        for c in &cones {
+            let compiled = compile_cone(&v, &strata, c).expect("compile cone");
+            for sp in &compiled.strata {
+                let mut inspect_ops = |ops: &[Op]| {
+                    for op in ops {
+                        match op {
+                            Op::NodeSpanCmp { neg: false, a_end: true, b_end: false, .. } => has_pos_span_cmp = true,
+                            Op::NodeSpanCmp { neg: true, a_end: true, b_end: false, .. } => has_neg_span_cmp = true,
+                            Op::NodeStart { is_end: true, .. } | Op::ScanNodeStart { is_end: true, .. } => {
+                                has_node_end = true;
+                            }
+                            Op::CheckIsOrWithin { .. }
+                            | Op::IsOrWithinAncestors { .. }
+                            | Op::IsOrWithinDescendants { .. } => has_is_or_within = true,
+                            _ => {}
+                        }
+                    }
+                };
+                match sp {
+                    StratumPlan::NonRecursive { rules, .. } => {
+                        for r in rules {
+                            materialized.insert(compiled.rels[r.head_rel].name.clone());
+                            inspect_ops(&r.ops);
+                        }
+                    }
+                    StratumPlan::Recursive { heads, seed_rules, rec_rules } => {
+                        for &rid in heads {
+                            let name = compiled.rels[rid].name.clone();
+                            materialized.insert(name.clone());
+                            recursive_rels.insert(name);
+                        }
+                        for r in seed_rules.iter().chain(rec_rules.iter()) {
+                            inspect_ops(&r.ops);
+                        }
+                    }
+                    StratumPlan::KeyedWalk(kw) => {
+                        materialized.insert(compiled.rels[kw.walk_rel].name.clone());
+                    }
+                }
+            }
+        }
+        for vrel in ["hook_before", "node_end_pos", "is_or_in"] {
+            assert!(!materialized.contains(vrel), "{vrel} must be virtualized, not materialized: {materialized:?}");
+        }
+        assert!(has_pos_span_cmp, "expected positive Op::NodeSpanCmp");
+        assert!(has_neg_span_cmp, "expected negated Op::NodeSpanCmp");
+        assert!(has_node_end, "expected Op::NodeStart/ScanNodeStart with is_end=true");
+        assert!(has_is_or_within, "expected virtualized IsOrWithin op");
+        assert!(
+            recursive_rels.contains("reach_step") && recursive_rels.contains("reach_guard"),
+            "reach_step and reach_guard must bail out of keyed walk into Recursive: {recursive_rels:?}"
+        );
+    }
+
+    let runs = || crate::code_rule_dsl::logic::plan::corpus::cone_vm::exec::CONE_VM_RUNS.load(std::sync::atomic::Ordering::Relaxed);
+    let before = runs();
+    let by_vm = run(&dir.path().join("out-vm"));
+    assert!(runs() > before, "cone_vm did not execute for virtual parity test");
+    let by_rules = {
+        let _rules = crate::code_rule_dsl::logic::plan::corpus::switches::set(&[("RERAIL_CONES", "rules")]);
+        run(&dir.path().join("out-rules"))
+    };
+
+    for &n in &outs {
+        assert!(!by_rules[n].is_empty(), "{n} should produce rows on in_scope/a.rs");
+        assert!(
+            by_vm[n].iter().all(|row| !row[0].contains("out_scope")),
+            "{n} must exclude out_scope/b.rs via rr_scope_not: {:?}",
+            by_vm[n]
+        );
+        assert_eq!(by_vm[n], by_rules[n], "cone_vm rows diverged from materialized rules for {n}");
+    }
+    // Reflexive `is_or_in(c, c)` and multi-hop `reach_step` / `reach_guard` rows must all be present.
+    assert!(by_vm["o_in_fn"].iter().any(|r| r[1] == r[2]), "expected reflexive is_or_in(c, c) row: {:?}", by_vm["o_in_fn"]);
+    assert!(by_vm["o_reach_step"].iter().any(|r| r[1] != r[2]), "expected non-seed reach_step rows: {:?}", by_vm["o_reach_step"]);
+    assert!(by_vm["o_reach_guard"].iter().any(|r| r[1] != r[2]), "expected non-seed reach_guard rows: {:?}", by_vm["o_reach_guard"]);
+}

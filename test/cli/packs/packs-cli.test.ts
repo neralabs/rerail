@@ -10,7 +10,7 @@ import { setRepositoryStarted } from "../../../src/runtime/index.js";
 import { installedPackagesOf, type PackStore } from "../../../src/setup/index.js";
 import { attachedPacks } from "../../support/attached-packs.js";
 import { directoryPackStore, repositoryPackVersions } from "../../support/directory-pack-store.js";
-import { installPack, installPackDirectory, linkingPackStore, thirdPartyPack, withOlderTokenRule } from "../../support/installed-packs.js";
+import { COLD_PACK_READ_MS, installPack, installPackDirectory, linkingPackStore, thirdPartyPack, withOlderTokenRule } from "../../support/installed-packs.js";
 import { fixturesPath, repositoryPath } from "../../support/oracles.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
 import { stubUserHome } from "../../support/user-home.js";
@@ -28,10 +28,6 @@ vi.mock("../../../src/engine/git.js", async () => {
       : actual.runGit(...args),
   };
 });
-
-// A test that reads every installed pack cold reads the python pack's rules, which the product allows 60 s (decision
-// 0724 §7, rr-budgets.ts): on a slow runner such a read alone passes 30 s, so the test's own limit sits above it.
-const COLD_PACK_READ_MS = process.platform === "win32" ? 480_000 : 180_000;
 
 const homes: string[] = [];
 afterEach(() => {

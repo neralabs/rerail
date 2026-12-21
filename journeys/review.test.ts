@@ -219,6 +219,7 @@ describe("the review page", () => {
     expect(releaseCandidate("0.2.6")).toEqual({ tag: "v0.2.6" });
     expect(releaseCandidate("0.2.6-next.1")).toEqual({ tag: "v0.2.6-next.1" });
     expect(releaseCandidate("0.2.6-main.g74e8119")).toEqual({ tag: "v0.2.6", build: "0.2.6-main.g74e8119" });
+    expect(releaseCandidate("0.3.3-canary.4")).toEqual({ tag: "v0.3.3", build: "0.3.3-canary.4" });
     const of = (core: string): string => renderIndex([reviewJourney(JOURNEY, [{ ...record(steps), core }])], [], RUN);
     const built = of("0.2.6-main.g74e8119");
     expect(built).toContain("<title>Journey review · v0.2.6</title>");

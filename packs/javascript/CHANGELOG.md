@@ -4,6 +4,22 @@ Every notable change to this rule pack, latest first. Each release says how many
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. Below 1.0.0 a version's minor follows the Rerail line it needs (0.2.x needs Rerail 0.2 or newer), and a patch can add, change or remove rules, so read the notes before you update.
 
+## 0.3.2 (2026-12-17)
+
+121 rules, 36 of them on by default.
+
+### Changed
+
+- Every rule in the pack now gives its risk, layer and severity, so the dashboard's Risk filter and search find its rules by what they guard against.
+
+## 0.3.1 (2026-12-16)
+
+121 rules, 36 of them on by default.
+
+### Changed
+
+- The pack now says which languages it is for, which the dashboard's Add rule packs files it under, and each of its rules carries tags the dashboard's search and Tag filter find it by. The pack needs Rerail 0.3.1 or newer.
+
 ## 0.3.0 (2026-12-15)
 
 121 rules, 36 of them on by default.

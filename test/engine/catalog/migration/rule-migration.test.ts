@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { eq } from "drizzle-orm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as engine from "../../../../src/engine/git.js";
 import { physicalPath } from "../../../../src/engine/catalog/checkout-control.js";
 import { recordCheckout } from "../../../../src/engine/catalog/repository-registry.js";
 import {
@@ -35,7 +36,10 @@ import {
   retireMergedLibraryRules,
   ruleFilenameSlug,
 } from "../../../../src/engine/catalog/migration/rule-migration.js";
-import { WORKTREE_PACK_ID, worktreeRuleCatalog } from "../../../../src/engine/catalog/worktree-pack.js";
+import { WORKTREE_PACK_ID, worktreeRuleCatalog, recordedRuleCatalog } from "../../../../src/engine/catalog/worktree-pack.js";
+import { watchRuleFiles } from "../../../../src/engine/catalog/watch/rule-file-reads.js";
+import { StampTreeWatch } from "../../code-rule/worktree-walks/support/stamp-tree-watch.js";
+import { recordedRepositoryRules, recordedRuleFiles } from "../../../../src/engine/catalog/repository-rules/recorded-rules.js";
 import type { RerailDatabase } from "../../../../src/engine/storage/database.js";
 import {
   checkouts,
@@ -207,6 +211,24 @@ describe("findMovableLibraryRules", () => {
     expect(filtered[0]!.repositoryKey).toBe(ctxMain.repositoryKey);
   });
 
+  it("does not recommend an unplaced worktree as the main checkout for migration", async ({ onTestFinished }) => {
+    const db = await temporaryDatabase();
+    const installed = testBundle();
+    const main = await initGitRepo();
+    const linked = join(physicalPath(await temporaryDirectory()), "linked");
+    git(main, "worktree", "add", "--quiet", "--detach", linked);
+    const { repositoryKey } = recordCheckout(db, main, "person", 1);
+    recordCheckout(db, linked, "person", 2);
+    upsertLibraryRule(db, installed, conversation("local:conv"), "conversation");
+    addAttachment(db, { repositoryKey, folder: "", sourceKind: "library_rule", sourceId: "local:conv" });
+    const { runGitAsync } = engine;
+    const ask = vi.spyOn(engine, "runGitAsync").mockImplementation(async (cwd, args, options) => cwd === linked && args.includes("--show-toplevel")
+      ? { status: 127, stdout: "", stderr: "loader failed" } : runGitAsync(cwd, args, options));
+    onTestFinished(() => ask.mockRestore());
+    const [plan] = await findMovableLibraryRules(db, installed);
+    expect(plan?.recommendedCheckout?.checkoutPath).toBe(main);
+  });
+
   it("detects dirty working trees and in-progress merge, rebase, and cherry-pick operations on checkouts", async () => {
     const db = await temporaryDatabase();
     const installed = testBundle();
@@ -376,6 +398,29 @@ describe("findMovableLibraryRules", () => {
 });
 
 describe("migrateLibraryRulesToCheckout", () => {
+  it("verifies a newly written rule before macOS watch notices arrive", async () => {
+    const db = await temporaryDatabase();
+    const installed = testBundle();
+    const repoDir = await initGitRepo();
+    const { repositoryKey } = recordCheckout(db, repoDir, "person");
+    const rule = codeRule("local:read-your-write", { mode: "log" });
+    upsertLibraryRule(db, installed, rule, "code");
+    addAttachment(db, { repositoryKey, folder: "", sourceKind: "library_rule", sourceId: rule.id });
+    const watch = new StampTreeWatch();
+    const release = watchRuleFiles(watch, "darwin");
+    try {
+      worktreeRuleCatalog(installed, repoDir);
+      await watch.unnoticed(repoDir, async () => {
+        const result = await migrateLibraryRulesToCheckout(db, installed, { repositoryKey, checkoutPath: repoDir });
+        expect(result.failed).toEqual([]);
+        expect(result.written.map(entry => entry.ruleId)).toEqual([rule.id]);
+        expect(JSON.parse(readFileSync(join(repoDir, ".rerail", "rules", "read-your-write.json"), "utf8"))).toMatchObject({ id: rule.id, mode: "log" });
+      });
+    } finally {
+      release();
+    }
+  });
+
   it("validates checkoutPath ownership and accepts unrecorded clones and linked worktrees of the same repository", async () => {
     const db = await temporaryDatabase();
     const installed = testBundle();
@@ -548,6 +593,38 @@ describe("migrateLibraryRulesToCheckout", () => {
       { ruleId: "local:no-print-scoped", relativePath: ".rerail/rules/no-print-scoped.json" },
       { ruleId: "local:no-print-unscoped", relativePath: ".rerail/rules/no-print-unscoped.json" },
     ]);
+  });
+
+  it("never writes a second file under an id the checkout's .rerail/rules holds: identical, different, or broken", async () => {
+    const db = await temporaryDatabase();
+    const installed = testBundle();
+    const repoDir = await initGitRepo({ remoteUrl: "https://github.com/acme/same-id.git" });
+    const ctx = recordCheckout(db, repoDir, "person");
+    const rules = join(repoDir, ".rerail", "rules");
+    mkdirSync(rules, { recursive: true });
+    for (const id of ["local:same", "local:differs", "local:broken"]) {
+      upsertLibraryRule(db, installed, codeRule(id, { mode: "steer" }), "code");
+      addAttachment(db, { repositoryKey: ctx.repositoryKey, folder: "", sourceKind: "library_rule", sourceId: id });
+    }
+    // Identical: what a move wrote before (a run cut short after its write, or one run twice).
+    await migrateLibraryRulesToCheckout(db, installed, { repositoryKey: ctx.repositoryKey, checkoutPath: repoDir, ruleIds: ["local:same"] });
+    writeFileSync(join(rules, "team-differs.json"), `${JSON.stringify(codeRule("local:differs", { mode: "steer", message: "The team's" }), null, 2)}\n`);
+    // Names the id, does not load (a clause with no form).
+    writeFileSync(join(rules, "broken.json"), JSON.stringify({ ...codeRule("local:broken"), clauses: [{ id: "x" }] }));
+
+    // A dry run writes nothing and plans exactly what a run writes.
+    const planned = await migrateLibraryRulesToCheckout(db, installed, { repositoryKey: ctx.repositoryKey, checkoutPath: repoDir, dryRun: true });
+    const result = await migrateLibraryRulesToCheckout(db, installed, { repositoryKey: ctx.repositoryKey, checkoutPath: repoDir });
+    expect(planned.alreadyInRepo).toEqual(result.alreadyInRepo);
+    expect(planned.failed).toEqual(result.failed);
+
+    expect(result.written).toEqual([]);
+    expect(result.alreadyInRepo).toEqual([
+      { ruleId: "local:differs", relativePath: ".rerail/rules/team-differs.json", differs: true },
+      { ruleId: "local:same", relativePath: ".rerail/rules/same.json" },
+    ]);
+    expect(result.failed).toEqual([{ ruleId: "local:broken", reason: expect.stringMatching(/^\.rerail\/rules\/broken\.json names this rule and does not load/u) }]);
+    expect(readdirSync(rules).sort()).toEqual(["broken.json", "same.json", "team-differs.json"]);
   });
 
   it("handles filename collisions with -2/-3 suffixes and respects options.ruleIds filtering", async () => {
@@ -1270,6 +1347,9 @@ describe("retireMergedLibraryRules", () => {
       mode: "log",
     });
 
+    const linked = join(await temporaryDirectory(), "linked");
+    git(repoDir, "worktree", "add", "--quiet", "--detach", linked);
+    const linkedContext = recordCheckout(db, physicalPath(linked), "person");
     // Migrate into checkout on a feature branch (uncommitted / not yet on default branch `main`).
     git(repoDir, "checkout", "--quiet", "-b", "feat/retire");
     const migrated = await migrateLibraryRulesToCheckout(db, installed, {
@@ -1299,10 +1379,13 @@ describe("retireMergedLibraryRules", () => {
       repositoryKey: ctx.repositoryKey,
       checkoutPath: repoDir,
     });
-    expect(retired).toEqual([{ ruleId: "local:auto-retire", removedFromLibrary: true }]);
-    expect(getLibraryRule(db, "local:auto-retire")).toBeUndefined();
-    expect(db.select().from(ruleCatalogIdentities).where(eq(ruleCatalogIdentities.ruleId, "local:auto-retire")).get()).toBeUndefined();
+    expect(retired).toEqual([{ ruleId: "local:auto-retire", removedFromLibrary: false }]);
+    expect(getLibraryRule(db, "local:auto-retire")).toBeDefined();
+    expect(db.select().from(ruleCatalogIdentities).where(eq(ruleCatalogIdentities.ruleId, "local:auto-retire")).get()).toBeDefined();
     expect(db.select().from(ruleAttachments).where(eq(ruleAttachments.sourceId, "local:auto-retire")).all()).toEqual([]);
+    expect(recordedRepositoryRules(db, ctx.repositoryKey).map(rule => rule.ruleId)).toContain("local:auto-retire");
+    const linkedCatalog = recordedRuleCatalog(installed, ctx.repositoryKey, recordedRuleFiles(db, installed, { repositoryKey: ctx.repositoryKey }));
+    expect(loadCheckoutRuleSet(db, linkedCatalog, linkedContext, RUNNING, []).rulesFor("a.py").some(rule => rule.document.rule.id === "local:auto-retire")).toBe(true);
 
     // `rule_settings` must be preserved and apply to the `.rerail/rules/` copy!
     const keptSetting = db.select().from(ruleSettings).where(eq(ruleSettings.targetId, "local:auto-retire")).get();

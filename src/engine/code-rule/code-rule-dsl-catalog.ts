@@ -14,6 +14,7 @@ import { worktreeRuleCatalog } from "../catalog/worktree-pack.js";
 import { sessionRuleCatalog } from "../catalog/packs-file/checkout-packs.js";
 import { RecordedRuleCache } from "../catalog/repository-rules/recorded-rules.js";
 import { physicalPath } from "../catalog/checkout-control.js";
+import { checkoutRecords } from "../catalog/checkouts/checkout-removal.js";
 import { CheckoutOwners, type CheckoutOwner } from "../catalog/checkout-owner.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../storage/database.js";
 import { reportQuarantinedRule, type QuarantinedRule } from "../catalog/rule-quarantine.js";
@@ -823,6 +824,7 @@ export class CheckoutCatalogs {
   readonly #listedPacks: boolean;
   readonly #capabilities: CodeRuleCapabilities;
   readonly #entries = new Map<string, CheckoutEntry>();
+  readonly #stopFollowingRemovals: () => void;
   readonly #recordedCheckoutsVersion: () => string;
   readonly #recorded: RecordedCheckouts;
   readonly #configurationVersion: () => string;
@@ -832,7 +834,7 @@ export class CheckoutCatalogs {
   /**
    * `options.ruleCatalog` fixes the installed packs; without it each read follows them (`loadRuleCatalog`). Either way a
    * checkout's own rules are added to its catalog, and, unless `options.listedPacks` is false, the packs its
-   * `.rerail/packs.json` keeps in the repository (`sessionRuleCatalog`): a scan chooses its packs itself.
+   * `.rerail` configuration keeps in the repository (`sessionRuleCatalog`): a scan chooses its packs itself.
    */
   constructor(databasePath: string = defaultRerailDatabasePath(), options: {
     database?: RerailDatabase;
@@ -852,6 +854,12 @@ export class CheckoutCatalogs {
     this.#recorded = recordedCheckoutsReader(this.database);
     this.#configurationVersion = ruleConfigurationVersionReader(this.database);
     this.#recordedRules = new RecordedRuleCache(this.database);
+    const stopEntries = checkoutRecords(this.#entries);
+    const stopSpellings = this.#recorded.followRemovals();
+    this.#stopFollowingRemovals = () => {
+      stopEntries();
+      stopSpellings();
+    };
   }
 
   /**
@@ -1047,6 +1055,7 @@ export class CheckoutCatalogs {
 
   close(): void {
     this.#closed = true;
+    this.#stopFollowingRemovals();
     this.#entries.clear();
     if (this.#ownsDatabase) this.database.$client.close();
   }
