@@ -2016,6 +2016,11 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   async #ingestInSession(
     state: RuntimeSessionState, event: Exclude<AdapterEvent, { kind: "session-start" }>, yields: boolean, signal: AbortSignal | undefined, waits: EventWaits | undefined,
   ): Promise<void> {
+    // A session's end is about to tear the session down: do not claim ownership, schedule queued scans, or refresh rules.
+    if (event.kind === "session-end") {
+      await this.#ingestEventWork(state, state.codeRuleBridge, event, yields, signal, undefined, waits);
+      return;
+    }
     this.#writeOwedClaim(state);
     this.#scheduleAuditRequests(state.descriptor.sessionId);
     // Its conversation rules, the `.rerail` ones that read tool calls among them, wait for their files' readings too.
