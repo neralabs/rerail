@@ -62,6 +62,7 @@ describe("NativeSessionServer request boundary", () => {
       const client = catalog.database.$client;
       const version = client.pragma("data_version", { simple: true });
       await server.handle({ ...session, operation: "ingest", event: { kind: "user-prompt", sessionId: "s", eventId: "p", text: "hi" } });
+      expect(client.prepare("SELECT kind FROM events WHERE session_id = 's' AND event_id = 'p'").pluck().get()).toBe("user-prompt");
       expect(client.pragma("data_version", { simple: true })).toBe(version);
       await server.close();
       expect(client.open).toBe(false);

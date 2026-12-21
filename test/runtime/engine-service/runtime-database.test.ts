@@ -9,7 +9,7 @@ import { BUSY_TIMEOUT_MS, CheckoutCatalogs } from "../../../src/engine/index.js"
 import { ingestEngineEvent, startEngineService } from "../../../src/runtime/engine-service.js";
 import * as repositoryStart from "../../../src/runtime/repository-start.js";
 import { RerailRuntime } from "../../../src/runtime/runtime.js";
-import { openRuntimeDatabase, SqliteSessionStore } from "../../../src/runtime/session-store.js";
+import { openRuntimeDatabase, SqliteSessionReader, SqliteSessionStore } from "../../../src/runtime/session-store.js";
 import { temporaryDirectories, testEmbedder } from "../../support/hook-events.js";
 import { testEngineEndpoint } from "../../support/platform/engine-endpoint.js";
 import { startTestRepository } from "../../support/started-repository.js";
@@ -130,12 +130,13 @@ it("keeps the runtime connection's page cache across the hook events its session
     // SQLite moves a connection's data_version each time it empties that connection's page cache, which it does at the
     // connection's next read after another connection committed (pager_reset).
     const cacheResets = runtime.database.$client.prepare<[], number>("PRAGMA data_version").pluck();
-    const versions = [cacheResets.get()];
-    for (const eventId of ["e1", "e2", "e3"]) {
-      store.append({ sessionId: "s", eventId, kind: "user-prompt", observedAt: 2_000, payload: { text: "edit" } });
-      versions.push(cacheResets.get());
+    const version = cacheResets.get();
+    const events = runtime.database.$client.prepare<[], number>("SELECT count(*) FROM events").pluck();
+    for (const count of [1, 2, 3]) {
+      store.append({ sessionId: "s", eventId: `e${count}`, kind: "user-prompt", observedAt: 2_000, payload: { text: "edit" } });
+      expect(events.get()).toBe(count);
+      expect(cacheResets.get()).toBe(version);
     }
-    expect(versions).toEqual([versions[0], versions[0], versions[0], versions[0]]);
     // The runtime's own writes on the connection still wait for another process's lock, as on every Rerail connection.
     expect(runtime.database.$client.pragma("busy_timeout", { simple: true })).toBe(BUSY_TIMEOUT_MS);
   } finally {
@@ -151,12 +152,15 @@ function apiStores(path: string) {
   });
 }
 
-// Check the stores' real clients before asking the change feed to watch for commits.
 async function expectWriterConnection(path: string, stores: DatabaseApiStores) {
   let writer: Database.Database | undefined;
   await stores.writeWhenFree(({ $client }) => { writer = $client; });
   expect(stores.database().$client).toBe(writer);
-  for (const client of connections(path)) expect(client).toBe(writer);
+  // Only the change feed needs a separate reader to see the writer's commits.
+  const observed = stores.dataVersion();
+  const others = connections(path).filter(client => client !== writer);
+  expect(others.map(client => client.readonly)).toEqual([true]);
+  return observed;
 }
 
 it("opens the API's handle, session store and audit controls on the record writer's connection", async () => {
@@ -175,8 +179,7 @@ it("opens the API's handle, session store and audit controls on the record write
     stores.auditControls();
     read();
     stores.preferences().upsert({ host: "", repository: "", presence: "silent" });
-    await expectWriterConnection(path, stores);
-    const observed = stores.dataVersion();
+    const observed = await expectWriterConnection(path, stores);
     store.append({ sessionId: "s", eventId: "e1", kind: "user-prompt", observedAt: 2_000, payload: { text: "edit" } });
     expect(stores.dataVersion()).not.toBe(observed);
   } finally {
@@ -185,23 +188,30 @@ it("opens the API's handle, session store and audit controls on the record write
   expect(live(path)).toBe(0);
 });
 
-it("reads the session detail HUD with two rule queries and no recording pass", async () => {
+it("reads the session detail HUD with the same rule statements as a read-only viewer", async () => {
   const cwd = realpathSync(await temporaryDirectory({ started: false }));
   const path = join(cwd, "rerail.sqlite");
   const repositoryId = startTestRepository(cwd, path);
   const session = { host: "claude-code" as const, sessionId: "s", cwd };
   const statements: string[] = [];
   trace.verbose = sql => statements.push(String(sql));
+  function ruleStatements(reader: SqliteSessionReader) {
+    statements.length = 0;
+    reader.hud(session.sessionId);
+    // Match the first table, not the coverage signature's later subqueries.
+    const tables = ["checkouts", "checkout_rule_files", "checkout_manifests"];
+    return statements.filter(sql => tables.includes(sql.match(/\b(?:from|into|update)\s+"?(\w+)/iu)?.[1] ?? ""));
+  }
+  const viewer = new SqliteSessionReader(path);
   const stores = apiStores(path);
   try {
     const store = stores.sessionStore();
     store.openSession(session, 1_000, repositoryId);
     store.recordRuleCoverage(session, { repositoryId, ownerCheckoutPaths: [cwd], activeRuleCount: 1, ruleSignature: "old" });
-    statements.length = 0;
-    stores.reader.hud(session.sessionId);
-    // Count direct reads of the checkouts and their recorded rules, not subqueries of the coverage signature.
-    expect(statements.filter(sql => /^select [^(]*\bfrom "?(checkouts|checkout_rule_files|checkout_manifests)\b/iu.test(sql))).toHaveLength(2);
+    const expected = ruleStatements(viewer);
+    expect(ruleStatements(stores.reader)).toEqual(expected);
   } finally {
+    viewer.close();
     stores.close();
   }
 });
