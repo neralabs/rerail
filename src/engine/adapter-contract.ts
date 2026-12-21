@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "./node/crypto.js";
 import { steers, type RuleMode } from "./catalog/rule-mode.js";
 import type { Shell } from "./command-line.js";
 import type { ReportedPreimage } from "./code-rule/tool-result/reported-preimage.js";

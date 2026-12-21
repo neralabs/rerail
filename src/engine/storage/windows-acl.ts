@@ -11,7 +11,7 @@
  * sets a records folder's ACL, or one of a folder in it, runs with `/l`: where another account has put a junction or a
  * symbolic link in place of that folder, it reads or changes that link's own ACL, never the one of what it points to.
  */
-import { randomUUID } from "node:crypto";
+import { randomUUID } from "../node/crypto.js";
 import { readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";

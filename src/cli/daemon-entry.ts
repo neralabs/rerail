@@ -4,6 +4,7 @@
  * may not import.
  */
 import { join } from "node:path";
+import Database from "better-sqlite3";
 import { PACKAGE_ROOT } from "../engine/package-root.js";
 import { defaultRerailHome, STATUS_LINES_FOLDER } from "../engine/storage/rerail-home.js";
 import { startGitWithoutCopying } from "../engine/git-start.js";
@@ -48,6 +49,9 @@ startGitInThread();
 // other machines only: it then serves this one (`serveRerailDaemon`). Claude Code's status line on Windows still starts
 // Node, which asks the daemon, so no status lines are kept there.
 try {
+  // Load the native binding before the daemon takes its home lock. If it fails, the launcher can repair it and
+  // start again under the same start lock. An in-memory open touches no file in the home.
+  new Database(":memory:").close();
   await runHomeDaemon(process.argv.slice(2), {
     codingAgents: () => codingAgentStates(registrationRoot(defaultRerailHome(), PACKAGE_ROOT), codingAgentHome()),
     // The hook failure log, where `rerail status` says which events the daemon checked late.
