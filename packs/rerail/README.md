@@ -5,7 +5,7 @@ written down (REVIEW.md, CONTEXT.md, `src/README.md`, `docs/`) and has broken be
 repository with `.rerail` rule files or `packs/*/pack.json`; it is a `repository` pack, added for the whole repository (see
 `docs/rule-packs.md`).
 
-The pack ships 84 rules: 48 in Steer mode, which steer the coding agent in the session, and 36 in Log mode, which only
+The pack ships 85 rules: 48 in Steer mode, which steer the coding agent in the session, and 37 in Log mode, which only
 record. A Steer rule matches nothing on `main` today. A rule is in Log when code the maintainers merged still breaks
 it, when the place the code should use does not exist yet, or when it should run a while before it steers. Each Log
 rule's Gaps say which, and what has to land before it can steer. Every rule is a code rule but
@@ -106,6 +106,7 @@ rules, whose files are under `.github/`, come from a copy of the tree. Live chec
 | Testing | `rerail-test-no-wall-clock-ratio` | Wall-clock elapsed-time or timing-ratio assertions in tests | Steer |
 | Testing | `rerail-test-use-stub-user-home` | Direct `HOME` or `USERPROFILE` env stubbing in tests instead of `stubUserHome` | Steer |
 | Code hygiene | `rerail-no-todo-comments` | `TODO`, `FIXME`, `XXX`, `TO-DO` and `TO DO` deferred-work comments in TypeScript, JavaScript and Rust | Steer |
+| Code hygiene | `rerail-test-no-duplicate-blocks` | Runs of 10 or more duplicated implementation lines within or across `src/` files | Log |
 
 ## Rule details
 
@@ -929,3 +930,20 @@ History: Built on the parenthesized `// TODO(PR …)` comments in `journeys/supp
 
 Gaps: 0 matches across the repository. Misses a bare marker followed by one of the prose-about-markers nouns used as a
 verb (such as `// TODO comment out this branch`) and non-code files (`packs/`, `forest/`, Markdown).
+
+### `rerail-test-no-duplicate-blocks`
+
+Flags runs of 10 or more counted implementation lines under `src/` (`*.ts`, `*.tsx`, `*.js`, `*.mjs`, `*.cjs`,
+excluding declaration files, generated files, fixtures and tests) whose whitespace-normalized text appears again in the
+same file or in another file in scope. Uses `clone_line` and `@window_key` across a `cross_file staged` key table so
+re-indented copies or copies with added blank lines or comments still match, and reports each copy once at its first
+duplicated line while listing the other copies' locations. Windows with fewer than 4 implementation lines (such as
+import lists, type declarations, case labels and data tables), windows touching lines inside a multi-line template
+literal (such as inline worker source strings), and migration step `up` methods pass.
+
+History: Built on #1547's duplicated helper blocks between `src/engine/rr/rr-edit-checks.ts` and
+`src/engine/rr/rr-local-checks.ts`. Rewritten with binary-doubled per-line logic sums (`sum2`/`sum4`/`sum8`/`sum10`)
+and staged cross-file window keys on engine `0.3.1`, and verified against `packs/rerail/upstream/rerail-test/`.
+
+Gaps: Log because 17 legacy duplicate copies across 11 files remain under `src/` today. Catches exact normalized Type-1
+copies; copies that rename identifiers or reorder statements wait on Type-2 / Type-3 clone primitives.
