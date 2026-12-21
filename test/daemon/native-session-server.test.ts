@@ -549,9 +549,9 @@ describe("NativeSessionServer request boundary", () => {
     await vi.waitFor(() => expect(of).toHaveBeenCalledTimes(1), { timeout: 10_000 });
   });
 
-  // The daemon's close closes this server. Over a settings table the daemon cannot read (a damaged page; here the column
-  // the read names is gone), each session's end, which reads the settings on its own path, fails there.
-  it("closes every session and answers their held asks when each session's end fails on its settings read", async () => {
+  // The daemon's close closes this server. Over a table the daemon cannot read during close (a damaged page; here the
+  // column `interruptRepositoryAudit` reads is gone), each session's end fails there, and close still tears down its evaluator.
+  it("closes every session and answers their held asks when each session's end fails on its close read", async () => {
     root = await mkdtemp(join(tmpdir(), "rerail-native-server-"));
     vi.stubEnv("RERAIL_HOME", join(root, "home"));
     const databasePath = join(root, "rerail.sqlite");
@@ -573,7 +573,7 @@ describe("NativeSessionServer request boundary", () => {
     const said = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     const later = new Database(databasePath);
     try {
-      later.exec("ALTER TABLE audit_settings RENAME COLUMN settings_json TO settings_json_next");
+      later.exec("ALTER TABLE repository_audits RENAME COLUMN status TO status_next");
       expect(answered).toEqual([]);
 
       await expect(opened.close()).resolves.toBeUndefined();
