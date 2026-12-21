@@ -142,6 +142,60 @@ it.each([
   }
 });
 
+it.each(["queued", "evaluating", "failing its check", "waiting for the batch", "failing its send"])(
+  "steers the surviving line when a log audit arrives while the edit is %s", async phase => {
+    const root = await realpath(await temporaryDirectory());
+    const edit = { path: "a.py", language: "python", previousText: "a = 1\n", generatedText: "a = 1\nx = NEEDLE\n" } as const;
+    const other = { ...edit, previousText: edit.generatedText, generatedText: `e = NEEDLE\n${edit.generatedText}` };
+    const queued: SteerMetadata[] = [];
+    let logged: Promise<unknown> | undefined;
+    const log = () => enforcer.auditGeneratedEdits("overlap", { revision: 2, mode: "log", checkpoints: ["edit"], edits: [other] });
+    const enforcer = new NativeCodeRuleEnforcer(needleCatalog(), {
+      workspaceRoot: root, scope: "ai-output", mode: "steer",
+      steerDelivery: {
+        async requestSteer(_session, _delivery, _content, metadata) {
+          if (phase === "failing its send" && metadata?.revision === 1) {
+            await log();
+            throw new Error("send failed");
+          }
+          queued.push(metadata!);
+        },
+      },
+    });
+    try {
+      await enforcer.openWorkspace("overlap");
+      pump.held = Promise.withResolvers<void>();
+      await writeFile(join(root, edit.path), edit.generatedText);
+      // The clean file finishes the batch, so retrying just the last edit cannot recover a.py.
+      await enforcer.auditGeneratedEdits("overlap", { revision: 1, checkpoints: ["edit"], edits: [edit, { ...edit, path: "b.py", generatedText: "b = 2\n" }] });
+      await writeFile(join(root, edit.path), other.generatedText);
+      if (phase === "queued") await log();
+      else if (phase !== "failing its send") {
+        const apply = vi.spyOn(loadNativeBinding().CodeRuleDslWorkspace.prototype, "tryApply");
+        if (phase === "waiting for the batch") apply.mockReturnValueOnce(null);
+        apply.mockImplementationOnce(() => {
+          logged = log();
+          if (phase === "failing its check") throw new Error("check failed");
+          return null;
+        });
+      }
+      pump.held.resolve();
+      await enforcer.settleGeneratedEdits();
+      await logged;
+      enforcer.turnEnded();
+      await enforcer.settleGeneratedEdits();
+      expect(queued).toMatchObject([{ revision: 2, generatedEdit: { violations: [
+        { ruleId: "test:needle", path: "a.py", span: { startLine: 2, startColumn: 4 } },
+      ] } }]);
+    } finally {
+      pump.held?.resolve();
+      pump.held = undefined;
+      vi.restoreAllMocks();
+      await enforcer.close();
+    }
+  },
+);
+
 // A second writer inserts `e = NEEDLE` above the agent's lines. The first reading of the rules after the drop
 // owes the agent its surviving line, even when the reading comes from a log audit rather than the next write.
 it.each([
