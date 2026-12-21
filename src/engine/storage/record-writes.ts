@@ -7,7 +7,8 @@
  * Here a write runs at once when the lock is free and nothing waits before it, as before; when the lock is held it
  * waits in memory, in order, behind every write made before it, and the writes are made once a worker thread
  * (`waitForWriteLock`) finds the lock given back. One writer per database file in a process, whatever store calls it, so
- * writes commit in the order they were made: an audit never lands before the session row it names.
+ * writes commit in the order they were made: an audit never lands before the session row it names. It writes on the
+ * process's one connection to the file, which the stores that read there share (`borrowConnection`).
  *
  * What a waiting write cannot have: a caller that needs its result or its failure. A write made at once throws as
  * before; one made later reports its failure on stderr, as `CodeRuleEnforcer` reports a record it could not make.
@@ -18,7 +19,7 @@
  */
 import { resolve } from "node:path";
 import Database from "better-sqlite3";
-import { BUSY_TIMEOUT_MS, openSqliteDatabase, type RerailDatabase } from "./database.js";
+import { BUSY_TIMEOUT_MS, openRerailDatabase, openSqliteDatabase, type DatabaseConnection, type RerailDatabase } from "./database.js";
 import { isBusy } from "./sqlite-wal.js";
 import { apartFromLockWaits, busyPauseMs, waitForWriteLock } from "./write-lock-wait.js";
 
@@ -79,6 +80,59 @@ const writers = new Map<string, FileRecordWriter>();
 /** Who hears this process's record writes commit, by database file (`onRecordsWritten`). */
 const written = new Map<string, Set<() => void>>();
 
+/** This process's connection to each database file, with how many borrow it (`borrowConnection`). */
+// not checkout-keyed: database files, each entry removed with its last borrower's close.
+const connections = new Map<string, { readonly database: RerailDatabase; users: number; checked: boolean }>();
+
+/** A borrow of this process's connection to one database file, until its `close`. */
+export type BorrowedConnection = DatabaseConnection;
+
+/**
+ * Borrows this process's one connection to the database at `path`, the record writer's, until `close`; the last close
+ * closes it. Connections are keyed by `resolve(path)` rather than the real path, so a symlink or a different letter
+ * case can open a second connection to the same file. Each SQLite connection has a page cache of its own, which it
+ * empties whole at its next read once another connection committed (WAL), and keeps across its own commits. The record
+ * writer commits each hook event, so a store that reads on this connection (a runtime's, `openRuntimeDatabase`) still
+ * holds the pages the event did not change, where on a connection of its own it read them from the file again after
+ * every event.
+ *
+ * `"checked"` asks for a file checked and brought to this build's schema, as `openRerailDatabase` opens it; `"as-is"`
+ * opens it as `openSqliteDatabase` does, for a process that only records, as a hook's steer receipt. A connection
+ * opened as-is has the file checked on a connection of its own at the first borrow that asks for it.
+ */
+export function borrowConnection(path: string, schema: "checked" | "as-is" = "checked"): BorrowedConnection {
+  const key = resolve(path);
+  const entry = connectionTo(key, schema);
+  entry.users += 1;
+  let closed = false;
+  return {
+    database: entry.database,
+    close() {
+      if (closed) return;
+      closed = true;
+      entry.users -= 1;
+      if (entry.users !== 0) return;
+      connections.delete(key);
+      entry.database.$client.close();
+    },
+  };
+}
+
+function connectionTo(key: string, schema: "checked" | "as-is"): { readonly database: RerailDatabase; users: number; checked: boolean } {
+  const checked = schema === "checked";
+  const entry = connections.get(key);
+  if (entry === undefined) {
+    const opened = { database: checked ? openRerailDatabase(key) : openSqliteDatabase(key), users: 0, checked };
+    connections.set(key, opened);
+    return opened;
+  }
+  if (checked && !entry.checked) {
+    openRerailDatabase(key).$client.close();
+    entry.checked = true;
+  }
+  return entry;
+}
+
 /**
  * Calls `listener` each time a record write of this process commits to the database at `path`, made at once or after a
  * wait for the lock, once its transaction has committed; returns the call that stops it. The daemon's change feed hears
@@ -136,7 +190,7 @@ class FileRecordWriter {
   readonly #ended: () => void;
   readonly #waiting: WaitingWrite[] = [];
   readonly #settled: Array<() => void> = [];
-  #database: RerailDatabase | undefined;
+  #borrowed: BorrowedConnection | undefined;
   #users = 0;
   #waitingBytes = 0;
   #dropped = 0;
@@ -178,15 +232,18 @@ class FileRecordWriter {
   }
 
   #connection(): RerailDatabase {
-    if (this.#database === undefined) {
-      const database = openSqliteDatabase(this.#path);
-      // A busy lock answers at once: the write waits in memory instead of on this thread.
-      database.$client.pragma("busy_timeout = 0");
-      const statement = (text: string): Database.Statement => database.$client.prepare(text);
-      this.#transaction = { begin: statement("BEGIN IMMEDIATE"), commit: statement("COMMIT"), rollback: statement("ROLLBACK") };
-      this.#database = database;
+    if (this.#borrowed === undefined) {
+      const borrowed = borrowConnection(this.#path, "as-is");
+      try {
+        const statement = (text: string): Database.Statement => borrowed.database.$client.prepare(text);
+        this.#transaction = { begin: statement("BEGIN IMMEDIATE"), commit: statement("COMMIT"), rollback: statement("ROLLBACK") };
+      } catch (error) {
+        borrowed.close();
+        throw error;
+      }
+      this.#borrowed = borrowed;
     }
-    return this.#database;
+    return this.#borrowed.database;
   }
 
   #write(write: RecordWrite, bytes: number): void {
@@ -201,12 +258,44 @@ class FileRecordWriter {
 
   /**
    * True once `write` is made in one immediate transaction, and its listeners told (`onRecordsWritten`); false when the
-   * lock was held, before any statement ran. Other failures roll it back and throw. The transaction's statements are
-   * prepared once per connection. The begin never meets this writer's own lock wait taking the lock to learn it is free
-   * (`apartFromLockWaits`).
+   * lock was held, before `write` ran. Other failures roll it back and throw. The transaction's statements are
+   * prepared once per connection. The writer saves the connection's current wait, uses `lockWaitMs` for this write and
+   * restores the prior wait even if the write fails. SQLite sets the wait when it prepares `PRAGMA busy_timeout`, so
+   * the writer prepares each setting anew. While a store's transaction is open on the shared connection, the write
+   * waits as for a held lock, so it commits after that transaction and never inside it.
    */
-  #makeNow(write: RecordWrite): boolean {
+  #makeNow(write: RecordWrite, lockWaitMs = 0): boolean {
     const database = this.#connection();
+    const client = database.$client;
+    if (client.inTransaction) return false;
+    const previousWaitMs = Number(client.pragma("busy_timeout", { simple: true }));
+    client.pragma(`busy_timeout = ${String(lockWaitMs)}`);
+    let made = false;
+    let writeFailed = false;
+    let restoreError: unknown;
+    try {
+      made = this.#madeInTransaction(write, database);
+    } catch (error) {
+      writeFailed = true;
+      throw error;
+    } finally {
+      try {
+        client.pragma(`busy_timeout = ${String(previousWaitMs)}`);
+      } catch (error) {
+        if (!writeFailed) restoreError = error;
+      }
+      if (made) tellWritten(this.#path);
+    }
+    if (restoreError !== undefined) throw restoreError;
+    return made;
+  }
+
+  /**
+   * `write` in one immediate transaction: false when another connection holds the lock, before any statement of it ran;
+   * other failures roll it back and throw. The begin never meets this writer's own lock wait taking the lock to learn it
+   * is free (`apartFromLockWaits`).
+   */
+  #madeInTransaction(write: RecordWrite, database: RerailDatabase): boolean {
     const transaction = this.#transaction!;
     try {
       apartFromLockWaits(this.#path, () => transaction.begin.run());
@@ -221,7 +310,6 @@ class FileRecordWriter {
       if (database.$client.inTransaction) transaction.rollback.run();
       throw error;
     }
-    tellWritten(this.#path);
     return true;
   }
 
@@ -300,9 +388,9 @@ class FileRecordWriter {
   }
 
   /** As `#makeNow`, a failure other than the lock reported rather than thrown: its caller has moved on. */
-  #makeReported(write: RecordWrite): boolean {
+  #makeReported(write: RecordWrite, lockWaitMs = 0): boolean {
     try {
-      return this.#makeNow(write);
+      return this.#makeNow(write, lockWaitMs);
     } catch (error) {
       process.stderr.write(`rerail: record write failed: ${messageOf(error)}\n`);
       return true;
@@ -327,8 +415,8 @@ class FileRecordWriter {
     this.#lockWait?.abort();
     this.#lockWait = undefined;
     if (this.#waiting.length > 0) this.#makeWaitingOnThisThread();
-    this.#database?.$client.close();
-    this.#database = undefined;
+    this.#borrowed?.close();
+    this.#borrowed = undefined;
     this.#transaction = undefined;
   }
 
@@ -348,14 +436,8 @@ class FileRecordWriter {
    * asked `BUSY_TIMEOUT_MS` ago or more gets one try, so this thread never waits that bound twice for the same writes.
    */
   #makeOnThisThread(): void {
-    const client = this.#connection().$client;
     const waitMs = Math.max(0, Math.ceil(this.#waiting[0]!.deadline - performance.now()));
-    client.pragma(`busy_timeout = ${String(waitMs)}`);
-    try {
-      while (this.#waiting.length > 0 && this.#makeReported(this.#waiting[0]!.write)) this.#shiftWaiting();
-    } finally {
-      client.pragma("busy_timeout = 0");
-    }
+    while (this.#waiting.length > 0 && this.#makeReported(this.#waiting[0]!.write, waitMs)) this.#shiftWaiting();
   }
 }
 
