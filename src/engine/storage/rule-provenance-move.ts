@@ -38,9 +38,11 @@
  */
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Worker } from "node:worker_threads";
 import Database from "better-sqlite3";
+import { ENTRY_POINTS, PACKAGE_ROOT } from "../package-root.js";
 import { openRerailDatabase, openSqliteDatabase, type RerailDatabase } from "./database.js";
 import { RULE_PROVENANCE_STEP } from "./migrations.js";
 
@@ -428,14 +430,10 @@ function sayLeftAsItIs(path: string, auditIds: readonly string[]): void {
   }
 }
 
-/**
- * The worker beside this module (`rule-provenance-move-worker.ts`): its JavaScript as the package ships it, or, where
- * this module runs from its TypeScript source as the tests run it, that source through `tsx`.
- */
+/** The compiled worker stays under dist/engine/storage even when this module runs inside the daemon bundle. */
 function moveWorker(data: MoveWorkerData): Worker {
-  const fromSource = new URL(import.meta.url).pathname.endsWith(".ts");
-  const entry = new URL(`./rule-provenance-move-worker.${fromSource ? "ts" : "js"}`, import.meta.url);
-  return new Worker(entry, { workerData: data, ...(fromSource ? { execArgv: ["--import", "tsx"] } : {}) });
+  if (!import.meta.url.endsWith(".ts")) return new Worker(join(PACKAGE_ROOT, ENTRY_POINTS.ruleProvenanceMoveWorker), { workerData: data });
+  return new Worker(new URL("./rule-provenance-move-worker.ts", import.meta.url), { workerData: data, execArgv: ["--import", "tsx"] });
 }
 
 /** How many audits `worker` moved, once it ends; what it threw, when it fails. */

@@ -86,8 +86,8 @@ function unrepairable(prefix: string, abi: NodeAbi, detail: string): Error {
 /**
  * Probe the SQLite binding the daemon will load, rebuild it for the running Node when it fails, and re-probe.
  *
- * Runs in the launcher, before the daemon process exists: `rerail daemon start`, and the autostart it spawns, can then
- * report an unrepairable binding to whoever ran them instead of leaving the daemon to fail in `daemon.log`.
+ * The updater checks this before switching versions. A launcher checks it after a daemon exits early, so an
+ * incompatible binding can be repaired and an unrepairable one reported to the caller.
  */
 export async function ensureSqlite(packageRoot: string, options: SqliteRepairOptions = {}): Promise<SqliteRepairResult> {
   const executable = options.executable ?? process.execPath;

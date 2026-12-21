@@ -8,6 +8,7 @@ import { promisify } from "node:util";
 import { queryObjects } from "node:v8";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { stubDaemonRequest } from "../runtime/support/daemon-request.js";
 import { z } from "zod";
 import type { RerailDaemon } from "../../src/daemon/index.js";
 import { DeliveryWait } from "../../src/daemon/delivery-wait.js";
@@ -594,7 +595,6 @@ describe("native sessions at rest", () => {
   afterEach(async () => {
     await closeNativeTestDaemons();
     vi.useRealTimers();
-    vi.unstubAllGlobals();
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
     for (const path of directories.splice(0)) await removeFolder(path);
@@ -612,7 +612,7 @@ describe("native sessions at rest", () => {
     // The daemon's HTTP route, in process: each request reaches the server with its connection's signal.
     const route: (input: unknown, signal?: AbortSignal) => Promise<unknown> = server.handle.bind(server);
     const asked: string[] = [];
-    vi.stubGlobal("fetch", async (_url: URL, init: RequestInit) => {
+    stubDaemonRequest(async (_url: URL, init: RequestInit) => {
       const request = z.object({ operation: z.string() }).passthrough().parse(JSON.parse(String(init.body)));
       asked.push(request.operation);
       try {
