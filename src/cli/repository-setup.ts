@@ -91,7 +91,7 @@ import {
   type RecommendedPacksInput,
   type SetupCommand,
 } from "../harness/setup-screens.js";
-import { configurationProblems, repositoryConfiguration, type ConfiguredPack, type RepositoryConfiguration } from "../setup/repository-configuration.js";
+import { configurationLeftOut, configurationProblems, repositoryConfiguration, type ConfiguredPack, type RepositoryConfiguration } from "../setup/repository-configuration.js";
 import { declaredPackRuleConfigs, type DeclaredRuleConfig } from "../engine/catalog/packs-file/pack-config.js";
 import { packAttachmentFolders, PacksFileError } from "../engine/catalog/packs-file/packs-file.js";
 import { listedPackCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
@@ -1172,8 +1172,9 @@ function configuredPackLine(configured: ConfiguredPack, channel: string): Config
     const label = version === undefined ? rulePackShortName(packageName) : `${rulePackShortName(packageName)}@${version}`;
     return { label, detail: `from npm${version === undefined ? `, ${channel}` : ""}${options}`, ...folders };
   }
-  const rules = configured.ruleCount === undefined ? "can’t be read" : configured.ruleCount === 1 ? "1 rule" : `${configured.ruleCount} rules`;
-  return { label: configured.pack.path, detail: `${configured.id === undefined ? "" : `pack ${configured.id} · `}${rules}`, ...folders };
+  const rules = configured.ruleCount === undefined ? "doesn’t run" : configured.ruleCount === 1 ? "1 rule" : `${configured.ruleCount} rules`;
+  const left = configured.leftOut === undefined ? "" : ` · ${configured.leftOut.length} left out`;
+  return { label: configured.pack.path, detail: `${configured.id === undefined ? "" : `pack ${configured.id} · `}${rules}${left}`, ...folders };
 }
 
 /** Step 3a: the repository keeps its own configuration in `.rerail`; use it, or scan for packs to suggest? */
@@ -1186,6 +1187,7 @@ async function askToUseConfiguration(run: Run, repository: Repository, chosen: b
     ownRules: configuration.ownRules,
     packs: configuration.packs.map(configured => configuredPackLine(configured, configuration.channel)),
     problems,
+    leftOut: configurationLeftOut(configuration),
     ...(run.request.setupCommand === undefined ? {} : { setupCommand: run.request.setupCommand }),
   }), problems.length === 0 ? REPO_CONFIG_ANSWERS : (["scan"] as const), repository);
   if (picked.kind === "external") return externalAlreadySetUp(run, repository);

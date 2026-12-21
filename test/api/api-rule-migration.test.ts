@@ -13,9 +13,13 @@ import { DatabaseApiStores } from "../../src/api/stores.js";
 import {
   addAttachment,
   CALLER_CWD_HEADER,
+  checkoutRuleFiles,
   getLibraryRule,
+  libraryRules,
   loadRuleCatalog,
   recordCheckout,
+  ruleAttachments,
+  ruleSettings,
   setRuleSetting,
   setUpRepository,
   WORKTREE_PACK_ID,
@@ -86,8 +90,8 @@ describe("migrating and cleaning library rules through the API", () => {
     return { status: response.status, body: await response.json() as Record<string, unknown> };
   }
 
-  async function rulesResponse(): Promise<{ checkoutBranch?: string; rules: EffectiveRuleView[] }> {
-    const response = await app.request(`/api/repository/rules?${new URLSearchParams({ repository: repositoryKey, checkout })}`);
+  async function rulesResponse(at = checkout, repository = repositoryKey): Promise<{ checkoutBranch?: string; rules: EffectiveRuleView[] }> {
+    const response = await app.request(`/api/repository/rules?${new URLSearchParams({ repository, checkout: at })}`);
     expect(response.status).toBe(200);
     return (await response.json()) as { checkoutBranch?: string; rules: EffectiveRuleView[] };
   }
@@ -266,6 +270,9 @@ describe("migrating and cleaning library rules through the API", () => {
   });
 
   it("auto-retires a matching merged local copy during GET /api/repository/rules once committed on main", async () => {
+    const linked = join(root, "before-merge");
+    execFileSync("git", ["worktree", "add", "-q", "-b", "before-merge", linked], { cwd: checkout, stdio: "ignore" });
+    recordCheckout(stores.database(), linked, "person");
     setRuleSetting(stores.database(), {
       owner: { kind: "repository", repositoryKey },
       folder: "",
@@ -280,12 +287,15 @@ describe("migrating and cleaning library rules through the API", () => {
     const moved = await post(`/api/library-rules/${encodeURIComponent(RULE_ID)}/move`, { checkout });
     expect(moved.status).toBe(200);
 
+    const legacyRows = stores.database().select().from(libraryRules).all();
+    const settings = stores.database().select().from(ruleSettings).all();
+
     // Before committing on main, GET /api/repository/rules keeps the local fallback copy.
     const beforeCommit = await rulesForCheckout();
     expect(beforeCommit[0]!.hasLocalFallback).toBe(true);
     expect(getLibraryRule(stores.database(), RULE_ID)).toBeDefined();
 
-    // After committing `.rerail/rules` to `main`, GET /api/repository/rules retires the matching local copy automatically.
+    // Main's matching copy must be recorded before retirement: the older linked worktree has no rule file of its own.
     execFileSync("git", ["add", ".rerail/rules"], { cwd: checkout, stdio: "ignore" });
     execFileSync("git", ["commit", "-q", "-m", "commit rule on main"], { cwd: checkout, stdio: "ignore" });
 
@@ -294,7 +304,48 @@ describe("migrating and cleaning library rules through the API", () => {
     expect(afterCommit[0]!.source.packId).toBe(WORKTREE_PACK_ID);
     expect("hasLocalFallback" in afterCommit[0]!).toBe(false);
     expect(afterCommit[0]!.mode).toBe("log");
-    expect(getLibraryRule(stores.database(), RULE_ID)).toBeUndefined();
+    expect(stores.database().select().from(libraryRules).all()).toEqual(legacyRows);
+    expect(stores.database().select().from(ruleSettings).all()).toEqual(settings);
+    expect(stores.database().select().from(ruleAttachments).all()).toEqual([]);
+    expect(stores.database().select().from(checkoutRuleFiles).all()).toContainEqual(expect.objectContaining({
+      checkoutPath: checkout, ruleId: RULE_ID,
+    }));
+
+    expect(existsSync(join(linked, ".rerail", "rules"))).toBe(false);
+    const shared = (await rulesResponse(linked)).rules;
+    expect(shared).toHaveLength(1);
+    expect(shared[0]).toMatchObject({ rule: { id: RULE_ID }, source: { packId: WORKTREE_PACK_ID }, mode: "log" });
+    expect("hasLocalFallback" in shared[0]!).toBe(false);
+  });
+
+  it("does not retire a fallback using an unrelated repository's matching recorded file", async () => {
+    const moved = await post(`/api/library-rules/${encodeURIComponent(RULE_ID)}/move`, { checkout });
+    expect(moved.status).toBe(200);
+    execFileSync("git", ["add", ".rerail/rules"], { cwd: checkout, stdio: "ignore" });
+    execFileSync("git", ["commit", "-q", "-m", "rule on main"], { cwd: checkout, stdio: "ignore" });
+    const linked = join(root, "with-rule");
+    execFileSync("git", ["worktree", "add", "-q", "-b", "with-rule", linked], { cwd: checkout, stdio: "ignore" });
+    recordCheckout(stores.database(), linked, "person");
+
+    const other = join(root, "unrelated");
+    gitInit(other, "git@github.com:acme/unrelated.git");
+    const otherKey = recordCheckout(stores.database(), other, "person").repositoryKey;
+    mkdirSync(join(other, ".rerail", "rules"), { recursive: true });
+    const local = getLibraryRule(stores.database(), RULE_ID)!;
+    expect(local.document.kind).toBe("code");
+    writeFileSync(join(other, ".rerail", "rules", "matching.json"), JSON.stringify(local.document.rule));
+    const recorded = await app.request(`/api/repository/checkouts?${new URLSearchParams({ repository: otherKey, checkout: other })}`);
+    expect(recorded.status).toBe(200);
+    expect(stores.database().select().from(checkoutRuleFiles).all()).toContainEqual(expect.objectContaining({
+      checkoutPath: other, ruleId: RULE_ID,
+    }));
+    // Git's main tree matches, but this repository has no durable main-checkout rule to share with other worktrees.
+    await removeFolder(join(checkout, ".rerail", "rules"));
+    const attachments = stores.database().select().from(ruleAttachments).all();
+    const listed = (await rulesResponse(linked)).rules;
+    expect(listed).toContainEqual(expect.objectContaining({ rule: expect.objectContaining({ id: RULE_ID }), hasLocalFallback: true }));
+    expect(stores.database().select().from(ruleAttachments).all()).toEqual(attachments);
+    expect(getLibraryRule(stores.database(), RULE_ID)).toEqual(local);
   });
 
   it("removes local copy without force once committed on main, and reports detachedOnly when another repo still uses the rule", async () => {

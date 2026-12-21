@@ -93,6 +93,7 @@ import { commandUsage, hasHelpFlag, writeCommandUsage } from "./usage/usage.js";
 import { KEEP_DATA, REMOVE_EVERYTHING, UNINSTALL_ANSWERS } from "../harness/rerail-commands.js";
 import { checkSetupAnswer, parseCodingAgents, runSetup, runSetupStep, setupAgents, setupPacks, startRerailStep, type DashboardDaemon, type DashboardPage, type SetupEnvironment, type SetupRequest } from "./repository-setup.js";
 import { npmPackStore, packsLeftOutByCore, type PackStore, type PackVersion } from "../setup/rule-pack-store.js";
+import { PACK_REFRESH_FOLDER } from "../engine/catalog/migration/installed-pack-refresh-state.js";
 import { setUpGpuKernels } from "../setup/gpu-kernels.js";
 import { startedRepositories, workspaceStartState, type RepositorySetupIo } from "../runtime/repository-start.js";
 import { NO_AGENTS, notRunLine, renderBanner, renderInstalled, renderOnPath, SETUP_FLAGS, type DashboardLink, type SetupCommand, type SetupLane } from "../harness/setup-screens.js";
@@ -105,6 +106,7 @@ import { requireLfsContent } from "../setup/lfs-pointers.js";
 import { streamProgress } from "../runtime/progress.js";
 import { SCRUB_HINT_FILE, scrubHintOnce } from "./scrub-cli.js";
 import { migrateLibraryRulesOnRefresh } from "./migration/rule-migration-cli.js";
+import { pendingMigrationLines } from "../engine/migration/pending-migrations.js";
 import { HOOK_FAILURES_FILE } from "../engine/storage/hook-records/hook-failures.js";
 import { WAITED_START_FAILED_FILE } from "../runtime/daemon/daemon-waits.js";
 import { CURSOR_CLOUD_MARKER } from "../hosts/cursor/cursor-cloud.js";
@@ -541,6 +543,7 @@ const RERAIL_HOME_ENTRIES: readonly string[] = [
   KERNELS_STAGING_DIR,
   KERNELS_ASIDE_DIR,
   PACK_COMPILE_CHECKS_FILE,
+  PACK_REFRESH_FOLDER,
   REMOTE_CONFIG_FILE,
   REMOTE_TOKENS_FOLDER,
   MACHINE_ID_FILE,
@@ -954,6 +957,8 @@ async function refreshActiveVersion(context: SetupContext): Promise<void> {
   // Auto-retire merged local copies and print a short non-blocking notice if any custom rules remain on this computer.
   // Migration is never allowed to fail the refresh or block `rerail packs update`.
   await migrateLibraryRulesOnRefresh(context.home).catch(() => undefined);
+  // `rerail update` writes no repository's files (Decision 0797 §3): what `rerail migrate` would move is only said.
+  for (const line of pendingMigrationLines(context.home, process.cwd())) process.stdout.write(`${line}\n`);
   // After an update to a version that scrubs what it stores: once, the hint to scrub what earlier versions stored. It
   // asks the person to run a command, so it comes last, where the update's other lines cannot bury it.
   const scrubHint = scrubHintOnce(context.home);

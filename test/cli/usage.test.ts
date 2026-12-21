@@ -10,6 +10,7 @@ import { runConfigCommand } from "../../src/cli/config/config-cli.js";
 import { runEngineCommand } from "../../src/cli/engine-cli.js";
 import { runFeedbackCommand } from "../../src/cli/feedback-cli.js";
 import { runMergeAssistCommand } from "../../src/cli/merge-assist-cli.js";
+import { runMigrateCommand } from "../../src/cli/migration/migrate-cli.js";
 import { runRuleMigrationCommand } from "../../src/cli/migration/rule-migration-cli.js";
 import { runPacksCommand } from "../../src/cli/packs-cli.js";
 import { runResetCommand, runRulesCommand } from "../../src/cli/project-cli.js";
@@ -44,7 +45,6 @@ describe("usageLines", () => {
     expect(lines).toContain("rerail status");
     expect(lines).toContain("rerail daemon stop");
     expect(lines).toContain("rerail rules move [--repo <dir>] [--rule <id>] [--remove-local [--force]] [--all] [--no-prompt]");
-    expect(lines.some(line => line.includes("rerail rules migrate"))).toBe(false);
     expect(lines.every(line => line.startsWith("rerail "))).toBe(true);
     expect(new Set(lines).size).toBe(lines.length);
   });
@@ -52,11 +52,13 @@ describe("usageLines", () => {
 
 describe("commandUsage", () => {
   it.each([
-    ["rules", undefined, ["rerail rules export ", "rerail rules import ", "rerail rules show ", "rerail rules test ", "rerail rules add ", "rerail rules evidence ", "rerail rules move "]],
+    ["rules", undefined, ["rerail rules export ", "rerail rules import ", "rerail rules show ", "rerail rules test ", "rerail rules add ", "rerail rules evidence ", "rerail rules move ", "rerail rules migrate "]],
     ["rules", "export", ["rerail rules export "]],
     ["rules", "import", ["rerail rules import "]],
     ["rules", "evidence", ["rerail rules evidence "]],
     ["rules", "move", ["rerail rules move "]],
+    ["rules", "migrate", ["rerail rules migrate "]],
+    ["migrate", undefined, ["rerail migrate "]],
     ["packs", undefined, ["rerail packs [list]", "rerail packs add ", "rerail packs remove ", "rerail packs update", "rerail packs recommend ", "rerail packs calibrate "]],
     ["packs", "list", ["rerail packs [list]"]],
     ["packs", "calibrate", ["rerail packs calibrate "]],
@@ -118,6 +120,7 @@ describe("command runners handle --help and -h", () => {
     ["config resolve", "config", "resolve", flag => runConfigCommand(["resolve", flag], usage)],
     ["config install", "config", "install", flag => runConfigCommand(["install", flag], usage)],
     ["config migrate", "config", "migrate", flag => runConfigCommand(["migrate", flag], usage)],
+    ["migrate", "migrate", undefined, flag => runMigrateCommand([flag], { cwd: "/unused", out: process.stdout, env: {} })],
     ["feedback", "feedback", undefined, flag => runFeedbackCommand([flag], usage, { packageVersion: "0.0.0" })],
     ["feedback list", "feedback", "list", flag => runFeedbackCommand(["list", flag], usage, { packageVersion: "0.0.0" })],
     ["support-bundle", "support-bundle", undefined, flag => runSupportBundleCommand([flag], usage, { packageVersion: "0.0.0" })],

@@ -33,6 +33,7 @@ import type { UntakenPass } from "../engine/storage/hook-records/untaken-events.
 import { createMergeAssistService, type MergeAssistRuntime } from "../runtime/merge-assist/service.js";
 import { NativeSessionServer } from "./native-session-server.js";
 import { startCheckoutPruning, type CheckoutPruning } from "./checkout-pruning.js";
+import { startHomeRulesSync, type HomeRulesSync } from "./home-rules-sync.js";
 import { startHistorySync, type HistorySync, type HistorySyncOptions } from "./history-sync.js";
 import type { RepositoryWorktreeWalks } from "../engine/code-rule/worktree-walks.js";
 import { getRequestListener } from "@hono/node-server";
@@ -123,6 +124,8 @@ export interface RerailDaemonOptions {
   remoteSink?: false | { intervalMs: number };
   /** False keeps the hourly forgetting of removed checkouts off ({@link startCheckoutPruning}); tests may shorten its interval. */
   checkoutPruning?: false | { intervalMs: number };
+  /** False keeps the sync of the home's personal rule files with the database off ({@link startHomeRulesSync}); tests may shorten its interval. */
+  homeRulesSync?: false | { intervalMs: number };
   /** False keeps the history's sync in the background off ({@link startHistorySync}); tests may pass its period and sync. */
   historySync?: false | HistorySyncOptions;
   /** How the dashboard's change stream watches and beats; tests drive its notices and set its beat. */
@@ -760,6 +763,7 @@ export class RerailDaemon {
   readonly #mergeAssist: MergeAssistRuntime | undefined;
   #remoteSink: RemoteSinkLoop | undefined;
   #checkoutPruning: CheckoutPruning | undefined;
+  #homeRulesSync: HomeRulesSync | undefined;
   #historySync: HistorySync | undefined;
   /** What `RerailDaemonOptions.updateChecks` started, once nothing can fail the start. */
   #updateChecks: ReturnType<NonNullable<RerailDaemonOptions["updateChecks"]>> | undefined;
@@ -914,6 +918,7 @@ export class RerailDaemon {
       await daemon.#announce(remembered);
       daemon.#statusLines = options.statusLines?.(stores);
       daemon.#startCheckoutPruning();
+      daemon.#startHomeRulesSync();
       daemon.#startHistorySync();
       daemon.#startUpdateChecks();
       daemon.#startProvenanceMove();
@@ -951,6 +956,12 @@ export class RerailDaemon {
   #startCheckoutPruning(): void {
     const pruning = this.#options.checkoutPruning;
     if (pruning !== false) this.#checkoutPruning = startCheckoutPruning(this.#databasePath, pruning ?? {});
+  }
+
+  /** Once nothing can fail the start: a personal rule's file edited, or its row changed by an earlier Rerail, reaches the other. */
+  #startHomeRulesSync(): void {
+    const sync = this.#options.homeRulesSync;
+    if (sync !== false) this.#homeRulesSync = startHomeRulesSync(this.#databasePath, sync ?? {});
   }
 
   /** Once nothing can fail the start: the log's sync about every 5 s while commits wait, off the daemon's thread. */
@@ -1181,6 +1192,7 @@ export class RerailDaemon {
       await this.#provenanceMove?.done;
       // Pruning stops first: a remote sink that fails to stop must not leave a pass free to commit after close begins.
       await this.#checkoutPruning?.stop();
+      await this.#homeRulesSync?.stop();
       await this.#remoteSink?.stop();
       await closeHttpServer(this.#server);
     } finally {
