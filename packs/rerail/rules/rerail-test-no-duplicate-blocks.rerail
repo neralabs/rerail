@@ -21,8 +21,9 @@
 // - Copies that rename identifiers or reorder lines, since the match is on normalised text.
 // - Copies shorter than 10 counted lines, which would flag idiomatic boilerplate.
 //
-// Cost: every relation below has at most a few rows per counted line, and each join is on an exact counted-line
-// index, so a file takes time linear in its length. Only window keys cross between files.
+// Cost: every per-file relation below has at most a few rows per counted line and joins on an exact counted-line
+// index, so per-file window construction is linear in file length (final copy-list reporting in `copy_of` scales with
+// the number of copies sharing a duplicated key). Window keys and duplicated windows' `path:line` places cross files.
 
 // ---- 1. per file: which lines count as logic, and which are exempt --------------------------------------------
 
@@ -90,7 +91,8 @@ sum10(d, i, s) :- sum8(d, i, a), j = i + 8, sum2(d, j, b), s = a + b.
 win(d, i, k) :- sum10(d, i, s), s >= 4, clone_line(d, i, _, b, _), j = i + 9, clone_line(d, j, _, _, a),
     k = @window_key(b, a, 10).
 
-// win_n(d, k, c): document d has c windows of key k. This is all a file passes on: keys and counts, no lines.
+// win_n(d, k, c): document d has c windows of key k. Feeds the cross-file duplicate-key check; only duplicated windows
+// later stage their `path:line` places in `dup_place`.
 .decl win_n(d: doc, k: number, c: number)
 win_n(d, k, c) :- win(d, _, k), c = count : { win(d, _, k) }.
 
