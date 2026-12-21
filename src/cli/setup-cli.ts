@@ -25,7 +25,7 @@ import { INSTALLED_PACKS_DIR, installedPacksPrefix, loadRuleCatalog, packsWithRu
 import { PACK_COMPILE_CHECKS_FILE } from "../engine/catalog/pack-compile-checks.js";
 import { RR_CHILDREN_FOLDER } from "../engine/rr/rr-child-process.js";
 import { BUDGET_STOPS_FILE } from "../engine/rr/rr-over-budget.js";
-import { CONFIG_INSTALLS_DIR, MACHINE_ID_FILE, REMOTE_CONFIG_FILE, REMOTE_OUTBOX_FILE, REMOTE_TOKENS_FOLDER, STATUS_LINES_FOLDER } from "../engine/storage/rerail-home.js";
+import { CONFIG_INSTALLS_DIR, MACHINE_ID_FILE, REMOTE_CONFIG_FILE, REMOTE_OUTBOX_FILE, REMOTE_TOKENS_FOLDER, SCAN_PACKS_DIR, STATUS_LINES_FOLDER } from "../engine/storage/rerail-home.js";
 import { MAIN_INSTANCE_HOLDER_FILE } from "../engine/native/main-instance.js";
 import { INSTALLED_KERNELS_DIR, installedKernelsPrefix, KERNELS_ASIDE_DIR, KERNELS_STAGING_DIR } from "../engine/native/gpu-kernels.js";
 import { LOCKS_DIR } from "../engine/native/file-lock.js";
@@ -483,6 +483,7 @@ function installedFiles(context: SetupContext): Array<{ path: string; what: stri
     },
     { path: updater.statePath, what: "the record of the installed versions" },
     { path: installedPacksPrefix(context.home), what: "the installed rule packs", ours: name => RULE_PACK_PREFIX_ENTRIES.has(name) },
+    { path: join(context.home, SCAN_PACKS_DIR), what: "the scan's pinned rule packs", ours: name => name === LOCKS_DIR || /^[0-9a-f]{64}$/u.test(name) },
     { path: installedKernelsPrefix(context.home), what: "the installed GPU kernels", ours: name => KERNELS_PREFIX_ENTRIES.has(name) },
     // What an install of the GPU kernels that was stopped leaves beside them (`src/setup/gpu-kernels.ts`).
     ...[KERNELS_STAGING_DIR, KERNELS_ASIDE_DIR].map(name => ({
@@ -553,6 +554,7 @@ const RERAIL_HOME_ENTRIES: readonly string[] = [
   UPDATE_LOCK_DIR,
   VERSIONS_DIR,
   CONFIG_INSTALLS_DIR,
+  SCAN_PACKS_DIR,
   CURRENT_LINK,
   LAUNCHER_DIR,
   SCRUB_HINT_FILE,

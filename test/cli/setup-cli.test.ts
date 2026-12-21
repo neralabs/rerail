@@ -755,7 +755,7 @@ describe("rerail install --root", () => {
     await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
     const { updater } = context;
     const cache = contentCache(hostConfigHome);
-    const installed = [join(updater.versionsRoot, "1.0.0", "node_modules", "@neralabs", "rerail"), join(context.home, "packs", "node_modules"), cache];
+    const installed = [join(updater.versionsRoot, "1.0.0", "node_modules", "@neralabs", "rerail"), join(context.home, "packs", "node_modules"), join(context.home, "rerail-scan-packs", "a".repeat(64), "packs", "node_modules"), cache];
     for (const path of installed) await mkdir(path, { recursive: true });
     await writeFile(join(context.home, "consent.json"), "{}");
     // What `rerail activate`, the device secret store, `rules export` and a daemon write cut short leave in the home.
@@ -770,7 +770,7 @@ describe("rerail install --root", () => {
 
     expect(await runInstallCommand(["--root", packageRoot, "--remove"], context)).toBe(0);
 
-    for (const path of [updater.currentLink, updater.launcherPath, updater.versionsRoot, updater.statePath, join(context.home, "packs"), cache]) {
+    for (const path of [updater.currentLink, updater.launcherPath, updater.versionsRoot, updater.statePath, join(context.home, "packs"), join(context.home, "rerail-scan-packs"), cache]) {
       expect(existsSync(path), path).toBe(false);
     }
     expect(existsSync(join(packageRoot, "package.json"))).toBe(true);
@@ -796,6 +796,8 @@ describe("rerail install --root", () => {
     await mkdir(join(context.home, "packs", "node_modules"), { recursive: true });
     await mkdir(join(context.home, "packs", ".lock"), { recursive: true });
     await writeFile(join(context.home, "packs", "list.txt"), "mine");
+    await mkdir(join(context.home, "rerail-scan-packs", "a".repeat(64), "packs"), { recursive: true });
+    await writeFile(join(context.home, "rerail-scan-packs", "notes.txt"), "mine");
     await mkdir(join(context.home, "kernels", "node_modules"), { recursive: true });
     await writeFile(join(context.home, "kernels", "notes.txt"), "mine");
     await writeFile(join(context.home, ".bashrc"), "");
@@ -814,10 +816,10 @@ describe("rerail install --root", () => {
 
     expect(await runInstallCommand(["--root", packageRoot, "--remove"], removal)).toBe(0);
 
-    for (const path of [join(bin, "deploy"), join(updater.versionsRoot, "notes"), join(context.home, "packs", "list.txt"), join(context.home, "kernels", "notes.txt"), cache]) {
+    for (const path of [join(bin, "deploy"), join(updater.versionsRoot, "notes"), join(context.home, "packs", "list.txt"), join(context.home, "rerail-scan-packs", "notes.txt"), join(context.home, "kernels", "notes.txt"), cache]) {
       expect(existsSync(path), path).toBe(true);
     }
-    for (const path of [updater.launcherPath, launcherWrite, join(updater.versionsRoot, "1.0.0"), join(context.home, "packs", "node_modules"), join(context.home, "packs", ".lock"), join(context.home, "kernels", "node_modules")]) {
+    for (const path of [updater.launcherPath, launcherWrite, join(updater.versionsRoot, "1.0.0"), join(context.home, "packs", "node_modules"), join(context.home, "packs", ".lock"), join(context.home, "rerail-scan-packs", "a".repeat(64)), join(context.home, "kernels", "node_modules")]) {
       expect(existsSync(path), path).toBe(false);
     }
     const text = output.mock.calls.join("");
