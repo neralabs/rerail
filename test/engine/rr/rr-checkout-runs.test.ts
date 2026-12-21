@@ -1,3 +1,4 @@
+import { ChildProcess } from "node:child_process";
 import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -5,6 +6,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuditRecorder } from "../../../src/engine/audit/audit.js";
 import type { RuleSteerDelivery } from "../../../src/engine/code-rule/code-rule.js";
 import type { CodeRuleDslCatalog, RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
+import { localWorkerBudgets } from "../../../src/engine/rr/rr-budgets.js";
+import type { RrSessionRequest } from "../../../src/engine/rr/rr-messages.js";
+import { RrSession } from "../../../src/engine/rr/rr-session.js";
 import { CheckoutRerailRuns } from "../../../src/engine/rr/rr-checkout-runs.js";
 import { CheckoutRrSession, type ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
 import { type BudgetStop, ruleSetFingerprints } from "../../../src/engine/rr/rr-over-budget.js";
@@ -25,11 +29,11 @@ afterEach(async () => {
 
 /** A session's `.rerail` runs of a checkout whose catalog's version stays `v1`, its edits waited for 1 s. */
 function checkoutRuns(
-  rerailRules: readonly RerailRuleEntry[] = [], localPool?: RrLocalPool, root = "/rr-checkout-runs", notes: string[] = [],
+  rerailRules: readonly RerailRuleEntry[] = [], localPool?: RrLocalPool, root = "/rr-checkout-runs",
+  delivery: RuleSteerDelivery = { async requestSteer() {} },
 ): CheckoutRerailRuns {
   const catalog = { status: { version: "v1" }, snapshot: () => ({ rerailRules }) } as unknown as CodeRuleDslCatalog;
   const audits: AuditRecorder = { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined };
-  const delivery: RuleSteerDelivery = { requestSteer: async () => undefined, requestNote: (_sessionId, content) => void notes.push(content) };
   return new CheckoutRerailRuns({
     sessionId: "session", workspaceRoot: root, catalog, audits, nestedCheckouts: () => [], editCheckWaitMs: 1_000,
     steerTarget: { sessionId: "session", delivery, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
@@ -124,7 +128,9 @@ describe("a session's .rerail runs of one checkout", () => {
     };
     const budgetStop = vi.spyOn(CheckoutRrSession.prototype, "budgetStop", "get").mockReturnValue(undefined);
     const notes: string[] = [];
-    const runs = checkoutRuns([], undefined, "/rr-checkout-runs", notes);
+    const runs = checkoutRuns([], undefined, "/rr-checkout-runs", {
+      async requestSteer() {}, requestNote: (_sessionId, content) => void notes.push(content),
+    });
     const edit = { path: "a.ts", language: "typescript", generatedText: "x" } as const;
     try {
       await runs.gather([edit], 1, "touched-files", "steer", "session");
@@ -236,6 +242,49 @@ describe("a session's .rerail runs of one checkout", () => {
       expect(localWarm).toHaveBeenCalledTimes(2);
     } finally {
       await second.close();
+    }
+  });
+
+  it("delivers both findings by Stop on a first JavaScript Write without a stored program", async () => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), "rr-first-js-")));
+    tempDirs.push(root);
+    const path = "bad_name.js";
+    const generatedText = "debugger;\n";
+    writeFileSync(join(root, path), generatedText);
+    const ids = ["eslint-no-debugger", "unicorn-filename-case"];
+    const rules = ids.map((id): RerailRuleEntry => ({
+      id, fileLocal: true, files: [], config: null, placement: [{ folder: "", mode: "steer" }],
+      documents: [{ path: `${id}.rerail`, scope: { include: [], exclude: [], text: [] }, language: "typescript" }],
+      provenance: { ruleId: id, revision: 1, payloadHash: "h", source: { kind: "pack", id: "javascript", packId: "javascript" }, repositoryKey: "repo", checkoutPath: root, placement: [] },
+    }));
+    const child = new ChildProcess();
+    child.kill = () => child.emit("close", 0, null);
+    child.send = message => child.emit("request", message);
+    // The worker runs its inputs in series. One cold check fits Stop, but checking every dialect first does not.
+    child.on("request", (request: RrSessionRequest) => {
+      const answer = (value: unknown) => child.emit("message", { id: request.id, ok: true, value });
+      if (!("run" in request)) return answer(false);
+      const files = request.run.inputFiles!.length;
+      const findings = files ? ids.map(policy => ({ policy, path, clause: "run", code: policy, message: policy, span: null, fix: null })) : [];
+      const samples = "samples" in request && Array.isArray(request.samples) ? request.samples.length : 0;
+      setTimeout(() => answer({ findings, failures: [], files }), 4_000 * (1 + samples));
+    });
+    const pool = new RrLocalPool(() => new RrSession(localWorkerBudgets(), undefined, {
+      start: () => ({ child, directory: root, removed: Promise.resolve() }), removeOutput: async () => undefined,
+    }));
+    const delivered: string[] = [];
+    const runs = checkoutRuns(rules, pool, root, {
+      async requestSteer(_session, _mode, _text, metadata) { delivered.push(...metadata?.ruleIds ?? []); },
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      void runs.gather([{ path, language: "typescript", previousText: "", generatedText }], 1, "touched-files", "steer", "session");
+      const stop = runs.settleUnwaited();
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(delivered).toEqual(ids);
+      await stop;
+    } finally {
+      await runs.close();
     }
   });
 

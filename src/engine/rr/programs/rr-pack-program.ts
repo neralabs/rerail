@@ -79,9 +79,18 @@ function stored(home: string, key: string, program: LocalProgram): boolean {
   return parts(home, key, [...program.rules ?? []]).every(part => hasImage(home, part.key));
 }
 
-export function checkGroups(home: string, rules: RerailRuleEntry[]): { rules: RerailRuleEntry[]; key: string | null }[] {
+/** Keep small packs on one worker. For a large cold pack, give each worker at least 64 rules to amortize its start. */
+function divideCold(home: string, key: string, rules: RerailRuleEntry[]): boolean {
+  return rules.length >= 128 && wholePackGroup(rules) && !hasImage(home, key) && !splitImage(home, key);
+}
+
+export function checkGroups(home: string, rules: RerailRuleEntry[], canDivide = false): { rules: RerailRuleEntry[]; key: string | null }[] {
   const key = programKey(localProgram(rules));
-  return key === undefined ? [{ rules, key: null }] : parts(home, key, rules);
+  if (key === undefined) return [{ rules, key: null }];
+  if (canDivide && divideCold(home, key, rules)) {
+    return halves(rules).map((half, side) => ({ rules: half, key: `${key}/${side}` }));
+  }
+  return parts(home, key, rules);
 }
 
 /** Recheck all inputs after the last child exits. An update may have changed either half during the build. */
@@ -96,7 +105,7 @@ async function build(home: string, key: string, program: LocalProgram, pack: str
 /** Consume the closed store before the child's scratch directory goes away. */
 async function stageProgram(home: string, program: LocalProgram, consume: (stage: string) => Promise<void>): Promise<void> {
   const policies = [...program.policies];
-  const samples = programSamples(program.rules ?? []);
+  const samples = programSamples(program.rules ?? []).all;
   const outcome = await runChild(out => ({ kind: "prepare", policies, options: program.options, samples, out }),
     { cwd: home, budgets: preparationBudgets() }, async (directory, ended) => {
       if (!prepared(ended)) return;

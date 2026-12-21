@@ -84,6 +84,32 @@ it("gives a missing image's empty run the preparation budget before timing the f
   }
 });
 
+it("prepares a private batch only on the first edit of its dialect and scope", async () => {
+  const fake = worker();
+  const { child } = fake.start();
+  const send = child.send;
+  const samples: unknown[] = [];
+  child.send = (message: unknown) => {
+    if (typeof message !== "object" || message === null || !("id" in message)) throw new Error("expected a request");
+    if ("openProgram" in message) return child.emit("message", { id: message.id, ok: true, value: false });
+    if ("samples" in message && message.samples !== undefined) samples.push(message.samples);
+    return send(message);
+  };
+  const session = new RrSession(localWorkerBudgets(), undefined, { start: fake.start, removeOutput: async () => undefined });
+  const rule = (path: string, include: string[]) => ({ files: [], config: null, documents: [{ path, language: "typescript", scope: { include, exclude: [], text: [] } }] });
+  const programRules = [rule("all", []), rule("tests", ["**/*.test.ts"])];
+  const key = "a".repeat(64);
+  try {
+    for (const [index, path] of ["first.js", "next.js", "source.ts", "source.test.ts"].entries()) {
+      const programKey = index === 0 ? key : { resident: key };
+      await session.run("repo", { policies: ["all", "tests"], programRules, programKey, inputFiles: [path] }, 60_000);
+    }
+    expect(samples).toEqual([["x.js"], ["x.ts"], ["x.test.ts"]]);
+  } finally {
+    await session.close();
+  }
+});
+
 it("uses at most two output paths over file-local checks in four checkouts and retires the last on forget", async () => {
   const child = worker();
   const removals: string[] = [];

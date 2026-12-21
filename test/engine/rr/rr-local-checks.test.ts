@@ -103,6 +103,7 @@ describe("RerailLocalChecks", () => {
     expect(ranRequests).toHaveLength(1);
     expect(ranRequests[0]!.policies).toEqual([tsRule.documents[0]!.path, pyRule.documents[0]!.path]);
     expect(ranRequests[0]!.inputFiles).toEqual(["a.ts"]);
+    expect(ranRequests[0]!.programKey).toBe(programs.programKey(programs.localProgram([tsRule, pyRule])) ?? null);
     expect(results).toHaveLength(1);
     expect(results[0]!.status).toBe("completed");
     expect(results[0]!.violations).toHaveLength(1);

@@ -149,21 +149,34 @@ export class RrSession {
     if (this.#lost !== undefined) return this.#unsent(deadlineMs);
     const { programRules, ...input } = run;
     const { programKey } = input;
-    const failure = typeof programKey === "string" || programKey === null
-      ? await this.#openProgram(root, programKey, input, programRules)
-      : undefined;
+    const failure = programKey === undefined ? undefined : await this.#openProgram(root, programKey, input, programRules);
     return failure ?? this.#runInput(root, input, deadlineMs);
   }
 
-  /** Copy before starting the check's clock. On a miss, prepare the same batches privately, without checkout inputs. */
-  async #openProgram(root: string, key: string | null, input: RrSessionRun, rules: LocalProgram["rules"]): Promise<RrRunOutcome | undefined> {
-    const deadlineMs = preparationBudgets().deadlineMs;
+  // not checkout-keyed: each program digest names a private store until this worker exits. The pool bounds the stores.
+  readonly #privateSamples = new Map<string, ReturnType<typeof programSamples>["take"]>();
+
+  /** Copy before starting the check's clock. On a miss, prepare only what the edited files select. */
+  async #openProgram(root: string, key: Exclude<RrSessionRun["programKey"], undefined>, input: RrSessionRun, rules: LocalProgram["rules"]): Promise<RrRunOutcome | undefined> {
+    const files = input.inputFiles ?? [];
+    if (key !== null && typeof key === "object") return this.#prepareNext(root, input, key.resident);
     if (key !== null) {
-      const opened = await this.#restore(key, deadlineMs);
+      const opened = await this.#restore(key, preparationBudgets().deadlineMs);
       if (opened !== false) return opened;
     }
-    const samples = programSamples(rules ?? []);
-    const empty = await this.#runInput(root, { ...input, inputFiles: [] }, deadlineMs, samples);
+    const { take } = programSamples(rules ?? []);
+    if (key !== null) this.#privateSamples.set(key, take);
+    return this.#prepare(root, input, take(files));
+  }
+
+  #prepareNext(root: string, input: RrSessionRun, key: string): Promise<RrRunOutcome | undefined> | undefined {
+    const samples = this.#privateSamples.get(key)?.(input.inputFiles ?? []) ?? [];
+    if (samples.length > 0) return this.#prepare(root, input, samples);
+    return undefined;
+  }
+
+  async #prepare(root: string, input: RrSessionRun, samples: string[]): Promise<RrRunOutcome | undefined> {
+    const empty = await this.#runInput(root, { ...input, inputFiles: [] }, preparationBudgets().deadlineMs, samples);
     // A policy error on an empty input cannot answer for the other policies on the edited files.
     return empty.status === "completed" ? undefined : empty;
   }

@@ -698,7 +698,7 @@ function nodeRequestFetch(
       method,
       headers,
       agent,
-      ...(signal === undefined || signal === null ? {} : { signal }),
+      ...(signal ? { signal } : {}),
     }, (response) => {
       const status = response.statusCode ?? 502;
       if (init.redirect === "error" && REDIRECT_STATUSES.has(status)) {
@@ -1405,14 +1405,15 @@ const SEMVER = /^\s*v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*
 /** Whether `version`, as a state records it, is of a release before 0.1.5 (the engine's proof); invalid strings return false. */
 export function predatesProof(version: string): boolean {
   const match = SEMVER.exec(version);
-  if (match === null) return false;
-  const major = Number(match[1]);
-  const minor = Number(match[2]);
-  const patch = Number(match[3]);
-  if (major !== 0) return false;
-  if (minor !== 1) return minor < 1;
-  if (patch !== 5) return patch < 5;
-  return match[4] !== undefined;
+  return match !== null && beforeProofRelease(match);
+}
+
+/** The parsed components have no leading zeros. Only a prerelease of 0.1.5 itself predates the final release. */
+function beforeProofRelease([, major, minor, patch, prerelease]: RegExpExecArray): boolean {
+  if (major !== "0") return false;
+  if (minor !== "1") return minor === "0";
+  if (patch !== "5") return Number(patch) < 5;
+  return prerelease !== undefined;
 }
 
 /**
@@ -2444,13 +2445,11 @@ async function spawnDaemon(control: DaemonControl, options: DaemonLaunchOptions,
     const ready = await readyDaemon(launched, { home: control.home, stateFile, logFile, logOffset }, machine);
     return "status" in ready ? ready : { started: true, daemon: ready };
   };
-  try {
-    return await launch();
-  } catch (error) {
+  return launch().catch(async (error: unknown) => {
     // The daemon loads SQLite before it records that it is starting. Only a confirmed exit can reach repair.
     if (!(error instanceof DaemonExitedBeforeReady) || !await repairSqlite(control, machine)) throw error;
-    return await launch();
-  }
+    return launch();
+  });
 }
 
 /** In the Rerail home: the `PATH` the person's own last start of the daemon ran with ({@link recordPersonPath}). */

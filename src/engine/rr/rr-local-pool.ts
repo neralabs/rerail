@@ -156,6 +156,15 @@ export class RrLocalPool {
     }
   }
 
+  /** Do not queue one half of a cold program behind the other on a single worker. */
+  get canDivide(): boolean {
+    try {
+      return this.#limit() > 1;
+    } catch {
+      return false; // Let worker acquisition report a bad limit as a check failure.
+    }
+  }
+
   /** How many file-local checks are currently queued waiting for a worker. */
   get queued(): number {
     return this.#queue.length;

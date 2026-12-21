@@ -94,19 +94,31 @@ function sampleNames(documents: readonly RerailRunDocument[], dialect: CodeRuleD
   return names;
 }
 
-/** One empty file per dialect and distinct set of policies that read it. Never take a path from a checkout. */
-export function programSamples(rules: readonly Pick<RerailRuleEntry, "documents">[]): string[] {
+/** One empty file per dialect and set of policies that read it. A checkout path selects a sample, never supplies one. */
+export function programSamples(rules: readonly Pick<RerailRuleEntry, "documents">[]) {
   const documents = rules.flatMap(rule => rule.documents).filter(document => programDialects(document).length > 0);
-  const samples: string[] = [];
+  const members = (path: string) => documents.map(document => Number(inRuleScope(document, path))).join("");
+  const samples = new Map<string, string>();
   for (const dialect of new Set(documents.flatMap(programDialects))) {
-    const seen = new Set<string>();
     for (const name of sampleNames(documents, dialect)) {
-      const members = documents.map(document => Number(inRuleScope(document, name))).join("");
-      if (members.includes("1") && !seen.has(members)) samples.push(name);
-      seen.add(members);
+      const scope = members(name);
+      const key = `${dialect}:${scope}`;
+      if (scope.includes("1") && !samples.has(key)) samples.set(key, name);
     }
   }
-  return samples;
+  // The shared image covers all batches. A private session takes each batch on its first matching edit.
+  function take(files: readonly string[]): string[] {
+    if (samples.size === 0) return [];
+    const selected: string[] = [];
+    for (const path of files) {
+      const key = `${codeRuleDialectForPath(path)}:${members(path)}`;
+      const name = samples.get(key);
+      if (name !== undefined) selected.push(name);
+      samples.delete(key);
+    }
+    return selected;
+  }
+  return { all: [...samples.values()], take };
 }
 
 /** Whether a write of `path` is one for `rule` to judge: its placement turns it on there and one of its documents takes the file. */

@@ -222,7 +222,7 @@ export class RerailLocalChecks {
       rules: matching.filter(rule => valid.has(rule)), failures: verified.failures.filter(failure => selected.has(failure.ruleId!)),
     });
     if (check.rules.length === 0) return this.#finish(check, { status: "failed", violations: [], failures: check.changed });
-    const ready = groups.flatMap(group => checkGroups(defaultRerailHome(), group.filter(rule => valid.has(rule))))
+    const ready = groups.flatMap(group => checkGroups(defaultRerailHome(), group.filter(rule => valid.has(rule)), this.#host.pool.canDivide))
       .filter(({ rules }) => rules.some(rule => selected.has(rule.id)));
     const outcomes = await Promise.all(ready.map(({ rules, key }) => this.#runGroup(check, rules, key)));
     await this.#settle(check, combined(check, ready.map(part => part.rules), outcomes));
@@ -245,7 +245,7 @@ export class RerailLocalChecks {
    * them did before groups; unknown while a group has none.
    */
   #groupWallMs(active: readonly RerailRuleEntry[], matching: readonly RerailRuleEntry[]): number | undefined {
-    const groups = localGroups(active, matching).flatMap(group => checkGroups(defaultRerailHome(), group));
+    const groups = localGroups(active, matching).flatMap(group => checkGroups(defaultRerailHome(), group, this.#host.pool.canDivide));
     const times = groups.filter(({ rules }) => rules.some(rule => matching.includes(rule)))
       .map(({ rules }) => this.#host.pool.measuredWallMs?.(rrRunPolicies(rules), rrRunOptions(rules)));
     return times.every((time): time is number => time !== undefined) ? times.reduce((sum, time) => sum + time, 0) : undefined;

@@ -8,7 +8,7 @@ import type { RerailRuleEntry } from "../../../../src/engine/code-rule/code-rule
 import * as fileLock from "../../../../src/engine/native/file-lock.js";
 import * as childProcess from "../../../../src/engine/rr/rr-child-process.js";
 import { READING_IN_BACKGROUND } from "../../../../src/engine/rr/rr-rule-reads.js";
-import { localGroups, localProgram, prepareInstalledPacks, prepareLocalProgram, programKey, usedPrograms, useProgram } from "../../../../src/engine/rr/programs/rr-pack-program.js";
+import { checkGroups, localGroups, localProgram, prepareInstalledPacks, prepareLocalProgram, programKey, usedPrograms, useProgram } from "../../../../src/engine/rr/programs/rr-pack-program.js";
 import { publishImage, restoreImage, sealImage, type ImageOwner } from "../../../../src/engine/rr/programs/rr-program-image.js";
 import { RerailLocalChecks, type RerailLocalChecksHost } from "../../../../src/engine/rr/rr-local-checks.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
@@ -184,6 +184,30 @@ it("prepares under the full run's deadline, neither the description's nor the fi
   }
 });
 
+const entry = (path: string, mode: string | null, packId = "sample") => ({
+  id: path, documents: [{ path }], files: [], config: null, fileLocal: true, placement: [{ folder: "", mode }],
+  provenance: { source: { kind: "pack", id: packId, packId } },
+}) as unknown as RerailRuleEntry;
+
+it("divides a large cold pack between workers once and opens the published program whole", async () => {
+  const home = mkdtempSync(join(tmpdir(), "rr-cold-"));
+  vi.spyOn(checks, "engineBuild").mockReturnValue("engine");
+  const pack = Array.from({ length: 252 }, (_, index) => entry(`${index}.rerail`, "steer"));
+  const key = programKey(localProgram(pack))!;
+  try {
+    expect(checkGroups(home, pack, false)).toEqual([{ rules: pack, key }]);
+    const cold = checkGroups(home, pack, true);
+    expect(cold.map(group => group.rules.length)).toEqual([126, 126]);
+    expect(cold.flatMap(group => group.rules)).toEqual(pack);
+    expect(new Set(cold.map(group => group.key))).toEqual(new Set([`${key}/0`, `${key}/1`]));
+    await publish(home, key, { pack: "sample", used: new Set() });
+    expect(checkGroups(home, pack, true)).toEqual([{ rules: pack, key }]);
+  } finally {
+    vi.restoreAllMocks();
+    await removeFolder(home);
+  }
+});
+
 it("holds the program of the rules on in some folder that a session's warm-up asks for until the session closes", async () => {
   const home = mkdtempSync(join(tmpdir(), "rr-used-"));
   vi.stubEnv("RERAIL_HOME", home);
@@ -191,10 +215,6 @@ it("holds the program of the rules on in some folder that a session's warm-up as
   const lock = vi.spyOn(fileLock, "withHomeLock").mockImplementation(async (_home, request) => {
     throw preparedElsewhere(request);
   });
-  const entry = (path: string, mode: string | null, packId = "sample") => ({
-    id: path, documents: [{ path }], files: [], config: null, fileLocal: true, placement: [{ folder: "", mode }],
-    provenance: { source: { kind: "pack", id: packId, packId } },
-  }) as unknown as RerailRuleEntry;
   const entries = large.policies.map(path => entry(path, "steer"));
   // Each installed pack has its own stable selection. The checkout holds its own program too.
   const counts = { javascript: 36, typescript: 23, react: 32, node: 11, worktree: 26 };
