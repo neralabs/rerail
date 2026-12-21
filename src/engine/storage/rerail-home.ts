@@ -47,6 +47,8 @@ export const VERSIONS_DIR = "versions";
  * 0807). A name no one else would give a folder: a Rerail home may be shared with other files (`RERAIL_HOME=$HOME`).
  */
 export const CONFIG_INSTALLS_DIR = "rerail-config-installs";
+/** Exact published pack sets retained by headless scans, separate from the home's mutable installed packs. */
+export const SCAN_PACKS_DIR = "rerail-scan-packs";
 /** In the Rerail home: the link to the active package root. */
 export const CURRENT_LINK = "current";
 /** In the Rerail home: the folder holding the launcher. */
