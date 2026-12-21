@@ -1,6 +1,6 @@
 /** Which command answers each word of `rerail`, told apart by everything it writes when it refuses a bad argument. */
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
-import { mkdtempSync, realpathSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -175,6 +175,26 @@ describe("rerail's command dispatch", () => {
     expect(run.status).toBe(0);
   }, 60_000);
 
+  it("plans migration with the directly invoked core, not an older managed CLI", () => {
+    const machine = mkdtempSync(join(tmpdir(), "rerail-direct-migrate-"));
+    try {
+      const older = join(machine, "older");
+      mkdirSync(join(older, "dist", "cli"), { recursive: true });
+      writeFileSync(join(older, "dist", "cli", "cli.js"), 'process.stdout.write("older managed CLI\\n"); process.exitCode = 9;\n');
+      writeFileSync(join(machine, "update-state.json"), JSON.stringify({
+        schemaVersion: 1, channel: "canary", current: { version: "0.2.7", packageRoot: older },
+      }));
+      const run = spawnSync(process.execPath, [
+        "--import", "tsx", join(PACKAGE_ROOT, "src/cli/cli.ts"), "migrate", "--dry-run", "--only", "repository-packs", "--json", "--repo", checkout,
+      ], { cwd: PACKAGE_ROOT, encoding: "utf8", env: { ...process.env, RERAIL_HOME: machine, RERAIL_AUTOSTART: "0" } });
+      expect(run.stderr).toBe("");
+      expect(run.status).toBe(0);
+      expect(JSON.parse(run.stdout).schema).toBe("rerail.migrate/1");
+    } finally {
+      removeFolderSync(machine);
+    }
+  }, 60_000);
+
   it.each([
     [["state", "--help"], "  rerail state [--set-up | --never-started]"],
     [["manage", "--help"], "  rerail manage [--print]"],
@@ -192,6 +212,7 @@ describe("rerail's command dispatch", () => {
     [["update", "status", "--help"], "  rerail update status"],
     [["events", "--help"], "  rerail [--profile <name>] events "],
     [["activate", "--help"], "  rerail [--profile <name>] activate --file "],
+    [["rules", "migrate", "--help"], "  rerail rules migrate "],
   ] as Array<[string[], string]>)("%j prints command usage on stdout and exits 0", (args, expectedLine) => {
     vi.stubEnv("RERAIL_EXPERIMENTAL_EVENT_STREAM", "0");
     vi.stubEnv("RERAIL_EXPERIMENTAL_ACTIVATION_PROFILES", "0");

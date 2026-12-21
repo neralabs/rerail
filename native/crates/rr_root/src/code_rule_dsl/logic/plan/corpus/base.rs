@@ -2074,7 +2074,25 @@ pub fn default_store() -> &'static std::path::PathBuf {
     &PATH
 }
 
-/// A store of this engine build's in `$TMPDIR/<dir>/`: `<build>.sqlite`, or `<build>-<key>.sqlite` for one `key` (a
+/// A cache directory in the system's temporary folder, namespaced by effective uid on Unix, where `/tmp` is shared.
+/// Its caller prepares it with the mapped-file directory checks; another user's folder is never repaired or reused.
+pub fn user_temp_directory(name: &str) -> std::path::PathBuf {
+    #[cfg(unix)]
+    // SAFETY: `geteuid` reads the effective user id without touching memory.
+    let user = Some(unsafe { libc::geteuid() });
+    #[cfg(not(unix))]
+    let user = None;
+    user_temp_directory_in(&std::env::temp_dir(), name, user)
+}
+
+fn user_temp_directory_in(root: &Path, name: &str, user: Option<u32>) -> std::path::PathBuf {
+    match user {
+        Some(uid) => root.join(format!("{name}-{uid}")),
+        None => root.join(name),
+    }
+}
+
+/// A store of this engine build's in `user_temp_directory(dir)`: `<build>.sqlite`, or `<build>-<key>.sqlite` for one `key` (a
 /// project) of several. Another build's files there, unused for a day, are removed (with their `-wal`, `-shm` and
 /// lock files, which start with the same name), unless a live process owns their store (`owner::remove_unowned`):
 /// looked for when this build's store there is new. Another build's files go stale when a new build comes, so its
@@ -2083,7 +2101,7 @@ pub fn default_store() -> &'static std::path::PathBuf {
 /// was 1.65 s of `remove_dir_all` on the main thread, in phase 0 (`sample`, the M1 Max).
 pub fn build_store(dir: &str, key: Option<&str>) -> std::path::PathBuf {
     use std::hash::{Hash, Hasher};
-    let dir = std::env::temp_dir().join(dir);
+    let dir = user_temp_directory(dir);
     let build = crate::code_rule_dsl::build_ids::engine();
     let build = &build[..build.len().min(16)];
     let path = match key {
@@ -2116,6 +2134,30 @@ pub fn build_store(dir: &str, key: Option<&str>) -> std::path::PathBuf {
     path
 }
 
+#[cfg(all(test, unix))]
+mod user_temp_tests {
+    #[test]
+    fn two_users_have_independent_private_cache_directories() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let root = tempfile::tempdir().unwrap();
+        let first = super::user_temp_directory_in(root.path(), "rerail-test-rr-stores", Some(999));
+        let second = super::user_temp_directory_in(root.path(), "rerail-test-rr-stores", Some(1000));
+        crate::content_store::prepare_cache_directory(&first).unwrap();
+        std::fs::write(first.join("build.sqlite"), b"first user's cache").unwrap();
+        std::fs::set_permissions(&first, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // The first user's inaccessible cache cannot prevent the second namespace from being created.
+        crate::content_store::prepare_cache_directory(&second).unwrap();
+        std::fs::write(second.join("build.sqlite"), b"second user's cache").unwrap();
+        assert_eq!(std::fs::metadata(&second).unwrap().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::read(second.join("build.sqlite")).unwrap(), b"second user's cache");
+        std::fs::set_permissions(&second, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(crate::content_store::prepare_cache_directory(&second).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(std::fs::metadata(&second).unwrap().mode() & 0o777, 0o755, "refuse shared directories, never repair them");
+        std::fs::set_permissions(&first, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(std::fs::read(first.join("build.sqlite")).unwrap(), b"first user's cache");
+    }
+}
+
 /// The process's store, for what asks off a test's thread (a test's is its own, `test_store`): the machine's is
 /// written by every other run on it, so a test's writes could wait out its busy deadline behind them. Removed when
 /// the process exits; one a killed process left is removed by the next test process to start.
@@ -2123,7 +2165,7 @@ pub fn build_store(dir: &str, key: Option<&str>) -> std::path::PathBuf {
 pub fn test_tape_cache() -> &'static std::path::PathBuf {
     static PATH: std::sync::LazyLock<std::path::PathBuf> = std::sync::LazyLock::new(|| {
         const PREFIX: &str = "rerail-tape-cache-test-";
-        let dir = std::env::temp_dir();
+        let dir = user_temp_directory("rerail-test-process-stores");
         // Another process's, when it is gone.
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -2134,7 +2176,7 @@ pub fn test_tape_cache() -> &'static std::path::PathBuf {
         }
         extern "C" fn remove() {
             let own = format!("{PREFIX}{}.", std::process::id());
-            for entry in std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
+            for entry in std::fs::read_dir(user_temp_directory("rerail-test-process-stores")).into_iter().flatten().flatten() {
                 if entry.file_name().to_string_lossy().starts_with(&own) {
                     let _ = std::fs::remove_file(entry.path());
                 }

@@ -23,27 +23,11 @@ import { callerChannel, channelSlot, resolveConfiguration, RESOLVE_SCHEMA, type 
 import { npmPackStore, npmResolutionRegistry } from "../../setup/rule-pack-store.js";
 import { NpmPackageRegistry } from "../../setup/updater.js";
 import { textRealPath } from "../../engine/catalog/checkout-control.js";
-import { type DeclaredPack, PACKS_FILE, PacksFileError, readPacksFile, readPacksFileText } from "../../engine/catalog/packs-file/packs-file.js";
-import {
-  admitsCoreBeforeChannelFloor,
-  admitsCoreBeforePacksFloor,
-  checkRepositoryManifest,
-  checkRepositoryManifestText,
-  MAX_REPOSITORY_MANIFEST_BYTES,
-  REPOSITORY_MANIFEST_CHANNEL_CORE,
-  REPOSITORY_MANIFEST_CHANNEL_FLOOR,
-  REPOSITORY_MANIFEST_FILE,
-  REPOSITORY_MANIFEST_PACKS_CORE,
-  REPOSITORY_MANIFEST_PACKS_FLOOR,
-  REPOSITORY_MANIFEST_SIZE_LABEL,
-  type RepositoryManifest,
-  type RerailChannel,
-} from "../../engine/catalog/repository-rules/repository-manifest.js";
+import { type DeclaredPack, PACKS_FILE } from "../../engine/catalog/packs-file/packs-file.js";
+import { REPOSITORY_MANIFEST_FILE, type RerailChannel } from "../../engine/catalog/repository-rules/repository-manifest.js";
 import {
   declaredFolderProblems,
   PackConflictError,
-  packsListedTwiceMessage,
-  referencedConfigurationProblem,
   resolveRulesRef,
   treeConfiguration,
   type ConfigurationProblem,
@@ -51,17 +35,16 @@ import {
   type RulesRefTree,
   type TreeCore,
 } from "../../engine/catalog/repository-rules/tree-configuration.js";
-import { runningCoreVersion, readRuleCatalog } from "../../engine/catalog/rule-catalog.js";
-import { readRuleFileText } from "../../engine/catalog/rule-documents.js";
+import { atOrPastBreakingCore, RERAIL_PACK_CORE_FLOOR, runningCoreVersion, readRuleCatalog } from "../../engine/catalog/rule-catalog.js";
 import type { RuleCatalog, RuleConfig } from "../../engine/catalog/repository-model.js";
 import { WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeScanCatalog } from "../../engine/catalog/worktree-pack.js";
-import { replaceFileSync } from "../../engine/file-replace.js";
 import { runGit } from "../../engine/git.js";
-import { parseJsonWithoutDuplicateKeys } from "../../engine/json-duplicate-keys.js";
 import { loadNativeBinding, type NativeBinding } from "../../engine/native/native.js";
 import { clean } from "../../harness/setup-screens.js";
 import { rulesAtRef } from "../headless-scan.js";
+import { migrationWriter, plannedRemove, plannedWrite } from "../../engine/migration/upgrade-migration.js";
 import { declaredScanPacks } from "../scan-packs.js";
+import { isPreBreakingRerailPackPin, packCount, planConfigMigration } from "./config-migrate.js";
 import { hasHelpFlag, isHelpAction, writeCommandUsage } from "../usage/usage.js";
 
 /** The schema id of `rerail config check --json`'s document. */
@@ -98,6 +81,8 @@ export interface ConfigDocument {
    */
   readonly rules: { readonly checked: true; readonly files: number } | { readonly checked: false };
   readonly problems: readonly ConfigurationProblem[];
+  /** Offline compatibility warnings (such as Rerail packs pinned below 0.3.0 on a 0.3.0+ core). */
+  readonly warnings: readonly ConfigurationProblem[];
 }
 
 /** Where `rerail config` runs, and where it writes what it says. */
@@ -116,17 +101,7 @@ const CONFIG_USAGE = [
   "Usage: rerail config check [--json] [--rules-ref <ref>] [--no-rules] [--repo <dir>]",
   "       rerail config resolve [--json] [--rules-ref <ref>] [--repo <dir>] [--channel <latest|next|canary>]",
   "       rerail config install [--prefix <dir>] [--json] [--rules-ref <ref>] [--repo <dir>] [--channel <latest|next|canary>]",
-  "       rerail config migrate [--repo <dir>]",
-].join("\n");
-
-/**
- * What a release before 0.3.0 does with a migrated repository (Decision 0800 §7), said before `rerail config migrate`
- * writes.
- */
-const MIGRATE_LIMIT = [
-  `A Rerail release before 0.3.0 reads neither ${REPOSITORY_MANIFEST_FILE} nor the packs it lists: it scans this repository with`,
-  `.rerail/rules/ alone and can pass without its packs. Commit this once every machine that scans the repository runs`,
-  `Rerail ${REPOSITORY_MANIFEST_PACKS_FLOOR} or later.`,
+  "       rerail config migrate [--dry-run] [--every-scanner-updated] [--add-home-packs] [--repo <dir>]",
 ].join("\n");
 
 /** `pack`, which `declared` lists, as `rerail.config/1` lists it. */
@@ -209,9 +184,31 @@ async function checkRuleFiles(
 }
 
 /**
+ * Offline compatibility warnings for Rerail-published (`@neralabs/*`) packs pinned below `RERAIL_PACK_CORE_FLOOR`
+ * (0.3.0) when checking under a 0.3.0+ core (B11): Rerail 0.3.0+ refuses such a pack when it ships `.rerail` rules
+ * written for an earlier Rerail, which only the package's own files tell.
+ */
+function preBreakingPinnedPackWarnings(declared: DeclaredPacks | undefined, coreVersion: string): ConfigurationProblem[] {
+  if (declared === undefined || !atOrPastBreakingCore(coreVersion)) return [];
+  const prefix = declared.at === undefined ? "" : `${declared.at.ref}:`;
+  const warnings: ConfigurationProblem[] = [];
+  for (const pack of declared.packs) {
+    if (pack.kind !== "published" || pack.version === undefined) continue;
+    if (!isPreBreakingRerailPackPin(pack.packageName, pack.version)) continue;
+    const file = declared.fileOf.get(pack) ?? declared.file;
+    warnings.push({
+      file,
+      message: `${prefix}${file} pins ${pack.packageName}@${pack.version}, published before Rerail ${RERAIL_PACK_CORE_FLOOR}: Rerail ${RERAIL_PACK_CORE_FLOOR} and later refuse such a pack when its rules were written for an earlier Rerail (a scan or \`rerail config resolve\` checks it); pin a ${RERAIL_PACK_CORE_FLOOR}+ version, or leave out "version" to follow the channel.`,
+    });
+  }
+  return warnings;
+}
+
+/**
  * The configuration of the working tree at `root`, or of the tree `at` names, as `rerail config check` reports it:
- * what `treeConfiguration` reads, every folder the declared packs name checked (`declaredFolderProblems`), and, once
- * those are valid and unless `rules` is false, the rule files the repository holds (`checkRuleFiles`).
+ * what `treeConfiguration` reads, every folder the declared packs name checked (`declaredFolderProblems`), offline
+ * compatibility warnings for pre-0.3.0 pinned Rerail packs, and, once those are valid and unless `rules` is false, the
+ * rule files the repository holds (`checkRuleFiles`).
  */
 export async function checkConfiguration(root: string, at: RulesRefTree | undefined, coreVersion: string, rules = true): Promise<ConfigDocument> {
   const configuration = treeConfiguration(root, at, coreVersion);
@@ -220,6 +217,7 @@ export async function checkConfiguration(root: string, at: RulesRefTree | undefi
     ...(configuration.problem === undefined ? [] : [{ file: configuration.problem.file, message: configuration.problem.message }]),
     ...(declared === undefined ? [] : declaredFolderProblems(root, declared)),
   ];
+  const warnings = preBreakingPinnedPackWarnings(declared, coreVersion);
   let checked: ConfigDocument["rules"] = { checked: false };
   if (rules && problems.length === 0) {
     let binding: NativeBinding | undefined;
@@ -244,6 +242,7 @@ export async function checkConfiguration(root: string, at: RulesRefTree | undefi
     packs: declared === undefined ? null : { file: declared.file, files: declared.files, list: declared.packs.map(pack => configPack(declared, pack)) },
     rules: checked,
     problems,
+    warnings,
   };
 }
 
@@ -258,7 +257,7 @@ async function checkedDocument(root: string, ref: string | undefined, cwd: strin
     at = ref === undefined ? undefined : resolveRulesRef(root, ref, cwd);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    return { schema: CONFIG_SCHEMA, valid: false, ref: ref ?? null, core: null, channel: null, packs: null, rules: { checked: false }, problems: [{ file: "", message }] };
+    return { schema: CONFIG_SCHEMA, valid: false, ref: ref ?? null, core: null, channel: null, packs: null, rules: { checked: false }, problems: [{ file: "", message }], warnings: [] };
   }
   try {
     return await checkConfiguration(root, at, runningCoreVersion(), rules);
@@ -268,13 +267,10 @@ async function checkedDocument(root: string, ref: string | undefined, cwd: strin
 }
 
 /** The top level of the checkout `cwd` is in; `cwd` itself outside Git. */
-function topLevel(cwd: string): string {
+export function topLevel(cwd: string): string {
   const top = runGit(cwd, ["rev-parse", "--show-toplevel"]);
   return textRealPath(top.status === 0 ? top.stdout.replace(/\n$/u, "") : resolve(cwd));
 }
-
-/** How many packs, in words. */
-const packCount = (count: number): string => count === 1 ? "1 pack" : `${count} packs`;
 
 /**
  * `rerail config check [--json] [--rules-ref <ref>] [--no-rules]`: exit 0 when the configuration is valid, 1 when it
@@ -288,14 +284,19 @@ async function runCheck(args: readonly string[], usage: () => string, place: Con
   const document = await checkedDocument(root, ref, place.cwd, !flags.has("--no-rules"));
   if (flags.has("--json")) {
     place.out.write(`${JSON.stringify(document, null, 2)}\n`);
-  } else if (document.valid) {
-    const where = ref === undefined ? "" : ` at ${clean(ref)}`;
-    const packs = document.packs === null ? "it lists no packs" : `${document.packs.file} lists ${packCount(document.packs.list.length)}`;
-    const rules = document.rules.checked ? `, and its ${document.rules.files === 1 ? "1 rule file loads" : `${document.rules.files} rule files load`}` : ", its rule files not checked";
-    place.out.write(`This repository's Rerail configuration${where} is valid: ${packs}${rules}.\n`);
   } else {
-    // A configuration file's message names its file; a rule file's is the engine's, so the file goes before it.
-    for (const problem of document.problems) place.out.write(`${clean(problem.message.includes(problem.file) ? problem.message : `${problem.file}: ${problem.message}`)}\n`);
+    if (document.valid) {
+      const where = ref === undefined ? "" : ` at ${clean(ref)}`;
+      const packs = document.packs === null ? "it lists no packs" : `${document.packs.file} lists ${packCount(document.packs.list.length)}`;
+      const rules = document.rules.checked ? `, and its ${document.rules.files === 1 ? "1 rule file loads" : `${document.rules.files} rule files load`}` : ", its rule files not checked";
+      place.out.write(`This repository's Rerail configuration${where} is valid: ${packs}${rules}.\n`);
+    } else {
+      // A configuration file's message names its file; a rule file's is the engine's, so the file goes before it.
+      for (const problem of document.problems) place.out.write(`${clean(problem.message.includes(problem.file) ? problem.message : `${problem.file}: ${problem.message}`)}\n`);
+    }
+    for (const warning of document.warnings) {
+      place.out.write(`warning: ${clean(warning.message.includes(warning.file) ? warning.message : `${warning.file}: ${warning.message}`)}\n`);
+    }
   }
   return document.valid ? 0 : 1;
 }
@@ -306,162 +307,72 @@ function say(out: ConfigPlace["out"], lines: readonly string[]): void {
 }
 
 /**
- * `rerail config migrate`: moves the entries of `.rerail/packs.json`, as written and in order, into `packs` of
- * `.rerail/rerail.json`, and removes `.rerail/packs.json`. With a `channel` in the manifest, `core` is set to
- * `>=0.3.3-0` unless it already excludes every release before {@link REPOSITORY_MANIFEST_CHANNEL_FLOOR} (Decision 0807):
- * a file refused only for that is moved too. Without one, keeps a `core` that already excludes every release before
- * {@link REPOSITORY_MANIFEST_PACKS_FLOOR} and writes `>=0.3.2-0` without one; stops, naming the `core` to write, rather
- * than rewrite another. Writes nothing unless the result is valid as `rerail config check --no-rules` reads it (the
- * files and the folders they name; it loads no rule file) and fits in 16 KiB. When `.rerail/packs.json` cannot be
- * removed after the manifest was written, says to remove it by hand, and exits 1. With nothing to move, a manifest
- * that names a `channel` or lists a pack without `version` (or references a folder that does) under a `core` that
- * admits releases before the channel floor gets `core` set to `>=0.3.3-0`, on the same terms: no other value changes,
- * and the file is written back as indented JSON.
+ * `rerail config migrate [--dry-run] [--every-scanner-updated] [--add-home-packs] [--repo <dir>]`: applies what
+ * `planConfigMigration` plans for the checkout (`config-migrate.ts`). `--dry-run` prints the plan and the diff of each
+ * file and writes nothing. A plan that removes `.rerail/packs.json` is applied only with `--every-scanner-updated`: the
+ * person says every machine and CI job that scans the repository runs a Rerail that reads `.rerail/rerail.json`'s packs,
+ * which no command can see. The manifest is written (a temporary file renamed over it) before `.rerail/packs.json` is
+ * removed; a run stopped between the two, or a removal that failed, is finished by the next run. Before a plan that
+ * writes `.rerail/rerail.json`, the repository's rule files are loaded as `rerail config check` loads them, and what the
+ * running Rerail does not run is named: the move keeps the rule files as they are, so it changes none of that, and a
+ * success must not read as the packs running. Exit 0 when the plan was applied or there was nothing to do, 1 when it was
+ * refused or not confirmed.
  */
-function runMigrate(args: readonly string[], usage: () => string, place: ConfigPlace): number {
+async function runMigrate(args: readonly string[], usage: () => string, place: ConfigPlace): Promise<number> {
   if (hasHelpFlag(args)) return writeCommandUsage("config", "migrate", place.out);
-  const { options } = parseArguments(args, { flags: [], options: ["--repo"] }, argument => `Unknown config migrate option: ${argument}\n\n${usage()}`);
+  const { flags, options } = parseArguments(
+    args,
+    { flags: ["--dry-run", "--every-scanner-updated", "--add-home-packs"], options: ["--repo"] },
+    argument => `Unknown config migrate option: ${argument}\n\n${usage()}`,
+  );
   const root = topLevel(resolve(place.cwd, options.get("--repo") ?? "."));
-  const coreVersion = runningCoreVersion();
-  const read = checkRepositoryManifest(root, coreVersion);
-  // A manifest refused only for a core below the channel floor is the one this command rewrites with the floor.
-  const floored = read.ok ? undefined : read.floored;
-  const configuration = floored === undefined ? treeConfiguration(root, undefined, coreVersion) : undefined;
-  const manifest = floored ?? (read.ok ? read.manifest : undefined);
-  // A tree refused only because a folder it references lists a pack that follows the channel, under a `core` below the
-  // floor, is one this command raises `core` for too.
-  const referencedFloored = configuration?.problem !== undefined && manifest !== undefined && referencesBelowChannelFloor(root, manifest);
-  const invalid = referencedFloored ? undefined : configuration?.problem?.message ?? (floored !== undefined && floored.packs === undefined ? packsFileProblem(root) : undefined);
-  if (invalid !== undefined) {
-    say(place.out, ["Nothing was moved: this repository's Rerail configuration is not valid.", invalid]);
-    return 1;
+  const plan = planConfigMigration(root, runningCoreVersion(), { home: place.home ?? defaultRerailHome(), addHomePacks: flags.has("--add-home-packs") });
+  say(place.out, plan.lines);
+  if (plan.refused) return 1;
+  if (plan.writes.some(write => write.text !== null)) {
+    // Rules are loaded only from configuration files that are valid now; a tree refused now (a `core` below a floor,
+    // which the plan raises) has its rule files read at the next check.
+    const { problems, rules } = await checkConfiguration(root, undefined, runningCoreVersion());
+    if (rules.checked && problems.length > 0) {
+      say(place.out, [
+        `Rerail ${runningCoreVersion()} does not run all of what this repository lists, before the move or after it (the move leaves every rule file as it is); rerail config check says the same:`,
+        ...problems.map(problem => problem.file === "" || problem.message.includes(problem.file) ? problem.message : `${problem.file}: ${problem.message}`),
+      ]);
+    }
   }
-  const usesChannel = floored !== undefined || referencedFloored || manifest?.channel !== undefined;
-  const written = !usesChannel ? undefined : manifest?.core !== undefined && !admitsCoreBeforeChannelFloor(manifest.core) ? manifest.core : REPOSITORY_MANIFEST_CHANNEL_CORE;
-  const fromPacksFile = configuration === undefined || referencedFloored ? manifest?.packs === undefined && readPacksFileText(root) !== undefined : configuration.packs?.file === PACKS_FILE;
-  if (!fromPacksFile) {
-    if (manifest !== undefined && written !== undefined && written !== manifest.core) return raiseCore(root, written, coreVersion, place);
-    const why = manifest?.packs !== undefined ? `${REPOSITORY_MANIFEST_FILE} already lists this repository's packs` : `this repository has no ${PACKS_FILE}`;
-    say(place.out, [`There is nothing to move: ${why}.`]);
+  const unconfirmed = plan.scannersFloor !== undefined && !flags.has("--every-scanner-updated");
+  const addFlag = flags.has("--add-home-packs") ? " --add-home-packs" : "";
+  const confirm = `Run rerail config migrate --every-scanner-updated${addFlag} once every machine and CI job that scans this repository runs Rerail ${plan.scannersFloor} or later.`;
+  if (flags.has("--dry-run")) {
+    for (const write of plan.writes) {
+      const label = relative(root, write.path).split(sep).join("/");
+      const planned = write.text === null ? plannedRemove(write.path, label) : plannedWrite(write.path, write.text, label);
+      if (planned !== undefined) say(place.out, planned.diff.replace(/\n$/u, "").split("\n"));
+    }
+    say(place.out, [...plan.done.length === 0 ? [] : ["Would say once written:", ...plan.done], `Dry run: nothing was written.${unconfirmed ? ` ${confirm}` : ""}`]);
     return 0;
   }
-  const kept = written ?? manifest?.core;
-  if (written === undefined && kept !== undefined && admitsCoreBeforePacksFloor(kept)) {
-    say(place.out, [
-      `Nothing was moved: ${REPOSITORY_MANIFEST_FILE}'s core ${kept} admits Rerail releases before ${REPOSITORY_MANIFEST_PACKS_FLOOR}, which do not read packs from it, and this command does not rewrite a range someone chose.`,
-      `Write "core": "${REPOSITORY_MANIFEST_PACKS_CORE}" in ${REPOSITORY_MANIFEST_FILE}, then run rerail config migrate again.`,
-    ]);
+  if (unconfirmed) {
+    say(place.out, [`Nothing was written. ${confirm} rerail config migrate --dry-run${addFlag} shows the change.`]);
     return 1;
   }
-  // The entries as written, in their order: the file parsed already, so its text is JSON with a `packs` list.
-  const { packs: entries } = parseJsonWithoutDuplicateKeys(readPacksFileText(root)!, PACKS_FILE) as { packs: unknown[] };
-  // The channel it names and the folders whose own configuration it references stay as they are (Decisions 0807 and
-  // 0800 §9).
-  const channel = manifest?.channel === undefined ? {} : { channel: manifest.channel };
-  const references = manifest?.configs === undefined ? {} : { configs: manifest.configs };
-  const text = `${JSON.stringify({ core: kept ?? REPOSITORY_MANIFEST_PACKS_CORE, ...channel, packs: entries, ...references }, null, 2)}\n`;
-  const path = join(root, REPOSITORY_MANIFEST_FILE);
-  const problems = writtenManifestProblems(root, text, coreVersion, false);
-  if (problems.length > 0) {
-    say(place.out, ["Nothing was moved: the result would not be a valid configuration.", ...problems]);
-    return 1;
+  const writer = migrationWriter();
+  for (const write of plan.writes) {
+    try {
+      if (write.text === null) writer.remove(write.path);
+      else writer.write(write.path, write.text);
+    } catch (error) {
+      const why = error instanceof Error ? error.message : String(error);
+      // The manifest now lists the packs, so a tree that still holds the earlier file lists them twice: every Rerail
+      // that reads both refuses it until the next run removes it.
+      say(place.out, [write.text === null
+        ? `Wrote ${REPOSITORY_MANIFEST_FILE}, but ${PACKS_FILE} could not be removed (${why}). Run rerail config migrate --every-scanner-updated again, or remove it by hand: until then a repository that lists its packs in both files is refused.`
+        : `Nothing was moved: ${REPOSITORY_MANIFEST_FILE} could not be written (${why}).`]);
+      return 1;
+    }
   }
-  say(place.out, MIGRATE_LIMIT.split("\n"));
-  replaceFileSync(path, text, { mode: 0o644 });
-  try {
-    rmSync(join(root, PACKS_FILE));
-  } catch (error) {
-    // The manifest now lists the packs, so a tree that still holds the earlier file lists them twice and is refused.
-    say(place.out, [
-      `Wrote ${REPOSITORY_MANIFEST_FILE}; remove ${PACKS_FILE} by hand: it could not be removed (${error instanceof Error ? error.message : String(error)}), and a repository that lists its packs in both files is refused.`,
-    ]);
-    return 1;
-  }
-  say(place.out, [
-    ...written === undefined || written === manifest?.core ? [] : [raisedCoreLine(written)],
-    `Moved ${packCount(entries.length)} from ${PACKS_FILE} into ${REPOSITORY_MANIFEST_FILE} and removed ${PACKS_FILE}. Commit both changes.`,
-  ]);
+  say(place.out, plan.done);
   return 0;
-}
-
-/** What `rerail config migrate` says when it set `core` to `written`, the channel floor. */
-function raisedCoreLine(written: string): string {
-  return `Set "core" to "${written}": the oldest Rerail that reads "channel", or a pack without "version", is ${REPOSITORY_MANIFEST_CHANNEL_FLOOR}.`;
-}
-
-/**
- * Whether `manifest`'s `core` admits releases before the channel floor and a folder it references lists a pack that
- * follows the channel: the references are refused under that `core`, and read under the floor.
- */
-function referencesBelowChannelFloor(root: string, manifest: RepositoryManifest): boolean {
-  if (manifest.configs === undefined || !admitsCoreBeforeChannelFloor(manifest.core)) return false;
-  let packs: readonly DeclaredPack[];
-  try {
-    packs = manifest.packs ?? readPacksFile(root) ?? [];
-  } catch (error) {
-    if (!(error instanceof PacksFileError)) throw error;
-    return false;
-  }
-  return referencedConfigurationProblem(root, manifest.configs, packs, manifest.core) !== undefined
-    && referencedConfigurationProblem(root, manifest.configs, packs, REPOSITORY_MANIFEST_CHANNEL_CORE) === undefined;
-}
-
-/**
- * Why `text`, written as the top level's `.rerail/rerail.json` at `root`, would not be a valid configuration, as
- * `rerail config check --no-rules` reads one: its size, the file itself under `coreVersion`, a `.rerail/packs.json`
- * that stays beside packs it lists (`packsFileStays`), the folders its packs name, and the folders it references.
- */
-function writtenManifestProblems(root: string, text: string, coreVersion: string, packsFileStays: boolean): string[] {
-  if (Buffer.byteLength(text, "utf8") > MAX_REPOSITORY_MANIFEST_BYTES) return [`${REPOSITORY_MANIFEST_FILE} would be larger than ${REPOSITORY_MANIFEST_SIZE_LABEL}.`];
-  const check = checkRepositoryManifestText(text, join(root, REPOSITORY_MANIFEST_FILE), coreVersion);
-  if (!check.ok) return [check.reason];
-  const written = check.manifest!;
-  if (written.packs !== undefined && packsFileStays) return [packsListedTwiceMessage()];
-  const problems: string[] = [];
-  if (written.packs !== undefined) {
-    const declared = { packs: written.packs, file: REPOSITORY_MANIFEST_FILE, label: REPOSITORY_MANIFEST_FILE, fileOf: new Map(), files: [REPOSITORY_MANIFEST_FILE] };
-    problems.push(...declaredFolderProblems(root, declared).map(problem => problem.message));
-  }
-  // The folders it references, read as a scan reads them beside these packs: the check `treeConfiguration` makes.
-  const referenced = referencedConfigurationProblem(root, written.configs ?? [], written.packs ?? readPacksFile(root) ?? [], written.core);
-  if (referenced !== undefined) problems.push(referenced.message);
-  return problems;
-}
-
-/**
- * `rerail config migrate` with nothing to move, for a manifest that needs the channel floor: `.rerail/rerail.json`'s
- * values as written, with `core` set to `written`, written back as indented JSON when the result is valid.
- */
-function raiseCore(root: string, written: string, coreVersion: string, place: ConfigPlace): number {
-  const path = join(root, REPOSITORY_MANIFEST_FILE);
-  // The file was read and parsed already, so its text is a JSON object; its keys keep their order.
-  const raw = parseJsonWithoutDuplicateKeys(readRuleFileText(path, MAX_REPOSITORY_MANIFEST_BYTES), REPOSITORY_MANIFEST_FILE) as Record<string, unknown>;
-  const text = `${JSON.stringify({ ...raw, core: written }, null, 2)}\n`;
-  let problems: string[];
-  try {
-    problems = writtenManifestProblems(root, text, coreVersion, readPacksFileText(root) !== undefined);
-  } catch (error) {
-    if (!(error instanceof PacksFileError)) throw error;
-    problems = [error.message];
-  }
-  if (problems.length > 0) {
-    say(place.out, ["Nothing was changed: the result would not be a valid configuration.", ...problems]);
-    return 1;
-  }
-  replaceFileSync(path, text, { mode: 0o644 });
-  say(place.out, [raisedCoreLine(written), `No other value in ${REPOSITORY_MANIFEST_FILE} changed; it is written back as indented JSON. Commit the change.`]);
-  return 0;
-}
-
-/** Why the working tree's `.rerail/packs.json` at `root` cannot be read; undefined when it can, or there is none. */
-function packsFileProblem(root: string): string | undefined {
-  try {
-    readPacksFile(root);
-    return undefined;
-  } catch (error) {
-    if (!(error instanceof PacksFileError)) throw error;
-    return error.message;
-  }
 }
 
 /**
@@ -539,6 +450,6 @@ export async function runConfigCommand(args: readonly string[], usage: () => str
   if (subcommand === "check") return await runCheck(rest, usage, place);
   if (subcommand === "resolve") return await runResolve(rest, usage, place);
   if (subcommand === "install") return await runInstall(rest, usage, place);
-  if (subcommand === "migrate") return runMigrate(rest, usage, place);
+  if (subcommand === "migrate") return await runMigrate(rest, usage, place);
   throw new Error(`${CONFIG_USAGE}\n\n${usage()}`);
 }
