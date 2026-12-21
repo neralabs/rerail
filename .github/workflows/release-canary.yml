@@ -27,14 +27,13 @@ name: Release canary
 # docs/release.md ("Automatic canary builds", Rule packs) describes. They never hold core's back: a pack job that fails
 # fails the run in its own job, and core's canary still publishes and goes on to the journeys.
 #
-# The release journeys gate every canary (decision 0808): once what the run published is read back (and the pack
-# canaries proved), `journeys` runs them (journeys.yml, `channel: canary`) on the set a consumer on `canary` installs,
-# core at this run's canary version. A quiet night uses the newest core on `canary`, `next` or `latest`, so they
-# still run every night. Only when they pass does `notify-downstream` dispatch the consumers CANARY_DISPATCH_TARGETS
-# lists; a failed or cancelled journeys run leaves the canary on npm's `canary` tag, deploys nothing, and fails the run
-# in `withhold-downstream`, whose summary says so. Their pass is recorded (`journeys-pass-canary-<hash>`), which a
-# release of the same core needs before it goes to `next` (release.yml). On the nightly run, `track` keeps the issue of
-# a failing night (scripts/release/candidates/nightly-issue.mjs).
+# The release journeys run on every canary (decision 0808): once what the run published is read back (and the pack
+# canaries proved), `notify-downstream` dispatches the consumers CANARY_DISPATCH_TARGETS lists (staging/dev rollout)
+# immediately, while `journeys` runs the full suite (journeys.yml, `channel: canary`) in parallel on the set a consumer
+# on `canary` installs, core at this run's canary version. A quiet night uses the newest core on `canary`, `next` or
+# `latest`, so journeys still run every night. Their pass is recorded (`journeys-pass-canary-<hash>`), which a release
+# of the same core or packs needs before it goes to `next` (release.yml / release-packs.yml). On the nightly run,
+# `track` keeps the issue of a failing night (scripts/release/candidates/nightly-issue.mjs).
 
 on:
   schedule:
@@ -633,96 +632,20 @@ jobs:
       AZURE_OPENAI_API_KEY: ${{ secrets.AZURE_OPENAI_API_KEY }}
       CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
 
-  # A canary this run published whose journeys did not pass (failed, cancelled, or never ran) stays on npm's `canary`
-  # tag but is sent to no one: this job fails the run, and its summary says so, with the run's journeys and review.
-  withhold-downstream:
-    name: Withhold the downstream notice
-    needs: [plan, pack-plan, dist-tags, prove, journeys]
-    if: ${{ always() && (needs.dist-tags.result == 'success' || needs.prove.result == 'success') && needs.journeys.result != 'success' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 1
-          persist-credentials: false
-
-      - name: Set up Node.js v24
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24"
-
-      - name: Say the canary is published but sent to no one
-        env:
-          VERSION: ${{ needs.dist-tags.result == 'success' && needs.plan.outputs.version || needs.pack-plan.outputs.core }}
-          JOURNEYS: ${{ needs.journeys.result }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          REVIEW_URL: ${{ needs.journeys.outputs.review-url }}
-        run: node scripts/release/candidates/canary-dispatch.mjs withhold
-
-  # Dependency-running checks have no environment or release App secret. A failed notice retried after a pack-only
-  # publish must not dispatch the unchanged core with untested new packs.
-  dispatch-set:
-    name: Check the exact canary set before dispatch
-    outputs:
-      attempt: ${{ github.run_attempt }}
-    needs: [plan, pack-plan, dist-tags, prove, journeys]
-    if: ${{ !cancelled() && (needs.dist-tags.result == 'success' || needs.prove.result == 'success') && needs.journeys.result == 'success' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 1
-          persist-credentials: false
-
-      - name: Set up Node.js v24
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24"
-
-      - name: Install the release scripts' dependencies
-        run: npm ci --ignore-scripts
-
-      - name: Require the exact canary set that passed the journeys
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.journeys.outputs.core }}
-          HASH: ${{ needs.journeys.outputs.hash }}
-        run: node scripts/release/candidates/journeys-record.mjs check --core "$VERSION" --channel canary --hash "$HASH"
-
-  # Notifies the downstream consumers CANARY_DISPATCH_TARGETS lists once a canary publish is verified on npm and the
-  # release journeys passed on it: core's, whatever the packs did, else the pack canaries' once their proof passed,
-  # naming the core they ship beside, the core the journeys tested (docs/release.md, "Downstream notifications").
-  # The full set and its pass are checked again before dispatch: a pack-only publish invalidates an older notice too.
+  # Notifies the downstream consumers CANARY_DISPATCH_TARGETS lists as soon as a canary publish is verified on npm
+  # (decision 0808, amended): core's canary once `dist-tags` passed (after the pack jobs end, whatever they came to),
+  # else the pack canaries' once their proof passed, naming the core they ship beside (docs/release.md, "Downstream
+  # notifications"). Runs in parallel with `journeys`, which still gates `next` promotion.
   notify-downstream:
     name: Notify downstream consumers
-    needs: [plan, pack-plan, dist-tags, prove, journeys, dispatch-set]
-    if: ${{ !cancelled() && (needs.dist-tags.result == 'success' || needs.prove.result == 'success') && needs.journeys.result == 'success' && needs.dispatch-set.result == 'success' }}
+    needs: [plan, pack-plan, dist-tags, prove]
+    if: ${{ !cancelled() && (needs.dist-tags.result == 'success' || needs.prove.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: release-canary
     permissions:
       contents: read
     steps:
-      # Failed-jobs-only retries preserve successful upstream jobs. Refuse their stale check before any App token
-      # exists: rerun dispatch-set, whose dependent notice GitHub reruns with it.
-      - name: Require this attempt's canary set check
-        env:
-          CHECK_ATTEMPT: ${{ needs.dispatch-set.outputs.attempt }}
-        run: |
-          if [ "$CHECK_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]; then
-            message="Dispatch withheld: the exact canary set was checked in attempt ${CHECK_ATTEMPT:-none}, not this attempt ${GITHUB_RUN_ATTEMPT}. Re-run 'Check the exact canary set before dispatch' (its dependent notice re-runs with it)."
-            echo "::error::${message}"
-            echo "$message" >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          fi
-
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -741,8 +664,8 @@ jobs:
           CANARY_DISPATCH_TARGETS: ${{ vars.CANARY_DISPATCH_TARGETS }}
         run: node scripts/release/candidates/canary-dispatch.mjs parse
 
-      # The newest canary npm has now: a re-run of an older run, whose journeys failed at first, sends nothing once a
-      # newer canary is out (overtakenNotice in canary-dispatch.mjs), so notices never go out of order.
+      # The newest canary npm has now: a re-run of an older run sends nothing once a newer canary is out
+      # (overtakenNotice in canary-dispatch.mjs), so notices never go out of order.
       - id: canary
         name: Read core's canary dist-tag
         if: steps.parse.outputs.count != '0'
@@ -768,7 +691,7 @@ jobs:
           GH_TOKEN: ${{ steps.dispatch-token.outputs.token }}
           GITHUB_REPOSITORY_OWNER: ${{ github.repository_owner }}
           CANARY_DISPATCH_TARGETS: ${{ vars.CANARY_DISPATCH_TARGETS }}
-          VERSION: ${{ needs.journeys.outputs.core }}
+          VERSION: ${{ needs.dist-tags.result == 'success' && needs.plan.outputs.version || needs.pack-plan.outputs.core }}
           CANARY: ${{ steps.canary.outputs.version }}
         run: node scripts/release/candidates/canary-dispatch.mjs dispatch
 
