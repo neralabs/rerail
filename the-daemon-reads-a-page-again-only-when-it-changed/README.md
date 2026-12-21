@@ -1,6 +1,6 @@
 # The daemon keeps its SQLite cache across hook events
 
-For [pull request #1814](https://github.com/neralabs/rerail/pull/1814), head 6c4432e18c92. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/the-daemon-reads-a-page-again-only-when-it-changed`, not opened yet, head ccfd7ee0e8d9. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For [pull request #1814](https://github.com/neralabs/rerail/pull/1814), head 6c4
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 457 lines in 11 files: 250 ship, 207 are tests and text | Person approves. It changes the high-risk path `src/engine/storage/`. | Nothing. It needs no other change to work. | 3 |
+| 517 lines in 11 files: 261 ship, 256 are tests and text | Person approves. A person must review `src/engine/storage/` under `REVIEW.md:61,92,109`. | Nothing. It needs no other change to work. | 3 |
 
 ## 2. Intent, and the gap
 
@@ -33,7 +33,7 @@ On 19 December 2026 a Linux run counted the daemon's page reads per event at 100
 1. **Read first**, 10 min: `record-writes.ts`: `borrowConnection`, `connectionTo`, `#makeNow`, `#madeInTransaction`. Does the writer restore the lock wait and stay out of a store's transaction?
 2. 6 min: `database.ts`, `stores.ts`, `session-store.ts`, `audit-store.ts`, `presentation-preference-store.ts` and `code-rule-dsl-catalog.ts`.
 
-**Then skim**, 5 min: Check client identity before opening the feed, version changes across events, both schema refusals, the wait after contention and the row after the transaction.
+**Then skim**, 5 min: Check client identity, events before versions, both schema refusals, the wait after contention and the HUD trace against a read-only reader.
 
 ## 4. Risk against verification
 
@@ -45,14 +45,14 @@ Check the sharing tests first. Windows 11 and CI remain open.
 
 | Change | Check | Its limit, or why it does not hold yet |
 |---|---|---|
-| One connection | Windows 11: no new failure | No Windows 11 run. |
+| One connection | Windows 11: no new failure | No Windows 11 run covers this revision. |
 | One connection | CI at this head | CI has not run at this commit. |
 
 </details>
 
 ## 5. The changes
 
-**Share the record writer's connection**, medium risk: Across three events the runtime's data_version stayed constant. The API and six runtimes shared the writer's client.
+**Share the record writer's connection**, medium risk: The runtime keeps its cache across record writes. The HUD reads rules like a read-only viewer.
 
 **6. The decisions:** we made no choice here that a maintainer could have made differently.
 
@@ -62,16 +62,19 @@ This change does not require a new session list query or a change to the status 
 
 </details>
 
-<details><summary><b>8. What is not covered</b>: 3 not verified, 2 limits that stay</summary>
+<details><summary><b>8. What is not covered</b>: 3 not verified, 5 limits that stay</summary>
 
-1. **Two failures** at eaa31791b8d6 also occurred on main. One test disagreed with Git on a tie. The other missed a replaced folder.
-2. **Windows 11** did not run.
+1. **Importers** include 536 files after 15 exclusions and 20 that need pack fixtures. At 0c5af5f0e1 the Git message tie case failed on both source trees. We did not repeat the full selection at this revision.
+2. **Windows 11** did not run at this commit. Linux resident memory cannot establish a Windows working set.
 3. **Pi** shares the catalog opener. The native test sends a prompt through OMP, not a separate Pi host.
 
 **Limits that stay**
 
-- Another process's commit can invalidate the daemon's page cache. A large scan can evict pages.
-- The writer calls `client.pragma` twice per write to set the lock wait and restore it.
+- At 2 GB the session list can evict pages the checks need from the shared cache. Another process's commit can still reset it.
+- `borrowConnection` uses `resolve(path)`, not the real path. Links or letter case can split the cache.
+- Without a supplied connection these sites open their own: session-store.ts:911, audit-control.ts:349, audit-store.ts:1347, code-rule-dsl-catalog.ts:849, repository-start.ts:331, rule-store.ts:202 and code-rule-enforcer.ts:846.
+- A new viewer could record rules. `recorded-rules.ts:416,428,660` checks the client's read-only flag, but the shared client can write. The HUD skips recording. Audit and preference reads never call it.
+- No case checks restoration of the lock wait after a write throws.
 
 </details>
 
@@ -81,19 +84,18 @@ We ask no ruling.
 
 <details><summary><b>10. Evidence</b></summary>
 
-The description gives page and read counts in Before and after, then the cases and their results in How you tested it.
+The description gives the comparison in Before and after, then the cases and their results in How you tested it.
 
 | Where | What ran | Result |
 |---|---|---|
-| Linux x64 | API and native prompt cases | Both caught separate connections. Now the stores share the writer's client and the native catalog's version stays constant. |
-| Linux x64 | Three changed files, three runs | All 80 cases passed each time at eaa31791b8d6. The transaction cases cover both deferred and immediate mode. |
-| Linux x64 | Six sessions, 100 MB | Pages per hook fell from 157.09 to 1.82. Daemon read calls fell from 294.78 to 83.31. |
-| Linux x64 | Six sessions, 2 GB | Pages per hook fell from 1989.13 to 1574.45. The unchanged list query still accounts for 1514.41. |
-| Linux x64 | Four sessions, 400 events | The daemon made 37,391 read calls before and 27,474 after. |
-| Linux x64 | 20 changes reversed separately | All 21 runs failed at the intended point. Removing transaction deferral failed in both modes. Dropping a record on flush left no row after commit. |
-| Linux x64 | 536 importer files at eaa31791b8d6 | 11,983 cases passed, 164 skipped and two failed. All 80 cases in the changed files passed again. |
-| Linux x64 | Two filesystem cases on main | In 200 attempts each at 1775b902a3ce the replaced folder failed 163 times and the restored Git HEAD failed 18 times. |
+| Linux x64 | One session detail request | At 6c4432e18c the shared HUD ran nine rule statements against the read-only viewer's two. At ccfd7ee0e8d9 their statements matched. The test also rejected an empty trace. |
+| Linux x64 | Six sessions, 696 events | In three pairs per size, median daemon reads fell from 151,888 to 55,813 at 100 MB and from 1,257,569 to 1,156,582 at 2 GB. We do not know why worker reads nearly doubled at 100 MB but fell at 2 GB. |
+| Linux x64 | Cost of sharing | Median SQL statements rose at both sizes. Three runs took longer and three took less time. At 2 GB the session list caused 96% of page misses. |
+| Linux x64 | 90 minutes at 100 MB | Private resident memory ended at 199 MiB against main's 205 MiB. Both ended with 44,952 events. We do not know why the change produced 2,347 audits against main's 2,351. |
+| Linux x64 | Changed files and rules | At ccfd7ee0e8d9 all 82 cases in three files passed three times. The build from main ran 91 rules and found no new violations. Published 0.1.1 could not load the pack. |
+| Linux x64 | Before sending | We run the two test files changed in the last commit 30 times on GitHub's runner: record-writes.test.ts and runtime-database.test.ts. |
+| Git | Trial merge | Main at 24dd7397d5 merged cleanly. Three other changes overlap in the native test or the audit store. |
 
-**Sources.** The diff at eaa31791b8d6 against 1775b902a3ce and runs on a shared 16-core Linux machine. The page counts come from d6ee43caf05e. Only tests changed afterwards.
+**Sources.** Diff at ccfd7ee0e8d9 against 24dd7397d5. The last commit changed the record writer and its tests. The writer now reads PRAGMA busy_timeout before each lock attempt so it can restore the caller's wait. The paired runs and 90-minute memory measurements at 0c5af5f0e1bf on Linux x64 predate that extra read.
 
 </details>
