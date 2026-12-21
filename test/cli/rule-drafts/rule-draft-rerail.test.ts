@@ -566,7 +566,10 @@ describe("an edited copy of a pack's .rerail rule", { timeout: CHILD_TIMEOUT }, 
 
     const added = await run("add", [file, "--repo", repo]);
 
-    expect(added).toMatchObject({ exit: 0, stderr: "" });
+    expect(added.exit).toBe(0);
+    expect(added.stderr.split("\n")).toEqual([
+      `Preparing pack rules for ${repo}…`, expect.stringMatching(/^Pack rule preparation took (?:\d+ min(?: \d+ s)?|\d+ s)\.$/u), "",
+    ]);
 
     const database = openRerailDatabase(defaultRerailDatabasePath());
     try {

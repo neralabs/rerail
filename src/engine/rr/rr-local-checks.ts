@@ -357,7 +357,8 @@ export class RerailLocalChecks {
     const found = rrViolations(outcome.findings, check.rules, path => !insideAny(this.#host.nestedCheckouts(), path));
     const violations = reported.flatMap(file => editViolations(reportScope(file), file.edit, found, file.base));
     const failures = [...check.changed, ...rrRunFailures(outcome.failures, check.rules)];
-    const status = current.length === 0 ? "superseded" : failures.length > 0 ? "failed" : "completed";
+    // A combined run carries each stopped group's coverage gaps alongside the other groups' results.
+    const status = current.length === 0 ? "superseded" : failures.every(isCoverageGap) ? "completed" : "failed";
     this.#finish(check, { status, violations, failures });
     await this.#steer(check, reported, violations);
   }

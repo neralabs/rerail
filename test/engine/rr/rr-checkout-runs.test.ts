@@ -241,7 +241,6 @@ describe("a session's .rerail runs of one checkout", () => {
 
   for (const limit of [1, 2]) {
     it(`waits for a quick file-local check when gather takes the last free worker (pool limit ${limit})`, async () => {
-      vi.spyOn(CheckoutRrSession.prototype, "warm").mockResolvedValue(undefined);
       const root = realpathSync(mkdtempSync(join(tmpdir(), "rr-checkout-gather-")));
       tempDirs.push(root);
       writeFileSync(join(root, "a.ts"), "x\n");
@@ -263,14 +262,16 @@ describe("a session's .rerail runs of one checkout", () => {
       const pool = new RrLocalPool(fakeWorker, new PoolMemory(), () => limit, () => 60_000);
       const runs = checkoutRuns([localRule], pool, root);
       try {
-        // Warm the pool (spawns and measures the rule set) and leave worker(s) idle.
-        await runs.open();
-        await Promise.all(Array.from({ length: limit }, () => pool.run({ root, policies: ["/rules/local-ts.rerail"], options: {}, inputFiles: [] })));
+        // An installed pack gets its first measurement from a file check, not an empty run.
+        const check = () => pool.run({ root, policies: ["/rules/local-ts.rerail"], options: {}, inputFiles: ["a.ts"] });
+        await check();
+        const busy = Array.from({ length: limit - 1 }, check);
         expect(pool.hasCapacity).toBe(true);
-        // Taking the last idle worker must still return a waitable promise because hasCapacity was read before check() started.
+        // Taking the last slot must still return a waitable promise because gather reads capacity before starting.
         const waited = runs.gather([{ path: "a.ts", language: "typescript", generatedText: "x\n" }], 1, "touched-files", "steer", "session");
+        expect(pool.hasCapacity).toBe(false);
         expect(waited).toBeDefined();
-        await waited;
+        await Promise.all([...busy, waited]);
       } finally {
         await runs.close();
       }
