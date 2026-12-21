@@ -196,6 +196,52 @@ it.each(["queued", "evaluating", "failing its check", "waiting for the batch", "
   },
 );
 
+// The tie moves x and replaces y. The other evaluator reports e and t. This one owes only x
+// unless the runtime drops both steers, even if the writer's retry has already queued.
+it.each([
+  { next: "turn end before a write", retry: true, through: 1, expected: [[2, [2]], [3, [4]]] },
+  { next: "a write after hearing the tie", retry: false, through: 1, expected: [[3, [2, 4]]] },
+  { next: "a write after both drops", retry: false, through: 2, expected: [[3, [0, 2, 3, 4]]] },
+  { next: "a write after dropping the retry and the tie", retry: true, through: 2, expected: [[2, [2]], [3, [0, 2, 3, 4]]] },
+])("keeps a writer's dropped steer across adoption at $next", async ({ retry, through, expected }) => {
+  const root = await realpath(await temporaryDirectory());
+  const edit = { path: "a.py", language: "python", previousText: "a = 1\n", generatedText: "a = 1\nx = NEEDLE\ny = NEEDLE\n" } as const;
+  const tied = { ...edit, previousText: edit.generatedText, generatedText: "e = NEEDLE\na = 1\nx = NEEDLE\nt = NEEDLE\n" };
+  const queued: SteerMetadata[] = [];
+  let revision = 1;
+  let dropped = 0;
+  const enforcer = new NativeCodeRuleEnforcer(needleCatalog(), {
+    workspaceRoot: root, scope: "ai-output", mode: "steer",
+    steerDelivery: {
+      sourceRevision: () => revision,
+      wasUndelivered: (_session, _path, sent) => sent <= dropped,
+      requestSteer: async (_session, _delivery, _content, metadata) => { queued.push(metadata!); },
+    },
+  });
+  try {
+    await enforcer.openWorkspace("writer");
+    await enforcer.auditGeneratedEdits("writer", { revision, checkpoints: ["edit"], edits: [edit] });
+    await enforcer.settleGeneratedEdits();
+    dropped = 1;
+    revision = 2;
+    await writeFile(join(root, edit.path), tied.generatedText);
+    await enforcer.adoptEdits("writer", { revision, edits: [tied] });
+    await enforcer.settleGeneratedEdits();
+    if (retry) {
+      enforcer.turnEnded();
+      await enforcer.settleGeneratedEdits();
+    }
+    dropped = through;
+    revision = 3;
+    const appended = { ...edit, previousText: tied.generatedText, generatedText: `${tied.generatedText}z = NEEDLE\n` };
+    await enforcer.auditGeneratedEdits("writer", { revision, checkpoints: ["edit"], edits: [appended] });
+    await enforcer.settleGeneratedEdits();
+    expect(queued.map(steer => [steer.revision, steer.generatedEdit?.violations.map(item => item.span?.startLine)])).toEqual([[1, [1, 2]], ...expected]);
+  } finally {
+    await enforcer.close();
+  }
+});
+
 // A second writer inserts `e = NEEDLE` above the agent's lines. The first reading of the rules after the drop
 // owes the agent its surviving line, even when the reading comes from a log audit rather than the next write.
 it.each([

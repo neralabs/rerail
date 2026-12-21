@@ -122,21 +122,23 @@ it("steers a .rerail finding of an edit whose file-local check outwaited the bus
 // change no agent made is the repository's to check, so either leaves the dropped steer to that reading, which checks
 // the line again and steers it at the file's revision then.
 it.each([
-  { write: "the agent's write", batch: {}, steered: [1, 3], runs: 2 },
-  { write: "the agent's write it could not read back", batch: { readError: "a.py is locked" }, steered: [1, 2], runs: 2 },
-  { write: "a change no agent made", batch: { attributed: { attribution: "unattributed" } }, steered: [1, 2], runs: 3 },
-  { write: "a log check without attribution", batch: { mode: "log" }, steered: [1, 2], runs: 3 },
-] as const)("checks a.py once per check owed at $write after its steer was dropped", async ({ batch, steered, runs }) => {
+  { write: "the agent's write", batch: {}, runs: 2 },
+  { write: "the agent's write it could not read back", batch: { readError: "a.py is locked" }, runs: 2 },
+  { write: "a change no agent made", batch: { attributed: { attribution: "unattributed" } }, runs: 3 },
+  { write: "a log check without attribution", batch: { mode: "log" }, runs: 3 },
+] as const)("checks a.py once per check owed at $write after its steer was dropped", async ({ batch, runs }) => {
   worker.gate.resolve();
   const drops = droppedSteers();
   const { enforcer, steers, write } = await rerailEnforcer("written-again", drops);
   try {
     await write("a.py", 1, "assert x\n");
     await vi.waitFor(() => expect(steers).toHaveLength(1));
-    drops.drop(steers[0], 2);
-    await write("a.py", 3, "assert x\ny = 2\n", "assert x\n", batch);
+    // The runtime advances the file's revision before the next batch reads the rules.
+    const revision = 3;
+    drops.drop(steers[0], revision);
+    await write("a.py", revision, "assert x\ny = 2\n", "assert x\n", batch);
     const checked = Array.from({ length: runs }, () => ["a.py"]);
-    await vi.waitFor(() => expect([steers.map(steer => steer?.revision), worker.runs]).toEqual([steered, checked]));
+    await vi.waitFor(() => expect([steers.map(steer => steer?.revision), worker.runs]).toEqual([[1, 3], checked]));
   } finally {
     await enforcer.close();
   }

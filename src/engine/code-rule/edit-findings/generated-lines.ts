@@ -55,6 +55,22 @@ function projectHunk(ranges: readonly ByteRange[], projected: ByteRange[], hunk:
   }
 }
 
+/** Leave the tie's additions and replacements in the preimage: its evaluator already reported them.
+ * Only unchanged lines the earlier writer added still need to count as generated on the next write. */
+export function afterReportedTie(base: ReportBase, tie: CodeRuleEdit): ReportBase {
+  const { previousText, generatedText } = tie;
+  if (previousText === undefined || generatedText === undefined) return tie;
+  const ranges = projectedGeneratedRanges(base.previousText ?? "", previousText, generatedText);
+  const text = Buffer.from(generatedText);
+  let kept = "";
+  let at = 0;
+  for (const { start, end } of ranges) {
+    kept += text.toString("utf8", at, start);
+    at = end;
+  }
+  return { previousText: kept + text.toString("utf8", at) };
+}
+
 /** Whether any generated lines of `edit` since `base` still survive unchanged in `diskText`. */
 export function hasSurvivingGeneratedLines(scope: AuditScope, edit: CodeRuleEdit, base: ReportBase, diskText: string): boolean {
   if (reportsWholeFile(scope, edit, base)) return true;
