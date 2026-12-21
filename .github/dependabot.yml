@@ -26,9 +26,11 @@ updates:
       - "scripts/pack-data/runtimes/**"
       - "conformance/recorders/*/runtimes/**"
     groups:
-      # First match wins, so these come before npm-minor-patch. Each lands in a pull request of its own, so one that
-      # breaks holds back none of the others. Files that pin a version in step with these (the OMP host and its digests,
-      # the ast-grep reference version) are brought along by .github/workflows/dependabot-pins.yml.
+      # Dedicated groups sit before npm-minor-patch and are also excluded from it via exclude-patterns (without explicit
+      # exclude-patterns, npm-minor-patch absorbed @ast-grep/cli, vitest and @babel/* in #1710). Each lands in a pull
+      # request of its own, so one that breaks holds back none of the others. Files that pin a version in step with
+      # these (the OMP host and its digests, the ast-grep reference version) are brought along by
+      # .github/workflows/dependabot-pins.yml.
       omp-sdk:
         patterns: ["@oh-my-pi/*"]
       ast-grep-cli:
@@ -39,7 +41,20 @@ updates:
       # @babel/parser's AST is typed by @babel/types: one major of each is read with the other's types.
       babel:
         patterns: ["@babel/parser", "@babel/types"]
+      # package.json's allowScripts denies better-sqlite3's install scripts by exact version, so every bump fails
+      # check:install-scripts until someone confirms prebuilds/ and moves the key (scripts/check/check-install-scripts.mjs).
+      better-sqlite3:
+        patterns: ["better-sqlite3"]
       npm-minor-patch:
+        patterns: ["*"]
+        exclude-patterns:
+          - "@oh-my-pi/*"
+          - "@ast-grep/cli"
+          - "vitest"
+          - "@vitest/*"
+          - "@babel/parser"
+          - "@babel/types"
+          - "better-sqlite3"
         update-types: [minor, patch]
   - package-ecosystem: cargo
     directory: /
@@ -54,17 +69,36 @@ updates:
     # The Rust crates under fixtures/ are test data, not Rerail's dependencies.
     exclude-paths:
       - "fixtures/**"
+    ignore:
+      # Vendored and patched in native/vendor/ via [patch.crates-io] in Cargo.toml; bumping them through Dependabot
+      # either splits the dependency graph (e.g. #1265) or bypasses the vendored patches.
+      - dependency-name: "cranelift-*"
+      - dependency-name: "ast-grep-*"
+      - dependency-name: "tree-sitter"
+      - dependency-name: "block"
+      # Exact-pinned lockstep 0.0.x family (ruff_python_parser, ruff_python_ast, ruff_python_trivia, ruff_text_size);
+      # Dependabot opened a parser-only bump (#1532) despite the ruff group below. Bump all four together by hand.
+      - dependency-name: "ruff_*"
     groups:
       # ast-grep-language implements ast-grep-core's traits, so a version of one does not build against another
-      # version of the other: they must move together.
+      # version of the other: they must move together if ast-grep-* is ever un-ignored above.
       ast-grep:
         patterns: ["ast-grep-*"]
-      # ruff_python_parser, ruff_python_ast and ruff_text_size are pinned to one release (`=` in native/Cargo.toml) and
-      # build only against each other, so they move together. A ruff release can need a newer Rust than
-      # rust-toolchain.toml pins; that update waits for the toolchain bump.
+      # cranelift-codegen, cranelift-frontend, cranelift-module, cranelift-jit and cranelift-native must move together
+      # if cranelift-* is ever un-ignored above.
+      cranelift:
+        patterns: ["cranelift-*"]
+      # ruff_python_parser, ruff_python_ast, ruff_python_trivia and ruff_text_size are pinned to one release (`=` in
+      # native/Cargo.toml and native/crates/cpython/Cargo.toml) and build only against each other, so they must move
+      # together if ruff_* is ever un-ignored above.
       ruff:
         patterns: ["ruff_*"]
       cargo-minor-patch:
+        patterns: ["*"]
+        exclude-patterns:
+          - "ast-grep-*"
+          - "cranelift-*"
+          - "ruff_*"
         update-types: [minor, patch]
   # Every action and reusable workflow is pinned to a commit SHA with its release as a `# vX.Y.Z` comment; Dependabot
   # moves both. `/.github/actions/*` covers the composite actions, which `/` alone does not scan.
