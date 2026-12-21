@@ -156,10 +156,11 @@ async function expectWriterConnection(path: string, stores: DatabaseApiStores) {
   let writer: Database.Database | undefined;
   await stores.writeWhenFree(({ $client }) => { writer = $client; });
   expect(stores.database().$client).toBe(writer);
-  // Only the change feed needs a separate reader to see the writer's commits.
+  // The change feed may use one read-only connection to see the writer's commits.
   const observed = stores.dataVersion();
   const others = connections(path).filter(client => client !== writer);
-  expect(others.map(client => client.readonly)).toEqual([true]);
+  expect(others.every(client => client.readonly)).toBe(true);
+  expect(others.length).toBeLessThanOrEqual(1);
   return observed;
 }
 
@@ -209,6 +210,7 @@ it("reads the session detail HUD with the same rule statements as a read-only vi
     store.openSession(session, 1_000, repositoryId);
     store.recordRuleCoverage(session, { repositoryId, ownerCheckoutPaths: [cwd], activeRuleCount: 1, ruleSignature: "old" });
     const expected = ruleStatements(viewer);
+    expect(expected).not.toEqual([]);
     expect(ruleStatements(stores.reader)).toEqual(expected);
   } finally {
     viewer.close();

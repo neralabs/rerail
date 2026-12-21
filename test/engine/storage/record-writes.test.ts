@@ -364,6 +364,17 @@ it("keeps a record flushed inside an immediate transaction until the transaction
   expect(rows(path, "SELECT session_id FROM sessions")).toEqual([[session.sessionId]]);
 });
 
+it("preserves a zero lock wait on the shared connection after a record commits", async () => {
+  const { path, sessions } = await stores();
+  const shared = (await recordWrites()).borrowConnection(path);
+  closers.push(shared.close);
+  const client = shared.database.$client;
+  client.pragma("busy_timeout = 0");
+  sessions.openSession(session, 1_000);
+  expect(rows(path, "SELECT session_id FROM sessions")).toEqual([[session.sessionId]]);
+  expect(client.pragma("busy_timeout", { simple: true })).toBe(0);
+});
+
 describe("record writes while another process holds the write lock", () => {
   it("restore the shared connection's wait even when the record meets the lock", async () => {
     const { path, sessions } = await stores();

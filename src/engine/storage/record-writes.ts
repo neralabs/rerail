@@ -251,22 +251,23 @@ class FileRecordWriter {
 
   /**
    * True once `write` is made in one immediate transaction, and its listeners told (`onRecordsWritten`); false when the
-   * lock was held, before any statement ran. Other failures roll it back and throw. The transaction's statements are
-   * prepared once per connection. The transaction waits up to `lockWaitMs` for another connection's lock, then the
-   * connection gets back the wait every Rerail connection has, for the stores that share it: SQLite sets the wait as it
-   * prepares a `PRAGMA busy_timeout`, so each is prepared anew. While a store's transaction is open on the shared
-   * connection, the write waits as for a held lock, so it commits after that transaction and never inside it.
+   * lock was held, before `write` ran. Other failures roll it back and throw. The transaction's statements are
+   * prepared once per connection. The writer saves the connection's current wait, uses `lockWaitMs` for this write and
+   * restores the prior wait even if the write fails. SQLite sets the wait when it prepares `PRAGMA busy_timeout`, so
+   * the writer prepares each setting anew. While a store's transaction is open on the shared connection, the write
+   * waits as for a held lock, so it commits after that transaction and never inside it.
    */
   #makeNow(write: RecordWrite, lockWaitMs = 0): boolean {
     const database = this.#connection();
     const client = database.$client;
     if (client.inTransaction) return false;
+    const previousWaitMs = Number(client.pragma("busy_timeout", { simple: true }));
     client.pragma(`busy_timeout = ${String(lockWaitMs)}`);
     let made: boolean;
     try {
       made = this.#madeInTransaction(write, database);
     } finally {
-      client.pragma(`busy_timeout = ${String(BUSY_TIMEOUT_MS)}`);
+      client.pragma(`busy_timeout = ${previousWaitMs}`);
     }
     if (made) tellWritten(this.#path);
     return made;
