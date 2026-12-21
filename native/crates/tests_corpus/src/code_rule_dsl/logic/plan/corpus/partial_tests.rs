@@ -392,6 +392,61 @@ fn a_file_local_edit_finds_the_cross_parts_inputs_kept() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A constant relation reading two directories (`dir_entry(".", ...)` and `dir_entry("app", ...)`) re-derives when
+/// `app/` changes while `.` stays unchanged; the cone rounds' journal check (`still_fn`) keeps `dir_entry(".")`'s
+/// previous answer without calling `world.dir(".")`. The kept read must still be recorded in `world.consulted()` so
+/// the newly written constants frame keeps its `("dir", ".", ...)` leaf; otherwise a later file added to `.` while
+/// `app/`'s entry list stays unchanged would falsely hit the stale constants frame.
+#[test]
+fn a_kept_directory_request_remains_consulted_in_the_constants_frame() {
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = None);
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let marker = format!("{:?}", std::time::SystemTime::now());
+    let work = corpus("kept-dir-consulted", &marker, &[]);
+    let _cleanup = Cleanup(work.clone());
+    let root = work.join("src");
+    let out = work.join("out");
+    let store = work.join("kept.sqlite");
+    std::fs::create_dir_all(root.join("app")).unwrap();
+    let program = r#"
+.decl dir_entry(dir: symbol, name: symbol, is_dir: number)
+.decl file_line(path: symbol, i: number, text: symbol)
+.decl walk(x: symbol)
+walk(x) :- dir_entry(".", x, 1), !prefix(".", x).
+.decl manifest(x: symbol, f: symbol) staged
+manifest("", f) :- dir_entry(".", f, 0), f = "pyproject.toml".
+manifest(x, f) :- walk(x), dir_entry(x, f, 0), f = "pyproject.toml".
+.decl has_pin(x: symbol) cross_file staged
+has_pin(x) :- manifest(x, f), file_line(f, _, l), match(".*pydantic>=2.*", l).
+.decl reported(d: doc)
+reported(d) :- kind(k, "function_definition"), docof(k, d), has_pin("").
+.output reported
+"#;
+    let run_out = || {
+        let _ = std::fs::remove_dir_all(&out);
+        super::TEST_TAPE_CACHE.with(|p| *p.borrow_mut() = Some(store.clone()));
+        let report = super::run(program, &root, None, &out, "program", Binding::Cpu, 1 << 18).unwrap();
+        let rows: BTreeSet<Vec<String>> = crate::code_rule_dsl::logic::plan::output::shown(&out, "reported").unwrap_or_default().into_iter().collect();
+        (report, rows)
+    };
+    let (_, first) = run_out();
+    assert!(first.is_empty(), "run 1 has no files: {first:?}");
+
+    std::fs::write(root.join("app/schemas.py"), format!("# {marker}\ndef first():\n    pass\n")).unwrap();
+    let (_, second) = run_out();
+    assert!(second.is_empty(), "run 2 has no pyproject.toml: {second:?}");
+
+    std::fs::write(root.join("pyproject.toml"), "[project]\ndependencies = [\"pydantic>=2.7\"]\n").unwrap();
+    std::fs::write(root.join("app/schemas.py"), format!("# {marker}\ndef second():\n    pass\n")).unwrap();
+    let (_, third) = run_out();
+    assert_eq!(third.len(), 1, "run 3 must see pyproject.toml added to `.`: {third:?}");
+}
+
 /// Files with string annotations (guests, decision 0055): `Foo` and `Bar` are named only inside annotations.
 const ANNOTATED: &[(&str, &str)] = &[
     ("a.py", "from typing import List, Optional\n\nx: \"List[Foo]\" = []\n\ndef f(a: \"Optional[Bar]\") -> None:\n    assert a\n"),

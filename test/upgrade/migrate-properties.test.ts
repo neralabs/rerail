@@ -23,7 +23,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import Database from "better-sqlite3";
 import { subset, validRange } from "semver";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 vi.mock("node:fs", { spy: true });
 import { HOME_PACKS, migrateLibraryRulesOnRefresh, UPGRADE_STEPS } from "../../src/cli/index.js";
 import { applyMigration, openRerailDatabase, pendingMigrations, planMigration, recordCheckout, ruleIdOfText, runningCoreVersion, type MigrationDocument } from "../../src/engine/index.js";
@@ -37,6 +37,19 @@ import { repositoryWorld, type RepositoryWorld } from "../support/upgrade/worlds
 /** Reading `.rerail` rules starts the engine's runner; a run over a drawn state reads several. */
 const RUN_TIMEOUT = 240_000;
 const REPOSITORY_KEY = "remote:github.com/acme/app";
+
+// Each generated seed runs `testRr` against ephemeral temp checkouts and scratch copies whose paths are never reused.
+// Without `RERAIL_TAPE_CACHE=off`, `testing_store()` accumulates a distinct corpus root per call and degrades O(N^2)
+// past Windows CI's 45-minute shard timeout.
+let previousTapeCache: string | undefined;
+beforeAll(() => {
+  previousTapeCache = process.env.RERAIL_TAPE_CACHE;
+  process.env.RERAIL_TAPE_CACHE = "off";
+});
+afterAll(() => {
+  if (previousTapeCache === undefined) delete process.env.RERAIL_TAPE_CACHE;
+  else process.env.RERAIL_TAPE_CACHE = previousTapeCache;
+});
 
 const folders: string[] = [];
 afterEach(() => {
