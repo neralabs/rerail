@@ -110,11 +110,20 @@ describe("unit-test-times", () => {
     expect(gh).not.toHaveBeenCalled();
   });
 
-  it("prefers workflow_dispatch runs on main, skips warm-only push runs without unit jobs, and names the escape hatch when none match", () => {
+  it("orders workflow_dispatch and push runs newest-first, skips warm-only pushes without unit jobs, and names the escape hatch when none match", () => {
     const gh = vi.fn((args) => {
       const path = args[0] === "--paginate" ? args[1] : args[0];
-      if (path.includes("event=workflow_dispatch")) return JSON.stringify({ workflow_runs: [{ id: 101 }] });
-      if (path.includes("event=push")) return JSON.stringify({ workflow_runs: [{ id: 202 }, { id: 201 }] });
+      if (path.includes("event=workflow_dispatch")) {
+        return JSON.stringify({ workflow_runs: [{ id: 101, created_at: "2026-12-20T01:00:00Z" }] });
+      }
+      if (path.includes("event=push")) {
+        return JSON.stringify({
+          workflow_runs: [
+            { id: 202, created_at: "2026-12-21T02:00:00Z" },
+            { id: 201, created_at: "2026-12-21T01:00:00Z" },
+          ],
+        });
+      }
       if (path.endsWith("/101/jobs")) return jobsListing({ id: 1, name: "Unit tests (1/8)", conclusion: "success" });
       if (path.endsWith("/202/jobs")) return jobsListing({ id: 2, name: "Build", conclusion: "success" });
       if (path.endsWith("/201/jobs")) return jobsListing({ id: 3, name: "Unit tests (Windows, 1/16)", conclusion: "success" });
@@ -122,8 +131,8 @@ describe("unit-test-times", () => {
     });
 
     expect(latestUnitRuns(2, gh)).toEqual([
-      { run: "101", jobs: [{ id: 1, unit: { platform: "linux", shard: 1 } }] },
       { run: "201", jobs: [{ id: 3, unit: { platform: "win32", shard: 1 } }] },
+      { run: "101", jobs: [{ id: 1, unit: { platform: "linux", shard: 1 } }] },
     ]);
 
     const emptyGh = vi.fn((args) => (args[0].includes("/runs?") ? JSON.stringify({ workflow_runs: [] }) : ""));

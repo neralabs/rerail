@@ -4,8 +4,8 @@
 // file's time (` ✓ test/… (12 tests) 3456ms`), and keeps each file's median over the runs. The first shard also runs a
 // step after the suite (the coverage gate, the hook integration test); its time is kept as `firstShardExtraMs`, scaled
 // to test-file time by how many files that shard's suite ran side by side. Files no longer in the checkout are left
-// out. Needs the GitHub CLI, signed in. With no run ids it reads the latest successful full CI runs on main
-// (`workflow_dispatch` first, falling back to `push` runs that ran unit tests).
+// out. Needs the GitHub CLI, signed in. With no run ids it reads main's latest successful CI runs that ran unit tests
+// (combining `workflow_dispatch` and `push`, newest first).
 //   node scripts/generate/tests/unit-test-times.mjs [<run id>...]
 import { execFileSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
@@ -161,25 +161,28 @@ export function runJobs(run, gh = callGh) {
 
 function runsForEvent(event, count, gh) {
   const runs = JSON.parse(gh([`repos/{owner}/{repo}/actions/workflows/ci.yml/runs?branch=main&event=${event}&status=success&per_page=${count}`]));
-  return (runs.workflow_runs ?? []).map((run) => String(run.id));
+  return (runs.workflow_runs ?? []).map((run) => ({ id: String(run.id), createdAt: run.created_at ?? "" }));
 }
 
 /**
- * Recent successful CI runs on main that actually ran unit test jobs, preferring `workflow_dispatch` (full runs once
- * `push: main` runs warm-cache builders only) and falling back to `push` runs.
+ * Recent successful CI runs on main that actually ran unit test jobs, merging `workflow_dispatch` and `push` runs
+ * sorted newest-first so warm-only `push: main` runs are skipped without letting stale dispatches beat newer full
+ * pushes.
  */
 export function latestUnitRuns(count, gh = callGh) {
-  const seen = new Set();
-  const matched = [];
+  const byId = new Map();
   for (const event of ["workflow_dispatch", "push"]) {
     for (const run of runsForEvent(event, count * 2, gh)) {
-      if (seen.has(run)) continue;
-      seen.add(run);
-      const jobs = runJobs(run, gh);
-      if (jobs.length === 0) continue;
-      matched.push({ run, jobs });
-      if (matched.length >= count) return matched;
+      if (!byId.has(run.id)) byId.set(run.id, run);
     }
+  }
+  const candidates = [...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || Number(b.id) - Number(a.id));
+  const matched = [];
+  for (const { id: run } of candidates) {
+    const jobs = runJobs(run, gh);
+    if (jobs.length === 0) continue;
+    matched.push({ run, jobs });
+    if (matched.length >= count) return matched;
   }
   return matched;
 }
