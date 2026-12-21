@@ -100,12 +100,13 @@ function workers(root: string) {
   return { pool, reports };
 }
 
-/** Opening can answer before a worker finishes warming. Only read the edit's own reports in the assertion. */
-async function openBeforeEdit(runs: CheckoutRerailRuns, pool: RrLocalPool, root: string, reports: () => string[]): Promise<void> {
+/** Opening can answer before a worker finishes warming. Keep its store reads separate from the edit's. */
+async function openBeforeEdit(runs: CheckoutRerailRuns, pool: RrLocalPool, root: string, reports: () => string[]): Promise<string[]> {
   const warming = vi.spyOn(pool, "warm");
   await runs.open();
   await Promise.all(warming.mock.results.map(result => result.value));
-  if (readdirSync(join(root, "reports"), { recursive: true, encoding: "utf8" }).some(name => name.endsWith("profile.txt"))) reports();
+  const profiled = readdirSync(join(root, "reports"), { recursive: true, encoding: "utf8" }).some(name => name.endsWith("profile.txt"));
+  return profiled ? reports() : [];
 }
 
 // A private preparation can itself be followed by a store read. Check both decisions in every worker report.
@@ -265,9 +266,11 @@ it.each(["bad.py", "test_bad.py", "__init__.py", "bad.pyi", "reused.py", "config
         setUpTestRepository(other, { rerailRules: ["bandit-b307-eval", "ruff-pyi010-non-empty-stub-body"] });
         const first = checkout(other, catalogs, pool, true);
         try {
-          await openBeforeEdit(first.runs, pool, root, reports);
+          const opening = await openBeforeEdit(first.runs, pool, root, reports);
           expect(await first.edit("other.py", source)).toEqual(["bandit-b307-eval", "own-except"]);
-          expectStoredRead(reports());
+          const editReports = reports();
+          expectStoredRead([...opening, ...editReports]);
+          expect(editReports).toContainEqual(expect.stringMatching(/^  - reused: this process prepared the same program/u));
         } finally {
           await first.runs.close();
         }
