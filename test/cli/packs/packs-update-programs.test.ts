@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openRerailDatabase, ruleSettings, setRuleSetting } from "../../../src/engine/index.js";
 import { runPacksCommand } from "../../../src/cli/packs-cli.js";
-import { expectStoredProgram } from "../../engine/rr/support/stored-program.js";
+import { expectStoredProgram, prepareRequestedPrograms } from "../../engine/rr/support/stored-program.js";
 import { PACK_RULE_TIMEOUT } from "../../support/engine/pack-rerail-rule.js";
 import { installPackDirectory, linkingPackStore, pythonPackOf } from "../../support/installed-packs.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
@@ -37,7 +37,10 @@ it("prepares the programs of the repository `rerail packs calibrate` changed, an
   try {
     const store = linkingPackStore(home, {});
     expect(await runPacksCommand(["calibrate", "--repo", repo, "--dry-run"], () => "", store)).toBe(0);
+    await prepareRequestedPrograms();
     expect(await runPacksCommand(["calibrate", "--repo", repo], () => "", store)).toBe(0);
+    expect(starts).toEqual([]);
+    await prepareRequestedPrograms();
     expect(starts).toEqual([false]);
     await expectStoredProgram(repo);
   } finally {
@@ -47,7 +50,7 @@ it("prepares the programs of the repository `rerail packs calibrate` changed, an
   }
 });
 
-it("prepares an installed pack with no program stored for this engine, as `rerail update` ends, and removes it with the pack", { timeout: PACK_RULE_TIMEOUT }, async () => {
+it("prepares an installed pack with no program stored for this engine, after `rerail update` returns, and removes it with the pack", { timeout: PACK_RULE_TIMEOUT }, async () => {
   vi.stubEnv("RERAIL_HOME", home);
   // Linked as `rerail packs add <folder>` leaves it, with nothing prepared: npm has no newer version of it to offer.
   installPackDirectory(pythonPackOf(join(home, "python"), ["bandit-b307-eval"]), "python", home);
@@ -57,12 +60,15 @@ it("prepares an installed pack with no program stored for this engine, as `rerai
   const progress = vi.spyOn(process.stderr, "write").mockReturnValue(true);
   try {
     expect(await runPacksCommand(["update"], () => "", store)).toBe(0);
+    expect(existsSync(images)).toBe(false);
+    await prepareRequestedPrograms();
     expect(progress).toHaveBeenCalledWith("Preparing the python pack's rules…\n");
   } finally {
     progress.mockRestore();
   }
   expect(readdirSync(images)).toHaveLength(1);
   expect(await runPacksCommand(["remove", "python"], () => "", store)).toBe(0);
+  await prepareRequestedPrograms();
   expect(readdirSync(images)).toEqual([]);
 });
 
@@ -85,6 +91,8 @@ it("prepares the programs of the repository `rerail packs add` adds a pack to", 
   try {
     const pack = pythonPackOf(join(home, "python-added"), ["bandit-b307-eval", "ruff-e722-bare-except"]);
     expect(await runPacksCommand(["add", pack], () => "", linkingPackStore(home, {}))).toBe(0);
+    expect(existsSync(join(home, "rr-programs"))).toBe(false);
+    await prepareRequestedPrograms();
     expect(progress).toHaveBeenCalledWith(`Preparing pack rules for ${repo}…\n`);
     await expectStoredProgram(repo);
   } finally {

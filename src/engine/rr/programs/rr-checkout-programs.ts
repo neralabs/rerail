@@ -1,25 +1,31 @@
-/** Prepare, from a command or a setting's change, the stored programs a checkout's sessions will ask for, before any session opens it. */
+/** The daemon prepares current pack selections from the installed catalog and each changed checkout's settings. */
 import { CheckoutOwners } from "../../catalog/checkout-owner.js";
+import type { RuleCatalog } from "../../catalog/repository-model.js";
+import { loadRuleCatalog } from "../../catalog/rule-catalog.js";
 import { CheckoutCatalogs, startingCheckout } from "../../code-rule/code-rule-dsl-catalog.js";
+import { defaultRerailDatabasePath, defaultRerailHome } from "../../storage/rerail-home.js";
 import { activeLocalGroups } from "../rr-local-checks.js";
-import { localProgram, prepareLocalProgram, preparingRules, wholePackGroup, type LocalProgram } from "./rr-pack-program.js";
+import { withRuleFilesRead } from "../rr-rule-reads.js";
+import { localProgram, prepareInstalledPacks, prepareLocalProgram, preparingRules, wholePackGroup, type LocalProgram } from "./rr-pack-program.js";
+import { prepareRequests } from "./rr-preparation-requests.js";
 
-/**
- * The programs the checkout holding `folder` runs, prepared as its sessions' openings would ask for them, in the Rerail
- * home `home` whose database is `databasePath`. A repository whose settings differ from a pack's defaults runs a
- * different program from the one installation stored. Set-up, `rerail packs add`, `rerail packs calibrate`,
- * `rerail rules import`, dashboard writes and
- * copies of By Rerail rules prepare it here rather than on the repository's first edit.
- */
-export async function prepareCheckoutPrograms(
-  databasePath: string, folder: string, home: string, stderr: { write(text: string): unknown } = process.stderr,
-): Promise<void> {
-  await preparingRules(`pack rules for ${folder}`, async () => {
-    for (const program of await checkoutPrograms(databasePath, folder)) await prepareLocalProgram(home, program, {});
-  }, stderr);
+/** At startup also check packs installed by hand or prepared by a different engine. */
+export async function prepareRequestedPrograms(databasePath = defaultRerailDatabasePath(), atStart?: (catalog: RuleCatalog) => void): Promise<void> {
+  const home = defaultRerailHome();
+  await prepareRequests(home, async folder => {
+    if (folder === "") {
+      const catalog = await withRuleFilesRead(() => loadRuleCatalog(home));
+      atStart?.(catalog);
+      return prepareInstalledPacks(home, catalog, [...catalog.packs.values()]);
+    }
+    // A repository can disable rules or set options that differ from the pack's defaults.
+    await preparingRules(`pack rules for ${folder}`, async () => {
+      for (const program of await checkoutPrograms(databasePath, folder)) await prepareLocalProgram(home, program, {});
+    });
+  }, atStart !== undefined);
 }
 
-/** The packs' programs of the checkout holding `folder`, read with the database closed again before any is prepared. */
+/** Close the database before starting a preparation child. */
 async function checkoutPrograms(databasePath: string, folder: string): Promise<LocalProgram[]> {
   const catalogs = new CheckoutCatalogs(databasePath);
   try {

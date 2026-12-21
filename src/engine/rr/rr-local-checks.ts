@@ -15,7 +15,7 @@ import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit
 import { asWritten, reportScope, type Gathered } from "./rr-edit-runs.js";
 import type { RrLocalOutcome, RrLocalPool } from "./rr-local-pool.js";
 import { defaultRerailHome } from "../storage/rerail-home.js";
-import { checkGroups, localGroups, localProgram, pendingPreparation, prepareLocalProgram, useProgram, wholePackGroup } from "./programs/rr-pack-program.js";
+import { checkGroups, localGroups, localProgram, prepareLocalProgram, useProgram, wholePackGroup } from "./programs/rr-pack-program.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { insideAny, takes } from "./rr-rule-scope.js";
@@ -59,7 +59,7 @@ function isOn(rule: RerailRuleEntry): boolean {
 /**
  * The programs a checkout's sessions run its file-local rules in (`localGroups`), of those of `rules` on in some folder
  * whose files are unchanged: a session's opening asks the store for each one's key, so set-up and calibration prepare
- * the packs' ones from this too (`prepareCheckoutPrograms`), and the two cannot ask for different keys.
+ * the packs' ones from this too (`prepareRequestedPrograms`), and the two cannot ask for different keys.
  */
 export function activeLocalGroups(rules: readonly RerailRuleEntry[]): RerailRuleEntry[][] {
   return localGroups(unchangedRules(rules.filter(rule => rule.fileLocal === true && isOn(rule))).rules);
@@ -97,9 +97,6 @@ export class RerailLocalChecks {
   readonly #deferred = new Map<string, Gathered>();
   /** Checks whose audit was started and not yet recorded as ended. */
   readonly #open = new Set<LocalCheck>();
-  /** For each edit waiting for its programs' builds before its check begins, the call that records it as interrupted. */
-  // not checkout-keyed: this session's edits of its one checkout, each gone when its wait ends or `close()` runs.
-  readonly #waiting = new Set<() => void>();
   /** How long the last completed check's run took here; fallback when `quickWithin` is called without specific edits. */
   #lastWallMs = Infinity;
   #closed = false;
@@ -186,17 +183,12 @@ export class RerailLocalChecks {
     }
   }
 
-  /**
-   * Ends all open local checks, and those of edits still waiting for a build, immediately as `interrupted` while the
-   * audit store is still open.
-   */
+  /** End all open checks as `interrupted` while the audit store is still open. */
   close(): void {
     this.#closed = true;
     this.#releasePrograms();
     this.#bases.clear();
     this.#deferred.clear();
-    for (const interrupt of this.#waiting) interrupt();
-    this.#waiting.clear();
     for (const check of [...this.#open]) {
       check.controller.abort();
       this.#finish(check, { status: "interrupted" });
@@ -219,16 +211,10 @@ export class RerailLocalChecks {
     await this.#checkPrepared(written, owner, active, matching);
   }
 
-  /**
-   * Checks `written` against the groups of `matching` once their stored programs are prepared. When the session closes
-   * while it waits, `close()` records the check as interrupted, as it does a check that began, and nothing runs.
-   */
+  /** A worker opens the stored program or prepares a private one before starting the file's deadline. */
   async #checkPrepared(written: readonly Gathered[], owner: AuditOwner, active: readonly RerailRuleEntry[], matching: readonly RerailRuleEntry[]): Promise<void> {
     const groups = localGroups(active, matching);
-    const builds = groups.flatMap(group => pendingPreparation(defaultRerailHome(), localProgram(group)) ?? []);
-    const interrupt = () => this.#finish(this.#begin(written, owner, unchangedRules(matching)), { status: "interrupted" });
-    if (builds.length > 0 && !await this.#waitForBuilds(builds, interrupt)) return;
-    // Check the file digests after any wait, including policies present only to keep a batch stable.
+    // Check the file digests, including policies present only to keep a batch stable.
     const verified = unchangedRules(groups.flat());
     const valid = new Set(verified.rules);
     const selected = new Set(matching.map(rule => rule.id));
@@ -240,17 +226,6 @@ export class RerailLocalChecks {
       .filter(({ rules }) => rules.some(rule => selected.has(rule.id)));
     const outcomes = await Promise.all(ready.map(({ rules, key }) => this.#runGroup(check, rules, key)));
     await this.#settle(check, combined(check, ready.map(part => part.rules), outcomes));
-  }
-
-  /** Waits for `builds` with `interrupt` where `close()` finds it; whether the session is still open after. */
-  async #waitForBuilds(builds: readonly Promise<boolean>[], interrupt: () => void): Promise<boolean> {
-    this.#waiting.add(interrupt);
-    try {
-      await Promise.all(builds);
-    } finally {
-      this.#waiting.delete(interrupt);
-    }
-    return !this.#closed;
   }
 
   async #runGroup(check: LocalCheck, rules: readonly RerailRuleEntry[], programKey: string | null): Promise<RrLocalOutcome> {

@@ -16,7 +16,7 @@ import { parseJsonWithoutDuplicateKeys } from "../engine/json-duplicate-keys.js"
 import { listRepositories, lookupCheckout, readableRepositoryRows, repositoryHistoryIds } from "../engine/catalog/repository-registry.js";
 import { defaultRulesDumpPath, exportRulesDump, importRulesDump, type RulesDump } from "../engine/catalog/rule-bootstrap.js";
 import { checkoutsOnDisk, recordEveryRepositoryRules } from "../engine/catalog/repository-rules/recorded-rules.js";
-import { prepareCheckoutPrograms } from "../engine/rr/programs/rr-checkout-programs.js";
+import { requestPreparation } from "../engine/rr/programs/rr-preparation-requests.js";
 import { agentRunsText, agentSession } from "../engine/agent-session.js";
 import { hasHelpFlag, isHelpAction, writeCommandUsage } from "./usage/usage.js";
 
@@ -160,7 +160,7 @@ export function runRulesCommand(
   usage: () => string,
   io: { stdout?: { write(text: string): unknown } } = {},
   env: NodeJS.ProcessEnv = process.env,
-): number | Promise<number> {
+): number {
   const stdout = io.stdout ?? process.stdout;
   const action = args[0];
   if (isHelpAction(action)) return writeCommandUsage("rules", undefined, stdout);
@@ -228,7 +228,7 @@ export function runRulesCommand(
     } finally {
       db.$client.close();
     }
-    return prepareImported(database, folders, refusedCount);
+    return prepareImported(folders, refusedCount);
   }
   throw new Error(`Unknown rules action: ${action ?? "(none)"}\n\n${usage()}`);
 }
@@ -244,8 +244,8 @@ function importedCheckouts(db: RerailDatabase, known: ReturnType<typeof readable
 }
 
 /** Finish the writes and close the import's database before preparing any checkout, including after a file refusal. */
-async function prepareImported(database: string, folders: Set<string>, refusedCount: number): Promise<number> {
-  for (const folder of folders) await prepareCheckoutPrograms(database, folder, defaultRerailHome());
+function prepareImported(folders: Set<string>, refusedCount: number): number {
+  for (const folder of folders) requestPreparation(defaultRerailHome(), folder);
   return refusedCount > 0 ? 1 : 0;
 }
 

@@ -30,16 +30,11 @@ import { fixturesPath, repositoryPath } from "../support/oracles.js";
 import { holdRemovals } from "../support/platform/held-removal.js";
 import { removeFolderSync } from "../support/platform/remove-folder.js";
 
-// Spy only on the removal and clock overrides. Preparation reads the store through real file streams.
-vi.mock("node:fs/promises", async original => {
-  const fs = await original<typeof import("node:fs/promises")>();
-  return { ...fs, rm: vi.fn(fs.rm) };
-});
+// Spied on so a test can make Windows hold a run's staging folder for a moment.
+vi.mock("node:fs/promises", { spy: true });
 const { rm: actualRm } = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
-vi.mock("node:fs", async original => {
-  const fs = await original<typeof import("node:fs")>();
-  return { ...fs, writeFileSync: vi.fn(fs.writeFileSync) };
-});
+// Spied on so a test can hold the file clock still (holdFileClockStill); every other test writes through the real one.
+vi.mock("node:fs", { spy: true });
 const { writeFileSync: actualWriteFileSync } = await vi.importActual<typeof import("node:fs")>("node:fs");
 
 const homes: string[] = [];

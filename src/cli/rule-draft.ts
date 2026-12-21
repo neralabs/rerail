@@ -47,7 +47,7 @@ import {
   createdRerailRuleOf, createdRulesDirectory, ownRerailFiles, policyIdOf, writtenRerailRule, readCreatedRerailRule, storedRerailRuleOf, withPolicyId,
 } from "../engine/catalog/rerail-rules/created-rerail-rule.js";
 import { runRerailPolicies, type RrDescription, type RrRunOutcome } from "../engine/rr/rr-runner.js";
-import { prepareCheckoutPrograms } from "../engine/rr/programs/rr-checkout-programs.js";
+import { requestPreparation } from "../engine/rr/programs/rr-preparation-requests.js";
 import { inRuleScope } from "../engine/rr/rr-rule-scope.js";
 import { BLOCK_STEERS_NOTE, type RuleMode } from "../engine/catalog/rule-mode.js";
 import { blockModeEnabled, conversationRulesEnabled, experimentOffMessage, personalRulesEnabled } from "../engine/experimental-features.js";
@@ -1905,16 +1905,13 @@ async function runAdd(file: string, repo: string, stdout: CommandOutput, stderr:
     link.hash = `rule/${encodeURIComponent(added.ruleId)}`;
     stdout.write(`  ${link.href}\n`);
   }
-  await prepareCopied(added, repo, stderr);
+  prepareCopied(added, repo);
   return 0;
 }
 
-/**
- * Copying a By Rerail rule switches the original off where the copy is added. Prepare the changed program now
- * so the next session can open it from the store.
- */
-async function prepareCopied(added: AddedRule, repo: string, stderr: CommandOutput): Promise<void> {
-  if (added.copiedFromRuleId !== null) await prepareCheckoutPrograms(defaultRerailDatabasePath(), repo, defaultRerailHome(), stderr);
+/** Copying a By Rerail rule switches the original off where the copy is added. */
+function prepareCopied(added: AddedRule, repo: string): void {
+  if (added.copiedFromRuleId !== null) requestPreparation(defaultRerailHome(), repo);
 }
 
 /** Each `.test` block of the `.rerail` rule file `file`, run by the Engine. */

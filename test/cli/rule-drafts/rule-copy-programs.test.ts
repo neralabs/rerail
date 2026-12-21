@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, expect, it, vi } from "vitest";
 import { runRuleDraftCommand } from "../../../src/cli/rule-draft.js";
-import { expectStoredProgram } from "../../engine/rr/support/stored-program.js";
+import { expectStoredProgram, prepareRequestedPrograms } from "../../engine/rr/support/stored-program.js";
 import { installPackDirectory } from "../../support/installed-packs.js";
 import { fixturesPath } from "../../support/oracles.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
@@ -34,14 +34,16 @@ it("prepares the programs of the repository a copy of a pack's rule is added to,
   try {
     writeFileSync(file, (await run("show", ["rr-sample-print-call", "--repo", repo])).stdout.replace("Use logging instead of print.", "Log it instead."));
     const copy = await run("add", [file, "--repo", repo]);
-    expect(copy.exit).toBe(0);
+    expect(copy).toMatchObject({ exit: 0, stderr: "" });
+    await prepareRequestedPrograms();
     await expectStoredProgram(repo);
-    expect(copy.stderr.split("\n")).toEqual([
-      `Preparing pack rules for ${repo}…`, expect.stringMatching(/^Pack rule preparation took (?:\d+ min(?: \d+ s)?|\d+ s)\.$/u), "",
-    ]);
     writeFileSync(file, (await run("show", ["rr-sample-print-call-copy", "--repo", repo])).stdout.replace("Log it instead.", "Log it, never print."));
     expect(await run("add", [file, "--repo", repo])).toMatchObject({ exit: 0, stderr: "" });
+    const progress = vi.spyOn(process.stderr, "write");
+    await prepareRequestedPrograms();
+    expect(progress).not.toHaveBeenCalled();
   } finally {
+    vi.restoreAllMocks();
     vi.unstubAllEnvs();
   }
 });

@@ -6,6 +6,10 @@ import { localProgram, programKey } from "../../../../src/engine/rr/programs/rr-
 import { restoreImage } from "../../../../src/engine/rr/programs/rr-program-image.js";
 import { defaultRerailHome } from "../../../../src/engine/storage/rerail-home.js";
 
+/** Run either side of the daemon's handoff without starting a second process in command tests. */
+export { prepareRequestedPrograms } from "../../../../src/engine/rr/programs/rr-checkout-programs.js";
+export { requestPreparation } from "../../../../src/engine/rr/programs/rr-preparation-requests.js";
+
 /** Each fixture has one installed pack with active file-local rules. A fresh checkout must find its exact image. */
 export async function expectStoredProgram(root: string, databasePath?: string): Promise<void> {
   const catalogs = new CheckoutCatalogs(databasePath);

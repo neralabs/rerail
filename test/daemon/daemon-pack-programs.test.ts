@@ -1,6 +1,5 @@
 /**
- * A daemon started ahead of any session prepares the program of each installed pack, as installation does, so the
- * first session's first edit finds it stored rather than preparing it on that edit's deadline.
+ * The daemon prepares packs installed before and after it starts, without waiting for a session.
  */
 import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,7 +7,7 @@ import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { serveRerailDaemon } from "../../src/daemon/daemon.js";
 import type { TrayDaemon } from "../../src/daemon/tray.js";
-import { expectStoredProgram } from "../engine/rr/support/stored-program.js";
+import { expectStoredProgram, requestPreparation } from "../engine/rr/support/stored-program.js";
 import { setUpTestRepository } from "../support/repository-rules.js";
 import { DAEMON_STATE_FILE } from "../../src/runtime/index.js";
 import { installPackDirectory, pythonPackOf } from "../support/installed-packs.js";
@@ -24,7 +23,7 @@ vi.mock("../../src/engine/rr/programs/rr-pack-program.js", async () => {
   } };
 });
 
-it("prepares each installed pack's program at its start, once it has said which packs it runs", { timeout: 60_000 }, async () => {
+it("prepares the installed pack at startup and its replacement while serving", { timeout: 60_000 }, async () => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "dp-")));
   vi.stubEnv("RERAIL_HOME", home);
   // Linked as `rerail packs add <folder>` leaves it, with nothing prepared.
@@ -45,6 +44,12 @@ it("prepares each installed pack's program at its start, once it has said which 
     await until(() => prepared.mock.calls.length === 1, 30_000, "the daemon's preparation");
     const checkout = realpathSync(mkdtempSync(join(home, "checkout-")));
     setUpTestRepository(checkout, { packs: ["python"] });
+    await expectStoredProgram(checkout);
+    const updated = pythonPackOf(join(home, "updated"), ["bandit-b307-eval", "ruff-e722-bare-except"]);
+    // A command runs in a different process, without the daemon's background rule reader.
+    installPackDirectory(updated, "python", home);
+    requestPreparation(home);
+    await vi.waitFor(() => expect(prepared).toHaveBeenCalledTimes(2), { timeout: 30_000 });
     await expectStoredProgram(checkout);
   } finally {
     const { daemon } = tray;

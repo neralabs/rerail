@@ -273,34 +273,6 @@ describe("RerailLocalChecks", () => {
     }
   });
 
-  it("records an edit waiting for its program's build as interrupted when its session closes", async () => {
-    const root = tempDir("rr-local-closed-");
-    const ruleDir = tempDir("rr-local-closed-rules-");
-    writeFileSync(join(root, "a.ts"), "const x = 1;\n");
-    const own = makeRule(ruleDir, "pending", ["**/*.ts"], "typescript");
-    const pack: RerailRuleEntry[] = [{ ...own, provenance: { ...own.provenance, source: { kind: "pack", id: "sample", packId: "sample" } } }];
-    const build = Promise.withResolvers<boolean>();
-    vi.spyOn(programs, "pendingPreparation").mockReturnValueOnce(build.promise);
-    const results: AuditResult[] = [];
-    const checks = new RerailLocalChecks({
-      sessionId: "s1",
-      workspaceRoot: root,
-      rules: () => pack,
-      catalogRevision: () => "v1",
-      audits: { start: () => "audit", finish: (_id, result) => { results.push(result); }, progress: () => undefined, interrupt: () => undefined },
-      steerTarget: { sessionId: "s1", delivery: { requestSteer: async () => undefined }, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
-      nestedCheckouts: () => [],
-      pool: {} as RrLocalPool,
-    });
-    const checked = checks.check([{ path: "a.ts", language: "typescript", generatedText: "const x = 1;\n", previousText: "" }], 1, "ai-output", "steer", "session");
-    checks.close();
-    // At the close, while the audit store is open, not once the build ends; and nothing is recorded after it.
-    expect(results).toEqual([{ status: "interrupted" }]);
-    build.resolve(true);
-    await checked;
-    expect(results).toEqual([{ status: "interrupted" }]);
-  });
-
   it("isolates session preimages from repository edits and retries deferred !asWritten session edits at turn end", async () => {
     const root = tempDir("rr-local-owner-");
     const ruleDir = tempDir("rr-local-owner-rules-");

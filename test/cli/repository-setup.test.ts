@@ -16,7 +16,7 @@ import { folderFromAnswer, runSetup, setupPacks, startRerail, startRerailStep } 
 import { workspaceStartState } from "../../src/runtime/index.js";
 import { remoteSessionReason, runSetupCommand, type SetupIo } from "../../src/cli/setup-cli.js";
 import { ManagedUpdater } from "../../src/setup/index.js";
-import { expectStoredProgram } from "../engine/rr/support/stored-program.js";
+import { expectStoredProgram, prepareRequestedPrograms } from "../engine/rr/support/stored-program.js";
 import { directoryPackStore, repositoryPackVersions } from "../support/directory-pack-store.js";
 import { installPack, installPackDirectory, removeInstalledPacks } from "../support/installed-packs.js";
 import { repositoryPath } from "../support/oracles.js";
@@ -76,6 +76,8 @@ describe("set-up and the repository's own lint config", { timeout: SETUP_TIMEOUT
     });
     try {
       await runSetup(agentIo(), request(setup, environment, { answer: "start", repo: setup.repo, packs: TYPESCRIPT }));
+      expect(starts).toEqual([]);
+      await prepareRequestedPrograms(setup.databasePath);
     } finally {
       progress.mockRestore();
     }

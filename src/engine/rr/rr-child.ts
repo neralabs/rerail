@@ -60,8 +60,9 @@ async function prime(session: NativeRrSession, request: Pick<RrRunRequest, "poli
   return empty;
 }
 
-/** Only the closed store goes in the image folder. */
-async function prepareProgram(request: Extract<RrChildRequest, { kind: "prepare" }>): Promise<boolean> {
+/** Preparation uses its own session. Only the closed store goes in the image folder. */
+async function prepareOrAnswer(request: RrChildRequest): Promise<unknown> {
+  if (request.kind !== "prepare") return answer(request);
   const store = join(dirname(request.out), "image", "store");
   mkdirSync(store, { recursive: true });
   const result = await prime(openSession(store), request, request.samples);
@@ -69,8 +70,7 @@ async function prepareProgram(request: Extract<RrChildRequest, { kind: "prepare"
 }
 
 /** The addon's answer to `request`, parsed. */
-async function answer(request: RrChildRequest): Promise<unknown> {
-  if (request.kind === "prepare") return await prepareProgram(request);
+async function answer(request: Exclude<RrChildRequest, { kind: "prepare" }>): Promise<unknown> {
   const runtime = loadNativeBinding().CodeRuleDslRuntime;
   if (request.kind === "describe") return JSON.parse(runtime.describeRr(JSON.stringify(request.paths)));
   return JSON.parse(await runtime.runRr(engineRequest(request.run)));
@@ -145,6 +145,12 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** A private preparation uses the same dialect samples as the shared program. */
+async function runOrPrime(session: NativeRrSession, request: Extract<RrSessionRequest, { run: RrRunRequest }>): Promise<unknown> {
+  if (request.samples !== undefined) return prime(session, request.run, request.samples);
+  return JSON.parse(await session.run(engineRequest(request.run)));
+}
+
 /** The child creates the folder it writes to. Only the parent knows which other folders are free to remove. */
 async function sessionAnswer(session: NativeRrSession, request: Exclude<RrSessionRequest, { openProgram: string }>): Promise<RrSessionAnswer> {
   try {
@@ -153,10 +159,7 @@ async function sessionAnswer(session: NativeRrSession, request: Exclude<RrSessio
       return { id: request.id, ok: true, value: null };
     }
     mkdirSync(request.run.out, { recursive: true });
-    const value: unknown = request.samples === undefined
-      ? JSON.parse(await session.run(engineRequest(request.run)))
-      : await prime(session, request.run, request.samples);
-    return { id: request.id, ok: true, value };
+    return { id: request.id, ok: true, value: await runOrPrime(session, request) };
   } catch (error) {
     return { id: request.id, ok: false, message: messageOf(error) };
   }
@@ -202,7 +205,7 @@ async function main(args: string[]): Promise<void> {
   reportToParent(dirname(requestFile));
   endWithParent(dirname(requestFile));
   const request = JSON.parse(readFileSync(requestFile, "utf8")) as RrChildRequest;
-  const result: RrChildResult = await answer(request).then(
+  const result: RrChildResult = await prepareOrAnswer(request).then(
     value => ({ ok: true, value, peakRssBytes: peakRssBytes() }),
     (error: unknown) => ({ ok: false, message: messageOf(error), peakRssBytes: peakRssBytes() }),
   );

@@ -26,17 +26,13 @@ import {
   upsertLibraryRule,
 } from "../../src/engine/index.js";
 import { installPackDirectory, withJsonRules } from "../support/installed-packs.js";
-import { expectStoredProgram } from "../engine/rr/support/stored-program.js";
+import { expectStoredProgram, prepareRequestedPrograms } from "../engine/rr/support/stored-program.js";
 import { setUpTestRepository } from "../support/repository-rules.js";
 import { fixturesPath } from "../support/oracles.js";
 import { BLOCK_STEERS_NOTE, createdRulesDirectory, readCreatedRerailRule, storeLibraryRule } from "../../src/engine/index.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { forgetBudgetStops, rememberStop, rerailRuleFiles, ruleFingerprint, skippedFor } from "../../src/engine/index.js";
 import { withExperiments } from "../support/environment/experiments.js";
-
-// Only the preparation cases install a real pack beside the JSON catalog and run the background preparation.
-const prepares = vi.hoisted(() => vi.fn<(databasePath: string, folder: string, home: string) => Promise<void>>(async () => undefined));
-vi.mock("../../src/engine/rr/programs/rr-checkout-programs.js", () => ({ prepareCheckoutPrograms: prepares }));
 
 withExperiments("BLOCK_MODE");
 
@@ -432,24 +428,13 @@ describe("rule settings: suppressions and config", () => {
     vi.stubEnv("RERAIL_HOME", root);
     installPackDirectory(fixturesPath("packs", "rr-sample"), "rr-sample");
     setUpTestRepository(checkout, { packs: ["rr-sample"] });
-    const real = await vi.importActual<typeof import("../../src/engine/rr/programs/rr-checkout-programs.js")>("../../src/engine/rr/programs/rr-checkout-programs.js");
-    // A write that waited for its preparation would not answer.
-    const held = Promise.withResolvers<void>();
-    let settingAtStart;
-    prepares.mockClear().mockImplementationOnce(async (...args) => {
-      settingAtStart = stores.database().select().from(ruleSettings).all().find(row => row.targetId === RULE);
-      await held.promise;
-      await real.prepareCheckoutPrograms(...args);
-    });
     try {
       expect(await put(path, body())).toMatchObject({ status: 200 });
-      held.resolve();
-      await vi.waitFor(() => expect(prepares.mock.calls).toEqual([[join(root, "rerail.sqlite"), checkout, root]]), { timeout: 2_000 });
-      await prepares.mock.results[0]!.value;
-      expect(settingAtStart).toMatchObject(path.startsWith("/api/library-rules/") ? { on: false } : { mode: "log" });
+      const setting = stores.database().select().from(ruleSettings).all().find(row => row.targetId === RULE);
+      expect(setting).toMatchObject(path.startsWith("/api/library-rules/") ? { on: false } : { mode: "log" });
+      await prepareRequestedPrograms();
       await expectStoredProgram(checkout);
     } finally {
-      held.resolve();
       vi.unstubAllEnvs();
     }
   });

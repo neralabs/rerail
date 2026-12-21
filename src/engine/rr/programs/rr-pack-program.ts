@@ -132,16 +132,9 @@ function notPrepared(outcome: RrChildOutcome): string {
   return "the engine did not prepare it";
 }
 
-/** Opening registers the work before yielding. An edit can join its own build without occupying a worker. */
+/** A session opening and the daemon can share a build. An edit never waits for it. */
 // not checkout-keyed: Rerail homes, then program keys; each build's own `finally` ends its entry.
 const preparing = new Map<string, Map<string, Promise<boolean>>>();
-
-export function pendingPreparation(home: string, program: LocalProgram): Promise<boolean> | undefined {
-  const builds = preparing.get(home);
-  if (!builds) return undefined;
-  const key = programKey(program);
-  return key === undefined ? undefined : builds.get(key);
-}
 
 // not checkout-keyed: Rerail homes, then the program keys this process's open sessions use, each with its count of uses;
 // the release `useProgram` returns ends a use, and a checkout's next warm-up or close calls it.
@@ -168,16 +161,15 @@ export function useProgram(home: string, program: LocalProgram): () => void {
 }
 
 /**
- * A command's preparation (installation, `rerail packs update`, set-up), as against a session opening's: it waits for
- * the home's preparation lock (`preparationWaitMs`) and says what it still left unprepared. `pack`: the pack an
- * installation prepares; set-up's program, like a session's, has none.
+ * When preparing on a command's behalf, the daemon waits for the home's lock and reports what it left unprepared.
+ * Only the default installed program belongs to a pack. A checkout's selection has no pack here.
  */
 export interface CommandPreparation {
   readonly pack?: string | undefined;
 }
 
 /**
- * How long a command waits for another process's preparation to let go of the home's lock: that preparation's own
+ * How long the daemon waits for another process's preparation to let go of the home's lock: that preparation's own
  * deadline (`preparationBudgets`). An opening waits only up to its own budget.
  */
 export function preparationWaitMs(): number {
@@ -242,7 +234,7 @@ async function publish(home: string, key: string, program: LocalProgram, command
   }
 }
 
-/** A command that still found another process preparing past its wait says what it left to the next opening. */
+/** Report what the daemon left to the next opening when another process held the lock. */
 function leftUnprepared(home: string, command: CommandPreparation): void {
   const rules = command.pack === undefined ? "this repository's pack rules are" : `the ${command.pack} pack's rules are`;
   process.stderr.write(`rerail: ${rules} not prepared: another Rerail process was preparing rules in ${join(home, "rr-programs")} `
@@ -280,16 +272,14 @@ function installedRule(catalog: RuleCatalog, id: string): LocalRule[] {
   return [{ documents, config: null, files: rerailRuleFiles(document.rule) }];
 }
 
-/** Include the wait for another process's preparation. Command results, including JSON, stay on stdout. */
-export async function preparingRules(
-  subject: string, prepare: () => Promise<void>, stderr: { write(text: string): unknown } = process.stderr,
-): Promise<void> {
+/** The daemon log includes time waiting for another process's preparation. */
+export async function preparingRules(subject: string, prepare: () => Promise<void>): Promise<void> {
   const start = performance.now();
-  stderr.write(`Preparing ${subject}…\n`);
+  process.stderr.write(`Preparing ${subject}…\n`);
   try {
     await prepare();
   } finally {
-    stderr.write(`Pack rule preparation took ${formatDuration(performance.now() - start)}.\n`);
+    process.stderr.write(`Pack rule preparation took ${formatDuration(performance.now() - start)}.\n`);
   }
 }
 

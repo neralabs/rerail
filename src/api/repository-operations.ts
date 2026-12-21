@@ -7,7 +7,7 @@
  * edited; they may never turn Follow .gitignore off; people may change anything.
  */
 import { existsSync } from "node:fs";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { and, eq, sql } from "drizzle-orm";
 import { z, ZodError } from "zod";
 import { resetRepositoryHistoryIn, type RerailDatabase } from "../engine/storage/database.js";
@@ -71,8 +71,7 @@ import {
 import { recordedRuleCatalog, WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleOrigin, worktreeRulesDirectory } from "../engine/catalog/worktree-pack.js";
 import { rerailRuleFiles } from "../engine/catalog/rerail-rules/rerail-rule.js";
 import { type BudgetStop, budgetStops, clearBudgetStops, repositoryOf, ruleFingerprint } from "../engine/rr/rr-over-budget.js";
-import { prepareCheckoutPrograms } from "../engine/rr/programs/rr-checkout-programs.js";
-import { defaultRerailHome } from "../engine/storage/rerail-home.js";
+import { requestPreparation } from "../engine/rr/programs/rr-preparation-requests.js";
 import { checkouts, libraryRules, repositories, ruleAttachments, ruleSettings, RULE_KINDS } from "../engine/storage/schema.js";
 import { ruleKindOf, type RuleDocument } from "../engine/catalog/rule-store.js";
 import { ApiError, defineOperation, writtenWhenFree, type Operation, type RerailApiStores } from "./operation.js";
@@ -878,16 +877,17 @@ function preparingPrograms(operation: Operation): Operation {
     handler: async (stores, input, caller) => {
       const answer = await operation.handler(stores, input, caller);
       // The body names its target as the handler read it (`targetShape`, `folderShape`).
-      void prepareTargetPrograms(stores.database().$client.name, () => resolveTarget(stores, input as TargetInput, caller, false));
+      prepareTargetPrograms(dirname(stores.database().$client.name), () => resolveTarget(stores, input as TargetInput, caller, false));
       return answer;
     },
   };
 }
 
-/** Prepares the programs of `target`'s checkout on disk, its database at `databasePath`; a failure leaves them to the next opening. */
-async function prepareTargetPrograms(databasePath: string, target: () => Target): Promise<void> {
+/** A repository setting can change the effective rules in several checkouts. Leave the reads to the daemon. */
+function prepareTargetPrograms(home: string, target: () => Target): void {
   try {
-    await prepareCheckoutPrograms(databasePath, await checkoutOnDisk(target()), defaultRerailHome());
+    const { repository, checkout } = target();
+    for (const row of checkout ? [checkout] : repository.checkouts) requestPreparation(home, row.checkoutPath);
   } catch (error) {
     // A repository with no checkout on this disk has none to prepare.
     if (!(error instanceof ApiError)) process.stderr.write(`rerail: could not prepare the rules a setting changed: ${error instanceof Error ? error.message : String(error)}\n`);

@@ -26,6 +26,13 @@ export interface RrLocalRequest extends LocalProgram {
   readonly signal?: AbortSignal | undefined;
 }
 
+type WarmRequest = Omit<RrLocalRequest, "inputFiles" | "signal"> & { readonly prepared?: boolean };
+
+/** Reading a prepared pack on an empty run would make the first edit wait for an extra evaluation. */
+function needsWarmup(request: WarmRequest): boolean {
+  return !request.prepared && request.policies.length > 0;
+}
+
 /** How a file-local check ended in the pool: the runner's outcome, `left` if aborted, or `waited` past its wait. */
 export type RrLocalOutcome = RrRunOutcome | LeftRunEnd | RrWaited;
 
@@ -195,9 +202,8 @@ export class RrLocalPool {
    * if this policy set is already measured, joins an in-flight warm-up for the same set, and never queues behind
    * busy workers (so warm-ups never contend with live edit checks or flip `hasCapacity` false).
    */
-  warm(request: Omit<RrLocalRequest, "inputFiles" | "signal"> & { readonly prepared?: boolean }): Promise<void> {
-    // Reading the image on an empty run would make the first edit wait for an extra evaluation.
-    if (request.prepared || request.policies.length === 0) return Promise.resolve();
+  warm(request: WarmRequest): Promise<void> {
+    if (!needsWarmup(request)) return Promise.resolve();
     const policyKey = policySetKey(request.policies, request.options);
     if (this.#measured.has(policyKey)) return Promise.resolve();
     const existing = this.#warming.get(policyKey);

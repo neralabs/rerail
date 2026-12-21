@@ -149,11 +149,10 @@ export class RrSession {
     if (this.#lost !== undefined) return this.#unsent(deadlineMs);
     const { programRules, ...input } = run;
     const { programKey } = input;
-    if (typeof programKey === "string" || programKey === null) {
-      const failure = await this.#openProgram(root, programKey, input, programRules);
-      if (failure !== undefined) return failure;
-    }
-    return this.#runInput(root, input, deadlineMs);
+    const failure = typeof programKey === "string" || programKey === null
+      ? await this.#openProgram(root, programKey, input, programRules)
+      : undefined;
+    return failure ?? this.#runInput(root, input, deadlineMs);
   }
 
   /** Copy before starting the check's clock. On a miss, prepare the same batches privately, without checkout inputs. */

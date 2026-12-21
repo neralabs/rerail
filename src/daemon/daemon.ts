@@ -50,11 +50,12 @@ import { repositoriesWithRuleCounts } from "../api/repository-operations.js";
 import type { ChangeFeedOptions } from "../api/change-feed.js";
 import { nativeHealth as loadNativeHealth, type NativeHealth } from "../engine/native/native.js";
 import { modelStatus } from "../engine/native/model-status.js";
-import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
+import type { RuleCatalog } from "../engine/catalog/repository-model.js";
 import { type LeftoverChildFolders, removeLeftoverChildFolders } from "../engine/rr/rr-child-process.js";
 import { daemonMemoryBytes } from "../engine/rr/rr-budgets.js";
-import { readRuleFilesInBackground, withRuleFilesRead } from "../engine/rr/rr-rule-reads.js";
-import { prepareInstalledPacks } from "../engine/rr/programs/rr-pack-program.js";
+import { readRuleFilesInBackground } from "../engine/rr/rr-rule-reads.js";
+import { prepareRequestedPrograms } from "../engine/rr/programs/rr-checkout-programs.js";
+import { watchPreparations } from "../engine/rr/programs/rr-preparation-requests.js";
 import { repositoryRulesVersionReader } from "../engine/catalog/rule-configuration.js";
 import { defaultRerailDatabasePath, type RerailDatabase } from "../engine/storage/database.js";
 import { moveRuleProvenancesInWorker } from "../engine/storage/rule-provenance-move.js";
@@ -1928,11 +1929,8 @@ function reportStart(daemon: RerailDaemon, leftovers: LeftoverChildFolders): voi
  * Says in daemon.log which rule packs the daemon runs, and which it left out. Their rule files are read off the
  * daemon's thread (`withRuleFilesRead`), so it says so once those it has not read before are read, and the daemon
  * answers meanwhile. A pack whose files are still being read then is said to be so, not left out: it loads once read.
- * Then each installed pack whose program no command stored for this engine (one linked by hand, or installed before
- * an upgrade) is prepared, as installation prepares it, so a session's first edit finds it stored.
  */
-async function reportRulePacks(): Promise<void> {
-  const catalog = await withRuleFilesRead(() => loadRuleCatalog());
+function reportRulePacks(catalog: RuleCatalog): void {
   const packs = [...catalog.packs.values()].map(pack => `${pack.id}@${pack.version ?? "unversioned"}`);
   process.stdout.write(`rule packs: ${packs.length === 0 ? "none installed" : packs.join(", ")}\n`);
   // A pack left out is otherwise only visible to someone who asks (`rerail packs list`, `GET /api/rule-packs`).
@@ -1940,8 +1938,6 @@ async function reportRulePacks(): Promise<void> {
     const pack = `${skipped.packageName ?? skipped.path}${skipped.version === null ? "" : `@${skipped.version}`}`;
     process.stdout.write(skipped.beingRead === true ? `rule pack still being read: ${pack}; it loads once that read is done\n` : `rule pack left out: ${pack}: ${skipped.reason}\n`);
   }
-  // As a command does: it waits for another process's preparation, and says on stderr, daemon.log, what it left.
-  await prepareInstalledPacks(defaultRerailHome(), catalog, [...catalog.packs.values()]);
 }
 
 async function runRerailDaemon(argv: readonly string[], services: RerailDaemonServices = {}): Promise<void> {
@@ -1986,11 +1982,13 @@ async function runRerailDaemon(argv: readonly string[], services: RerailDaemonSe
     ...optionalDaemonOptions(arguments_, tls),
   });
   reportStart(daemon, leftovers);
+  const stopPreparing = watchPreparations(defaultRerailHome(), startup => prepareRequestedPrograms(databasePath, startup ? reportRulePacks : undefined));
   let trayHandle: TrayHandle | undefined;
   const way = daemonExit({
     // The icon goes first, so it never offers a daemon that is closing.
     close: async () => {
       trayHandle?.close();
+      stopPreparing();
       await daemon.close();
     },
     release: () => mainInstance?.release(),
@@ -2042,7 +2040,4 @@ async function runRerailDaemon(argv: readonly string[], services: RerailDaemonSe
   });
   // A hook that waits out a blocked event loop times out before its event reaches the daemon: this line says why.
   watchEventLoopBlocking(line => process.stderr.write(line));
-  void reportRulePacks().catch((error: unknown) => {
-    process.stderr.write(`rerail daemon: could not read the installed rule packs: ${error instanceof Error ? error.message : String(error)}\n`);
-  });
 }

@@ -114,6 +114,10 @@ const RACY_STAMP_MS = 2_000;
 const cachedDigests = new Map<string, CachedRuleDigest>();
 checkoutRecords(cachedDigests);
 
+function readableRule(info: Stats): boolean {
+  return info.isFile() && info.size <= MAX_RULE_FILE_BYTES;
+}
+
 function stampMatches(cached: CachedRuleDigest, info: Stats): boolean {
   return (
     cached.dev === info.dev &&
@@ -157,7 +161,7 @@ export function ruleFileSha256(path: string): string | undefined {
   if (cached !== undefined) {
     try {
       const info = diskRuleFileReads().stat(path);
-      if (!info.isFile() || info.size > MAX_RULE_FILE_BYTES) {
+      if (!readableRule(info)) {
         cachedDigests.delete(path);
         return undefined;
       }
@@ -186,7 +190,7 @@ function readRuleDigest(path: string): string | undefined {
   try {
     const readStartedAt = Date.now();
     const info = fstatSync(descriptor);
-    if (!info.isFile() || info.size > MAX_RULE_FILE_BYTES) {
+    if (!readableRule(info)) {
       cachedDigests.delete(path);
       return undefined;
     }

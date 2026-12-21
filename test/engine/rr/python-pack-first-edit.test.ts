@@ -14,7 +14,10 @@ import { loadNativeBinding } from "../../../src/engine/native/native.js";
 import { localWorkerBudgets, preparationBudgets } from "../../../src/engine/rr/rr-budgets.js";
 import { CheckoutRerailRuns } from "../../../src/engine/rr/rr-checkout-runs.js";
 import { RrLocalPool } from "../../../src/engine/rr/rr-local-pool.js";
-import { localProgram } from "../../../src/engine/rr/programs/rr-pack-program.js";
+import { prepareRequestedPrograms } from "../../../src/engine/rr/programs/rr-checkout-programs.js";
+import * as programs from "../../../src/engine/rr/programs/rr-pack-program.js";
+import { localProgram, prepareLocalProgram } from "../../../src/engine/rr/programs/rr-pack-program.js";
+import { activeLocalGroups } from "../../../src/engine/rr/rr-local-checks.js";
 import { RrSession } from "../../../src/engine/rr/rr-session.js";
 import { addPackSpecs } from "../../../src/setup/index.js";
 import { PACK_RULE_TIMEOUT } from "../../support/engine/pack-rerail-rule.js";
@@ -34,6 +37,7 @@ function stored(): [string, string | undefined][] {
 }
 /** The programs stored once the pack was added, read before any case prepares one itself. */
 let storedAtInstall: [string, string | undefined][] = [];
+let storedByDaemon: [string, string | undefined][] = [];
 
 /**
  * Runs `work` while another process's preparation holds the home's lock, as a daemon's opening of another repository
@@ -71,9 +75,11 @@ beforeAll(async () => {
   const python = pythonPackOf(join(home, "python"), [
     ...expected, "bandit-b101-assert-used", "ruff-f822-undefined-export", "ruff-pyi010-non-empty-stub-body", "ruff-c901-complex-structure",
   ]);
-  const added = await whileAnotherPrepares(async () => await addPackSpecs([python], linkingPackStore(home, {})));
+  const added = await addPackSpecs([python], linkingPackStore(home, {}));
   expect(added).not.toHaveProperty("problem");
   storedAtInstall = stored();
+  await whileAnotherPrepares(() => prepareRequestedPrograms());
+  storedByDaemon = stored();
 }, PACK_RULE_TIMEOUT);
 
 // Each case's sessions, catalogs and preparations use the test's home.
@@ -102,8 +108,10 @@ function workers(root: string) {
 
 /** Opening can answer before a worker finishes warming. Keep its store reads separate from the edit's. */
 async function openBeforeEdit(runs: CheckoutRerailRuns, pool: RrLocalPool, root: string, reports: () => string[]): Promise<string[]> {
+  const preparing = vi.spyOn(programs, "prepareLocalProgram");
   const warming = vi.spyOn(pool, "warm");
   await runs.open();
+  await Promise.all(preparing.mock.results.map(result => result.value));
   await Promise.all(warming.mock.results.map(result => result.value));
   const profiled = readdirSync(join(root, "reports"), { recursive: true, encoding: "utf8" }).some(name => name.endsWith("profile.txt"));
   return profiled ? reports() : [];
@@ -138,8 +146,38 @@ function checkout(root: string, catalogs: CheckoutCatalogs, pool: RrLocalPool, o
   return { runs, edit };
 }
 
+it("checks the first edit privately while the daemon is preparing the installed pack", { timeout: PACK_RULE_TIMEOUT }, async () => {
+  const root = mkdtempSync(join(home, "checkout-"));
+  setUpTestRepository(root, { packs: ["python"] });
+  const catalogs = new CheckoutCatalogs();
+  const { pool, reports } = workers(root);
+  const { runs, edit } = checkout(root, catalogs, pool, true);
+  const sent = vi.spyOn(pool, "run");
+  const release = Promise.withResolvers<void>();
+  const child = childProcess.runChild;
+  vi.spyOn(checks, "engineBuild").mockReturnValue("not stored yet");
+  const [group] = activeLocalGroups(catalogs.catalog(root).snapshot().rerailRules);
+  vi.spyOn(childProcess, "runChild").mockImplementationOnce(async (...args) => {
+    await release.promise;
+    return child(...args);
+  });
+  const preparing = prepareLocalProgram(home, localProgram(group!), {});
+  const first = edit("first.py", source);
+  try {
+    // Dispatch before releasing the build. Waiting for it would leave the edit behind unrelated work.
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(await first).toEqual(expected);
+    expect(reports().some(line => line === "  - prepared" || line.startsWith("  - prepared,"))).toBe(true);
+  } finally {
+    release.resolve();
+    await Promise.allSettled([preparing, first]);
+    await runs.close();
+    catalogs.close();
+  }
+});
 
-it("adds the Python pack while another process prepares, and a repository's opening asks for the program it stored", { timeout: PACK_RULE_TIMEOUT }, async () => {
+it("returns from packs add before preparing and reads the daemon's program on the first edit", { timeout: PACK_RULE_TIMEOUT }, async () => {
+  expect(storedAtInstall).toEqual([]);
   const root = mkdtempSync(join(home, "checkout-"));
   mkdirSync(join(root, "app"));
   setUpTestRepository(root, { packs: ["python"] });
@@ -151,8 +189,8 @@ it("adds the Python pack while another process prepares, and a repository's open
     await runs.open();
     expect(await edit("app/first.py", source)).toEqual(expected);
     expectStoredRead(reports());
-    // Installation stored one program, and the opening stored none: it asked for installation's key and built nothing.
-    expect([storedAtInstall.map(([, pack]) => pack), stored()]).toEqual([["python"], before]);
+    // The daemon stored one program. The opening and the edit both used its key.
+    expect([storedByDaemon.map(([, pack]) => pack), stored()]).toEqual([["python"], before]);
   } finally {
     await runs.close();
     catalogs.close();
@@ -176,6 +214,8 @@ it("prepares the program when rules import turns a Ruff rule off, and the first 
     writeFileSync(file, JSON.stringify({ ...dump, repositories: [renamed] }));
     const progress = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     expect(await runRulesCommand(["import", file], () => "usage", { stdout: { write: () => true } }, {})).toBe(0);
+    expect(stored()).toEqual(before);
+    await prepareRequestedPrograms();
     const calibrated = stored();
     await runs.open();
     expect(await edit("app/calibrated.py", source)).toEqual(expected);
@@ -215,7 +255,7 @@ it("uses the program another process publishes as it releases the opening's lock
   const catalogs = new CheckoutCatalogs();
   const { pool, reports } = workers(root);
   const { runs, edit } = checkout(root, catalogs, pool, true);
-  const image = join(home, "rr-programs", storedAtInstall[0]![0]);
+  const image = join(home, "rr-programs", storedByDaemon[0]![0]);
   const stage = join(home, "publishing");
   renameSync(image, stage);
   try {
@@ -275,11 +315,10 @@ it.each(["bad.py", "test_bad.py", "__init__.py", "bad.pyi", "reused.py", "config
           await first.runs.close();
         }
       }
-      // The edit's check joins the build an opening starts, while the opening waits beside it for 5 s at most.
-      const opening = runs.open();
+      if (name === "configured.py" || name === "upgraded.py") await openBeforeEdit(runs, pool, root, reports);
+      else await runs.open();
       const findings = name === "configured.py" ? [...expected, "ruff-c901-complex-structure"].sort() : expected;
       expect(await edit(`app/${name}`, source)).toEqual(name.endsWith(".pyi") ? ["ruff-e722-bare-except", "ruff-pyi010-non-empty-stub-body"] : findings);
-      await opening;
       expectStoredRead(reports());
       if (name === "configured.py") {
         const images = join(home, "rr-programs");

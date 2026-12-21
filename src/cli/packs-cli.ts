@@ -24,8 +24,7 @@ import { isRepositoryManifestPath, REPOSITORY_MANIFEST_FILE } from "../engine/ca
 import { isWorktreePack, WORKTREE_PACK_ID, worktreeRuleCatalog, worktreeRulesDirectory, type RuleFile } from "../engine/catalog/worktree-pack.js";
 import { recordedRepositoryRules, recordedRuleFiles } from "../engine/catalog/repository-rules/recorded-rules.js";
 import { openRerailDatabase, RERAIL_DATABASE_FILE, type RerailDatabase } from "../engine/storage/database.js";
-import { prepareCheckoutPrograms } from "../engine/rr/programs/rr-checkout-programs.js";
-import { prepareInstalledPacks } from "../engine/rr/programs/rr-pack-program.js";
+import { requestPreparation } from "../engine/rr/programs/rr-preparation-requests.js";
 import { streamProgress } from "../runtime/progress.js";
 import { workspacePacks, workspaceStartState, type WorkspacePacks } from "../runtime/repository-start.js";
 import {
@@ -658,15 +657,15 @@ function addToCheckout(packs: readonly NamedPack[], args: readonly string[], hom
 
 /**
  * The checkout of each repository `placements` added a pack to: the repository's packs together, or its settings of the
- * pack added, can make another program than installation stored, which `add` then prepares there, as set-up does.
+ * pack added, can select a different program from the pack's defaults.
  */
 function addedRoots(placements: readonly Placement[]): string[] {
   return placements.flatMap(placement => "checkouts" in placement && "adding" in placement.added && placement.added.adding.length > 0 ? [placement.checkouts[0].checkoutPath] : []);
 }
 
-/** Prepares the programs of each checkout of `roots` in `home` (`prepareCheckoutPrograms`), one after another. */
-async function prepareAdded(home: string, roots: readonly string[] | undefined): Promise<void> {
-  for (const root of roots ?? []) await prepareCheckoutPrograms(join(home, RERAIL_DATABASE_FILE), root, home);
+/** Ask the daemon for the selections that include the new placements. */
+function prepareAdded(home: string, roots: readonly string[] | undefined): void {
+  for (const root of roots ?? []) requestPreparation(home, root);
 }
 
 /**
@@ -689,7 +688,7 @@ async function add(args: readonly string[], usage: () => string, store: PackStor
   const here = addToCheckout(namedPacks(specs, catalog), args, store.home, process.cwd());
   write([...installedLines(store.home), ...mergedPackLines(added.merged), ...warnings, ...here.lines]);
   if (here.problem !== undefined) throw new Error(here.problem);
-  await prepareAdded(store.home, here.added);
+  prepareAdded(store.home, here.added);
   const leftOut = leftOutNamedPacks(specs, catalog);
   if (leftOut.length > 0) throw new Error(leftOut.join("\n"));
   return 0;
@@ -731,8 +730,8 @@ async function remove(args: readonly string[], usage: () => string, store: PackS
     if (problem !== undefined) throw new Error(problem);
     await store.remove(removed);
   });
-  // A removed pack's stored program goes with it; nothing is prepared.
-  await prepareInstalledPacks(store.home, loadRuleCatalog(store.home), []);
+  // The daemon removes obsolete images under the preparation lock.
+  requestPreparation(store.home);
   write(installedLines(store.home));
   return 0;
 }
@@ -803,10 +802,8 @@ async function update(args: readonly string[], usage: () => string, store: PackS
   // channel `rerail update` recorded; under a signed profile, the recorded one.
   const channel = packsUpdateChannelSlot(restricted ? undefined : checkoutChannel(process.cwd()), process.env, updateChannel(store.home), restricted);
   const run = await updatePacks(store, streamProgress(process.stderr), undefined, channel);
-  // `rerail update` ends with this command, run by the core it made active. A stored program names the engine that
-  // prepared it, so the packs no update moved are prepared again here rather than at a session's first edit.
-  const catalog = loadRuleCatalog(store.home);
-  await prepareInstalledPacks(store.home, catalog, [...catalog.packs.values()]);
+  // A core update can change the engine even when every pack is current.
+  requestPreparation(store.home);
   if (run.problems.length > 0) {
     process.stderr.write(`warning: could not check every rule pack for a newer version: ${run.problems.map(clean).join("; ")}\n`);
   }
@@ -819,15 +816,12 @@ async function update(args: readonly string[], usage: () => string, store: PackS
   return 1;
 }
 
-/**
- * `rerail packs calibrate`, then the programs of the repository it calibrated: a change of its rule settings that moves
- * a pack rule off the pack's own makes another program than installation stored, prepared here, not at its next edit.
- */
-async function calibrate(args: readonly string[], usage: () => string, store: PackStore): Promise<number> {
+/** Only a calibration that writes settings can change the checkout's program. */
+function calibrate(args: readonly string[], usage: () => string, store: PackStore): number {
   const code = runPacksCalibrateCommand(args, usage, { home: store.home });
   if (hasHelpFlag(args)) return code;
   const { flags, options } = parseArguments(args, { flags: ["--dry-run", "--json"], options: ["--repo"] }, usage);
-  if (!flags.has("--dry-run")) await prepareCheckoutPrograms(join(store.home, RERAIL_DATABASE_FILE), resolve(options.get("--repo") ?? process.cwd()), store.home);
+  if (!flags.has("--dry-run")) requestPreparation(store.home, resolve(options.get("--repo") ?? process.cwd()));
   return code;
 }
 
