@@ -18,7 +18,7 @@ rerail-accel = { path = ".." }
 rerail-forest = { path = "../../forest" }
 # The process's device, and Metal's awaited GPU seconds.
 rerail-device = { path = "../../gpu/device" }
-rustc-hash = "=2.1.3"
+rustc-hash = "=2.1.4"
 # The compiled kernels' store: its keys (`gpu::kernels`), and the process's memory and files.
 sha2 = "0.10"
 libc = "0.2.189"
