@@ -793,6 +793,8 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   #sessionId: string | undefined;
   #revision = 0;
   readonly #versions = new Map<string, number>();
+  // not checkout-keyed: file paths within this workspace, like #versions, but only readable writes and ties take the check.
+  readonly #lastWrite = new Map<string, number>();
   readonly #workspaceRevisions = new Map<NativeCodeRuleDslWorkspace, number>();
   readonly #workspaceEvaluations = new Map<NativeCodeRuleDslWorkspace, Evaluation>();
   readonly #workspaceStorage = new Map<NativeCodeRuleDslWorkspace, Promise<boolean>>();
@@ -1276,6 +1278,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
         const { base, written } = await this.#preimageOf(previous);
         this.#unreported.set(path, { base: previous.projected?.base ?? this.#reportBase(path, base), written, published: false });
       }
+      this.#deferEdit(path, previous);
     } finally {
       this.#release(previous);
     }
@@ -1358,8 +1361,10 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   #takeWrites(edits: readonly CodeRuleEdit[], written: boolean | undefined): void {
     // A tie (no written argument) already has a steering check in another session.
     for (const edit of edits) {
-      const owns = written === undefined || (written && edit.readError === undefined);
-      this.#owed.supersede(edit.path, owns ? undefined : "log");
+      if (written === undefined || (written && edit.readError === undefined)) {
+        this.#lastWrite.set(edit.path, this.#revision);
+        this.#owed.supersede(edit.path);
+      } else this.#owed.supersede(edit.path, "log");
     }
     if (written) this.#rerail?.writing(edits.filter(edit => edit.readError === undefined).map(edit => edit.path));
   }
@@ -1833,13 +1838,19 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     if (reason === "timeout") stored.timedOut = true;
   }
 
+  /** A newer version replaces a log snapshot. A steer still needs a check on disk until another write takes it. */
+  #stillOwed(path: string, stored: StoredEdit): boolean {
+    if (stored.mode === "log") return this.#versions.get(path) === stored.revision;
+    return (this.#lastWrite.get(path) ?? 0) <= stored.revision;
+  }
+
   /** Keep the stored text, including a spool that failed to load, until a retry takes it or a newer write replaces it. */
   #deferEdit(path: string, stored: StoredEdit): void {
     if (this.#closing || stored.edit?.readError !== undefined) return;
     const { revision, scope, mode, language } = stored;
     const edit = stored.edit ?? { path, language };
     const base = keepsReportBase(stored) ? this.#failedBase(path, stored, edit) : edit;
-    if (this.#versions.get(path) !== revision) return;
+    if (!this.#stillOwed(path, stored)) return;
     this.#keepFailed({ edit, base, revision, scope, mode, projectOnRead: mode === "steer" }, stored);
   }
 
@@ -2071,7 +2082,8 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   /** A newer write checks itself. A rules change only replays the text, without publishing findings.
    * Leave the current edit in the pump, which installs the replacement before taking the next check. */
   #checkUnderReplacement(path: string, stored: StoredEdit): void {
-    if (this.#closing || this.#versions.get(path) !== stored.revision) return;
+    if (this.#closing) return;
+    if (this.#versions.get(path) !== stored.revision) return this.#deferEdit(path, stored);
     stored.references++;
     stored.auditId = undefined;
     this.#pending.set(path, stored);
@@ -3091,8 +3103,10 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
 
   /** The findings `revision` holds for the sources it still speaks for, as the answer and, steering, as a steer. */
   async #publishRevision(revision: number, byPath: ReadonlyMap<string, CodeRuleViolation[]>): Promise<void> {
-    for (const [path] of byPath) {
-      if (this.#versions.get(path) !== revision) this.#markUnreported(path, revision);
+    for (const [path, violations] of byPath) {
+      if (this.#versions.get(path) === revision) continue;
+      this.#markUnreported(path, revision);
+      if (violations.some(item => steers(item.mode))) this.#deferPublication(path, revision);
     }
     const current = [...byPath].filter(([path]) => this.#versions.get(path) === revision);
     if (current.length === 0) return;
@@ -3164,7 +3178,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
 
   #deferPublication(path: string, revision: number): void {
     const stored = this.#applied.get(path);
-    if (stored?.revision === revision && this.#versions.get(path) === revision) this.#deferEdit(path, stored);
+    if (stored?.revision === revision) this.#deferEdit(path, stored);
   }
 
   #markAllUnreported(sourceScope: readonly string[], revision: number): void {
