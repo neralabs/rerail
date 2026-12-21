@@ -141,7 +141,7 @@ function unlistedPackFolders(root: string, entries: readonly unknown[]): string[
     return typeof path === "string" ? [path] : [];
   });
   if (!paths.some(path => lstatOrMissing(join(root, ...path.split("/"))) === undefined)) return [];
-  const listed = runGit(root, ["ls-files", "-z", "--", ":(glob)**/pack.json"]);
+  const listed = runGit(root, ["ls-files", "-z", "--", ":(glob)**/pack.json"], { question: "list-files" });
   if (listed.status !== 0) return [];
   const folders = listed.stdout.split("\0").filter(file => posix.basename(file) === "pack.json").map(file => posix.dirname(file)).filter(folder => folder !== "." && !paths.includes(folder));
   if (folders.length === 0) return [];
@@ -181,7 +181,7 @@ function prerelease0_3Pins(entries: readonly unknown[]): string[] {
  * packs once they move (0.2.x), or stops (0.3.0, 0.3.1). What the command can see of the scanners; the rest is said.
  */
 function earlierWorkflowPins(root: string, floor: string): string[] {
-  const listed = runGit(root, ["ls-files", "-z", "--", ".github/workflows"]);
+  const listed = runGit(root, ["ls-files", "-z", "--", ".github/workflows"], { question: "list-files" });
   if (listed.status !== 0) return [];
   return listed.stdout.split("\0").filter(file => /\.ya?ml$/u.test(file)).flatMap(file => {
     let text: string;

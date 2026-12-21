@@ -12,6 +12,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { spawn, spawnShown } from "../engine/child-process.js";
 import { replaceFile } from "../engine/file-replace.js";
 import { programOnPath, trustedPathEntries, trustedProgramOnPath, windowsSystemProgram } from "../engine/system-programs.js";
+import type { GitStartCounts } from "../engine/git.js";
 import { loadNativeBinding } from "../engine/native/native.js";
 import {
   forgetHomeDaemonHolder,
@@ -497,6 +498,8 @@ export interface DaemonHealth extends Pick<DaemonState, "version" | "pid" | "ui"
    * for a checkout's daemon and while a signed customer profile is active.
    */
   updateChannel: string | null;
+  /** Git processes this daemon has started, by question and blocking vs non-blocking; absent on older daemons. */
+  gitStarts?: GitStartCounts;
 }
 
 /**

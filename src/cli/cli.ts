@@ -22,9 +22,10 @@ import {
 } from "./activation-cli.js";
 import { CustomerActivationManager, CustomerProfileStore } from "../activation/customer-profile.js";
 import {
-  idRefusedStatus, onRuleCount, readOnlyStartState, startedRepositories, stopRerail, unacceptedStatus, workspaceSetUp, workspaceStartState, type RepositoryStopOptions,
+  idRefusedStatus, onRuleCount, readOnlyStartState, readWorkspaceStatus, startedRepositories, stopRerail, unacceptedStatusMessage, workspaceSetUp, workspaceStartState, type RepositoryStopOptions,
 } from "../runtime/repository-start.js";
-import { repositoryFolderName, repositoryIdentityLocation, repositoryName } from "../engine/catalog/repository-identity.js";
+import type { CheckoutContext } from "../engine/catalog/repository-model.js";
+import { repositoryFolderName, repositoryName } from "../engine/catalog/repository-identity.js";
 import { gitExecutable, GitUnavailableError } from "../engine/git.js";
 import { checkSetupAnswer, setupAgents, setupPacks, startRerail } from "./repository-setup.js";
 import { CURSOR_CLOUD_FLAG, startForCursorCloud } from "../hosts/cursor/cursor-cloud-start.js";
@@ -352,14 +353,14 @@ async function runStatusCommand(home: string): Promise<number> {
   const agents = await connectedCodingAgents(home, install);
   // First, since every other step a line below names runs through the launcher, which needs the install back.
   if (install === "gone") process.stdout.write(`${goneInstallLine(home, agents)}\n`);
-  const checkout = readWorkspaceStatus(process.cwd());
-  process.stdout.write(checkout.line);
+  const status = workspaceStatusBesideUpgrade(home, process.cwd());
+  process.stdout.write(status.line);
   const code = printStartingDaemon(home, lookup) ?? printDaemonStatus(lookup);
   for (const line of hookHealthLines(home, lookup, install, agents)) process.stdout.write(`${line}\n`);
-  for (const line of migrationStatusLines(home, process.cwd())) process.stdout.write(`${line}\n`);
+  for (const line of migrationStatusLines(home, process.cwd(), status.checkout)) process.stdout.write(`${line}\n`);
   printRemoteStatus(home);
   printCodingAgentDataAccess(agents);
-  return printDatabaseDamage(code, lookup, checkout.damagedFile);
+  return printDatabaseDamage(code, lookup, status.damagedFile);
 }
 
 /**
@@ -405,33 +406,34 @@ function printDatabaseDamage(code: number, lookup: DaemonLookup, local: string |
 }
 
 /** A locked or damaged database can hide the checkout state. Still print the daemon's status and any recovery steps. */
-function readWorkspaceStatus(workspace: string): { line: string; damagedFile?: string } {
+function workspaceStatusBesideUpgrade(
+  home: string,
+  workspace: string,
+): { readonly line: string; readonly checkout: CheckoutContext | undefined; readonly damagedFile?: string } {
   try {
-    return { line: workspaceStatus(workspace) };
+    return workspaceStatus(home, workspace);
   } catch (error) {
     if (sqliteCorruption(error) !== undefined) {
-      return { line: `Rerail in ${repositoryName(workspace)}: unknown, since its database is damaged.\n`, damagedFile: defaultRerailDatabasePath() };
+      return { line: `Rerail in ${repositoryName(workspace)}: unknown, since its database is damaged.\n`, checkout: undefined, damagedFile: defaultRerailDatabasePath() };
     }
     if (!(error instanceof DatabaseUpgradeWaitError)) throw error;
     const until = error.underway === undefined ? "while another process holds the database" : "until the database upgrade finishes";
-    return { line: `Rerail in ${repositoryName(workspace)}: unknown ${until}. Run rerail status again then.\n` };
+    return { line: `Rerail in ${repositoryName(workspace)}: unknown ${until}. Run rerail status again then.\n`, checkout: undefined };
   }
 }
 
-/** What `rerail status` says of Rerail in `workspace`. */
-function workspaceStatus(workspace: string): string {
-  const state = workspaceStartState(workspace);
-  const location = repositoryIdentityLocation(workspace);
+/** What `rerail status` says of Rerail in `workspace`, reusing the resolved checkout for migration status lines. */
+function workspaceStatus(home: string, workspace: string): { readonly line: string; readonly checkout: CheckoutContext | undefined } {
+  const { location, state, checkout, unaccepted } = readWorkspaceStatus(workspace, join(home, RERAIL_DATABASE_FILE));
   const name = repositoryFolderName(location);
   const refused = idRefusedStatus(location, name, state);
-  if (refused !== undefined) return refused;
-  const unaccepted = unacceptedStatus(workspace, name, state);
-  if (unaccepted !== undefined) return unaccepted;
+  if (refused !== undefined) return { line: refused, checkout };
+  if (unaccepted) return { line: unacceptedStatusMessage(name), checkout };
   // Without a Git Rerail can run, every folder reads as no repo; say what is actually missing.
-  if (!location.git && state === "stopped") return noRepoStatus(workspace);
-  if (state === "stopped") return `Rerail is stopped in ${name}. Start it with rerail start.\n`;
-  if (state === "not-set-up") return `Rerail is on in ${name}, which is not set up yet. Set it up with rerail start.\n`;
-  return `Rerail is on in ${name}.\n`;
+  if (!location.git && state === "stopped") return { line: noRepoStatus(workspace), checkout };
+  if (state === "stopped") return { line: `Rerail is stopped in ${name}. Start it with rerail start.\n`, checkout };
+  if (state === "not-set-up") return { line: `Rerail is on in ${name}, which is not set up yet. Set it up with rerail start.\n`, checkout };
+  return { line: `Rerail is on in ${name}.\n`, checkout };
 }
 
 /**
@@ -449,12 +451,12 @@ function noRepoStatus(workspace: string): string {
  * Upgrade notices belong to the file, even outside a checkout or when the library rules cannot be read; the migrations
  * `rerail migrate` has pending (`pendingMigrationLines`) come last.
  */
-function migrationStatusLines(home: string, workspace: string): string[] {
-  return databaseStatusLines(home, workspace).concat(pendingMigrationLines(home, workspace));
+function migrationStatusLines(home: string, workspace: string, checkout: CheckoutContext | undefined): string[] {
+  return databaseStatusLines(home, checkout).concat(pendingMigrationLines(home, workspace));
 }
 
 /** The database's upgrade notices, and the checkout's custom rules kept on this computer. */
-function databaseStatusLines(home: string, workspace: string): string[] {
+function databaseStatusLines(home: string, checkout: CheckoutContext | undefined): string[] {
   const databasePath = join(home, RERAIL_DATABASE_FILE);
   if (!existsSync(databasePath)) return [];
   let database;
@@ -462,7 +464,6 @@ function databaseStatusLines(home: string, workspace: string): string[] {
   try {
     database = openRerailDatabase(databasePath, { readonly: true });
     notices = upgradeNoticeLines(database);
-    const checkout = lookupCheckout(database, workspace);
     if (checkout === undefined) return notices;
     return notices.concat(libraryRuleMigrationStatusLines(database, loadRuleCatalog(home), checkout.checkoutPath, checkout.repositoryKey));
   } catch {

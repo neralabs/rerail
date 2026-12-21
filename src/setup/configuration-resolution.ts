@@ -51,7 +51,7 @@ export const channelSlot = (file: RerailChannel | undefined, caller: RerailChann
 export function checkoutChannel(cwd: string): RerailChannel | undefined {
   let top;
   try {
-    top = runGit(cwd, ["rev-parse", "--show-toplevel"]);
+    top = runGit(cwd, ["rev-parse", "--show-toplevel"], { question: "locate-checkout" });
   } catch (error) {
     // No Git on this machine: no checkout to read a channel from.
     if (error instanceof GitUnavailableError) return undefined;

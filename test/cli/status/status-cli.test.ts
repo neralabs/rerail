@@ -184,7 +184,7 @@ describe("rerail status", () => {
       writeFileSync(path, "");
       vi.doMock("../../../src/runtime/repository-start.js", async importOriginal => ({
         ...await importOriginal<Record<string, unknown>>(),
-        workspaceStartState() { throw new Database.SqliteError("database disk image is malformed", "SQLITE_CORRUPT"); },
+        readWorkspaceStatus() { throw new Database.SqliteError("database disk image is malformed", "SQLITE_CORRUPT"); },
       }));
     }
     if (source === "outbox read") {

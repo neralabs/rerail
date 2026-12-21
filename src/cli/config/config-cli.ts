@@ -268,7 +268,7 @@ async function checkedDocument(root: string, ref: string | undefined, cwd: strin
 
 /** The top level of the checkout `cwd` is in; `cwd` itself outside Git. */
 export function topLevel(cwd: string): string {
-  const top = runGit(cwd, ["rev-parse", "--show-toplevel"]);
+  const top = runGit(cwd, ["rev-parse", "--show-toplevel"], { question: "locate-checkout" });
   return textRealPath(top.status === 0 ? top.stdout.replace(/\n$/u, "") : resolve(cwd));
 }
 

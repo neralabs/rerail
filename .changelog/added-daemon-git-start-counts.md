@@ -1,0 +1,1 @@
+Added per-question and blocking vs non-blocking Git process start counts to the daemon's `/healthz` response and `rerail support-bundle`, and reduced redundant Git starts in `rerail status`, main-checkout lookup, and ignore/config file discovery.
