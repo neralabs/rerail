@@ -192,6 +192,9 @@ pub struct Report {
     pub not_per_document: Option<String>,
     /// What phase 0's observer did during the run: stats, answers reused, files hashed, directories listed.
     pub files_observed: crate::content_store::observe::Counts,
+    /// Per-file syntax or parse gaps (`path -> (code, message)`): files with syntax errors (`source-partial` /
+    /// `source-incomplete`), binary sources, or files the parser could not read.
+    pub source_gaps: BTreeMap<String, (String, String)>,
     /// The run's own record (decision 0441: what it met of its limits, the trees it decoded), where it was the
     /// outermost run.
     pub run: Option<crate::code_rule_dsl::logic::run::Record>,
