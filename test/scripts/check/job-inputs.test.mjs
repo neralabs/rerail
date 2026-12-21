@@ -383,8 +383,32 @@ describe("per-job soundness and precision", () => {
     ).toBe(base);
   });
 
+  it("rust-tests-warm tracks workspace crates, fixtures, build scripts, and rust-tests-build only, ignoring non-Rust data and rust legs", () => {
+    const base = hashOf("rust-tests-warm");
+    expect(hashOf("rust-tests-warm", { "native/src/lib.rs": "pub fn changed() {}\n" })).not.toBe(base);
+    expect(hashOf("rust-tests-warm", { "fixtures/python/case.py": "x = 2\n" })).not.toBe(base);
+    expect(hashOf("rust-tests-warm", { "languages/python.json": '{"a":1}\n' })).not.toBe(base);
+    expect(hashOf("rust-tests-warm", { "scripts/check/ci/native-test-legs.mjs": "// changed\n" })).not.toBe(base);
+    expect(
+      hashOf("rust-tests-warm", {
+        ".github/workflows/ci.yml": SAMPLE_WORKFLOW.replace("native-test-legs.mjs build", "native-test-legs.mjs build --extra"),
+      }),
+    ).not.toBe(base);
+
+    // Non-Rust edits (packs, arbitrary json/rerail, or rust leg runner steps) do not invalidate rust-tests-warm.
+    expect(hashOf("rust-tests-warm", { "packs/python/rules/rule.rerail": ".decl r2(n:node)\n" })).toBe(base);
+    expect(hashOf("rust-tests-warm", { "other/any.json": '{"a":1}\n' })).toBe(base);
+    expect(hashOf("rust-tests-warm", { "other/any.rerail": ".decl x(n:node)\n" })).toBe(base);
+    expect(hashOf("rust-tests-warm", { "src/index.ts": "export const main = 2;\n" })).toBe(base);
+    expect(
+      hashOf("rust-tests-warm", {
+        ".github/workflows/ci.yml": SAMPLE_WORKFLOW.replace("native-test-legs.mjs run", "native-test-legs.mjs run --extra"),
+      }),
+    ).toBe(base);
+  });
+
   it("tracks local actions referenced by job blocks (rust-compile-cache) and imported check-rustfmt.mjs across jobs", () => {
-    for (const job of ["rust-tests", "rust-clippy", "rust-windows"]) {
+    for (const job of ["rust-tests", "rust-tests-warm", "rust-clippy", "rust-windows"]) {
       const base = hashOf(job);
       expect(hashOf(job, { ".github/actions/rust-compile-cache/action.yml": "name: Changed\n" })).not.toBe(base);
       expect(hashOf(job, { ".github/actions/rust-compile-cache/save/action.yml": "name: Changed save\n" })).not.toBe(base);
@@ -459,5 +483,13 @@ describe("on this repository", () => {
     expect(tests.has(".github/workflows/ci.yml#rust-tests-build")).toBe(true);
     expect(tests.has(".github/workflows/ci.yml#rust")).toBe(true);
     expect(tests.has(".github/workflows/ci.yml#rust-tests-passed")).toBe(true);
+
+    const testsWarm = listPaths("rust-tests-warm");
+    expect(testsWarm.has("scripts/check/ci/native-test-legs.mjs")).toBe(true);
+    expect(testsWarm.has(".github/actions/rust-compile-cache/action.yml")).toBe(true);
+    expect(testsWarm.has(".github/actions/rust-compile-cache/save/action.yml")).toBe(true);
+    expect(testsWarm.has(".github/workflows/ci.yml#rust-tests-build")).toBe(true);
+    expect(testsWarm.has(".github/workflows/ci.yml#rust")).toBe(false);
+    expect(testsWarm.has("packs/python/upstream/ruff/test-data.lock")).toBe(false);
   });
 });

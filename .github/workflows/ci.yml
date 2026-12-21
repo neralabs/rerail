@@ -71,6 +71,12 @@ concurrency:
 #     reuses the old event payload).
 #   - `pack-publish` overrides Tier-1 skipping for conformance jobs so pack-data upload approvers and rule reviews
 #     keep conformance evidence on the PR before merging.
+#   - While `MERGE_QUEUE_TIERED == 'on'`, ordinary `push: main` runs set `main-warm-only == 'true'` so only
+#     cache-warming and marker jobs, `audit`, and `ci-result` run (skipping tests already proven by the merge queue).
+#     Release PR merges (`Release (#...)`, whose queue draft skips ordinary tests) and `workflow_dispatch` runs always
+#     keep `main-warm-only == 'false'` and run the full suite. Because warm-only pushes skip `rust` and
+#     `rust-tests-passed`, `rust-tests-checked-*` markers on `main` are refreshed only by release merges and manual
+#     dispatches; `rust-tests-build` uses its own `rust-tests-warm` marker on `main-warm-only` to keep sccache warm.
 #
 # On a pull request (including Mergify queue PRs), the jobs that cost the most run only when it changes what they read:
 # the Rust jobs, the conformance shards with the tools job's conformance steps and the comment, the dashboard browser
@@ -121,6 +127,7 @@ jobs:
   # checks before each commit: keep the two in step.
   lint:
     name: Lint and type-check
+    if: github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MERGE_QUEUE_TIERED != 'on' || startsWith(github.event.head_commit.message, 'Release (#')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -261,6 +268,7 @@ jobs:
     outputs:
       mergify-queue: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && github.event.pull_request.draft == true && startsWith(github.head_ref, 'mergify/merge-queue/') }}
       tier2: ${{ github.event_name != 'pull_request' || vars.MERGE_QUEUE_TIERED != 'on' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'mergify[bot]' && github.event.pull_request.draft == true && startsWith(github.head_ref, 'mergify/merge-queue/')) || contains(github.event.pull_request.labels.*.name, 'ci:full') }}
+      main-warm-only: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MERGE_QUEUE_TIERED == 'on' && !startsWith(github.event.head_commit.message, 'Release (#') }}
       release-pr: ${{ github.head_ref == 'changeset-release/main' || steps.release-queue.outputs.is-release == 'true' }}
       rust: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.rust || 'true' }}
       fuzz: ${{ github.event_name == 'pull_request' && github.event.pull_request.changed_files < 3000 && steps.filter.outputs.fuzz || 'true' }}
@@ -567,7 +575,7 @@ jobs:
   # it needs is off the path of the jobs that need `changes` alone.
   select-tests:
     name: Select the unit tests
-    if: github.head_ref != 'changeset-release/main'
+    if: ${{ github.head_ref != 'changeset-release/main' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MERGE_QUEUE_TIERED != 'on' || startsWith(github.event.head_commit.message, 'Release (#')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -750,6 +758,7 @@ jobs:
     if: >-
       ${{
         github.head_ref != 'changeset-release/main' &&
+        (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MERGE_QUEUE_TIERED != 'on' || startsWith(github.event.head_commit.message, 'Release (#')) &&
         (
           github.event_name != 'pull_request' ||
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
@@ -1015,16 +1024,19 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      # A trusted earlier run that passed every leg on these exact inputs (main's full `--workspace` marker, or this
-      # branch's earlier push with the same crate selection): skip both the build and the `rust` matrix legs. The
-      # marker is uploaded only by `rust-tests-passed`, after every leg succeeds.
+      # A trusted earlier run that passed every leg on these exact inputs (a full run's `--workspace` marker on main —
+      # refreshed on release merges and manual dispatches — or this branch's earlier push with the same crate
+      # selection): skip both the build and the `rust` matrix legs. The passed-tests marker is uploaded only by
+      # `rust-tests-passed`, after every leg succeeds. On a warm-only `push: main` run (`rust` and `rust-tests-passed`
+      # skipped), check and upload the separate `rust-tests-warm` marker instead so non-Rust merges hit in seconds
+      # without ever publishing a passed-tests marker PRs could read.
       - id: checked
         uses: ./.github/actions/checked-marker
         with:
-          job: rust-tests
+          job: ${{ needs.changes.outputs.main-warm-only == 'true' && 'rust-tests-warm' || 'rust-tests' }}
           mode: find
           ref: ${{ env.WARM_REF }}
-          scope: ${{ needs.changes.outputs.rust-cargo-args }}
+          scope: ${{ needs.changes.outputs.main-warm-only == 'true' && '' || needs.changes.outputs.rust-cargo-args }}
 
       - if: steps.checked.outputs.found != 'true'
         uses: ./.github/actions/lfs
@@ -1065,7 +1077,7 @@ jobs:
         run: node scripts/check/ci/path-free-builds.mjs
 
       - name: Hand the test binaries to the legs
-        if: steps.checked.outputs.found != 'true'
+        if: needs.changes.outputs.main-warm-only != 'true' && steps.checked.outputs.found != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-tests
@@ -1080,6 +1092,13 @@ jobs:
         with:
           artifact: ${{ steps.compile-cache.outputs.artifact }}
           dir: ${{ steps.compile-cache.outputs.dir }}
+
+      - name: Upload the warm-build marker
+        if: needs.changes.outputs.main-warm-only == 'true' && steps.checked.outputs.found != 'true'
+        uses: ./.github/actions/checked-marker
+        with:
+          mode: upload
+          name: ${{ steps.checked.outputs.name }}
 
   # The engine's tests, in the legs scripts/check/ci/native-test-legs.mjs names, each running the binaries the
   # rust-tests-build job compiled with its libtest filters, as `cargo test --workspace -- <filters>` would. Seven read pack
@@ -1098,6 +1117,7 @@ jobs:
       ${{
         needs.rust-tests-build.outputs.legs != '[]' &&
         needs.changes.outputs.rust != 'false' && needs.changes.outputs.release-pr != 'true' &&
+        needs.changes.outputs.main-warm-only != 'true' &&
         (
           github.event_name != 'pull_request' ||
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
@@ -1199,10 +1219,11 @@ jobs:
   # that skipped `rust` with non-empty `legs`, skips this job so no marker is ever uploaded for an incomplete run.
   rust-tests-passed:
     name: Rust engine (record passed tests)
-    needs: [rust-tests-build, rust]
+    needs: [changes, rust-tests-build, rust]
     if: >-
       ${{
         !cancelled() &&
+        needs.changes.outputs.main-warm-only != 'true' &&
         needs.rust-tests-build.result == 'success' &&
         needs.rust-tests-build.outputs.checked != 'true' &&
         needs.rust-tests-build.outputs.marker-name != '' &&
@@ -1240,6 +1261,7 @@ jobs:
       ${{
         needs.changes.outputs.rust != 'false' && needs.changes.outputs.release-pr != 'true' &&
         needs.changes.outputs.tier2 == 'true' &&
+        needs.changes.outputs.main-warm-only != 'true' &&
         (
           github.event_name != 'pull_request' ||
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
@@ -1616,6 +1638,8 @@ jobs:
           ref: ${{ env.WARM_REF }}
 
       - uses: ./.github/actions/node-deps
+        with:
+          cache-only: ${{ steps.engine.outputs.hit == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MERGE_QUEUE_TIERED == 'on' && !startsWith(github.event.head_commit.message, 'Release (#') && 'true' || 'false' }}
 
       # As package.yml builds it for a release: through napi-rs's cross toolchain, against glibc 2.17. A host build
       # links against the runner's glibc and C++ runtime, so only this form shows a pull request whose engine a
@@ -1643,12 +1667,14 @@ jobs:
           mode: save
 
       - name: Build the package
+        if: github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MERGE_QUEUE_TIERED != 'on' || startsWith(github.event.head_commit.message, 'Release (#')
         run: npm run build:js
 
       # Kept 4 days, as native-tests: a re-run of a run's failed jobs downloads the artifacts its other jobs uploaded, and
       # an artifact expires that long after its upload, so a Friday evening's run can be re-run on Monday evening. At 1
       # day a Monday re-run failed with "Artifact not found" (47419209045).
       - name: Upload the built package
+        if: github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MERGE_QUEUE_TIERED != 'on' || startsWith(github.event.head_commit.message, 'Release (#')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: built
@@ -1738,6 +1764,7 @@ jobs:
     if: >-
       ${{
         needs.changes.outputs.release-pr != 'true' &&
+        needs.changes.outputs.main-warm-only != 'true' &&
         needs.select-tests.outputs.unit != 'none' &&
         (
           github.event_name != 'pull_request' ||
@@ -1801,8 +1828,13 @@ jobs:
     needs: [changes, select-tests]
     if: >-
       ${{
+        !cancelled() &&
+        needs.changes.result == 'success' &&
         needs.changes.outputs.release-pr != 'true' && needs.changes.outputs.tier2 == 'true' &&
-        needs.select-tests.outputs.windows-shards != '[]' &&
+        (
+          needs.changes.outputs.main-warm-only == 'true' ||
+          (needs.select-tests.result == 'success' && needs.select-tests.outputs.windows-shards != '[]')
+        ) &&
         (
           github.event_name != 'pull_request' ||
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
@@ -1858,8 +1890,12 @@ jobs:
           mode: restore
           ref: ${{ env.WARM_REF }}
 
-      - if: steps.engine.outputs.hit != 'true'
+      # Keep the Windows npm cache warm on push to main even when the engine hits (unit-windows is skipped on
+      # main-warm-only, so a JS-only lockfile bump would otherwise miss on every PR's Windows unit shard).
+      - if: steps.engine.outputs.hit != 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
         uses: ./.github/actions/node-deps
+        with:
+          cache-only: ${{ steps.engine.outputs.hit == 'true' && 'true' || 'false' }}
 
       # build:native's checks, then the release build as package.yml runs it.
       - name: Build the native engine
@@ -1870,6 +1906,7 @@ jobs:
           node scripts/build/release-engine.mjs x86_64-pc-windows-msvc
 
       - name: Upload the Windows engine
+        if: needs.changes.outputs.main-warm-only != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: engine-windows
@@ -2025,6 +2062,7 @@ jobs:
     if: >-
       ${{
         needs.changes.outputs.release-pr != 'true' && needs.changes.outputs.tier2 == 'true' &&
+        needs.changes.outputs.main-warm-only != 'true' &&
         needs.select-tests.outputs.windows-shards != '[]' &&
         (
           github.event_name != 'pull_request' ||
@@ -2125,7 +2163,8 @@ jobs:
       ${{
         needs.changes.outputs.e2e != 'false' &&
         needs.changes.outputs.release-pr != 'true' &&
-        needs.changes.outputs.tier2 == 'true'
+        needs.changes.outputs.tier2 == 'true' &&
+        needs.changes.outputs.main-warm-only != 'true'
       }}
     runs-on: ubuntu-24.04
     timeout-minutes: 35
@@ -2169,7 +2208,8 @@ jobs:
       ${{
         needs.changes.outputs.integration != 'false' &&
         needs.changes.outputs.release-pr != 'true' &&
-        needs.changes.outputs.tier2 == 'true'
+        needs.changes.outputs.tier2 == 'true' &&
+        needs.changes.outputs.main-warm-only != 'true'
       }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -2209,6 +2249,7 @@ jobs:
         needs.changes.outputs.integration != 'false' &&
         needs.changes.outputs.release-pr != 'true' &&
         needs.changes.outputs.tier2 == 'true' &&
+        needs.changes.outputs.main-warm-only != 'true' &&
         (
           github.event_name != 'pull_request' ||
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
@@ -2250,6 +2291,7 @@ jobs:
       ${{
         needs.changes.outputs.conformance != 'false' &&
         needs.changes.outputs.release-pr != 'true' &&
+        needs.changes.outputs.main-warm-only != 'true' &&
         (needs.changes.outputs.tier2 == 'true' || needs.changes.outputs.pack-publish != 'false') &&
         (
           github.event_name != 'pull_request' ||
@@ -2306,7 +2348,7 @@ jobs:
   scripts:
     name: Scripts and reference examples
     needs: [changes, build]
-    if: needs.changes.outputs.release-pr != 'true'
+    if: needs.changes.outputs.release-pr != 'true' && needs.changes.outputs.main-warm-only != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -2340,6 +2382,7 @@ jobs:
       ${{
         !cancelled() && needs.changes.outputs.conformance != 'false' &&
         needs.changes.outputs.release-pr != 'true' &&
+        needs.changes.outputs.main-warm-only != 'true' &&
         needs.build.result == 'success' && needs.test-data.result == 'success' &&
         (needs.changes.outputs.tier2 == 'true' || needs.changes.outputs.pack-publish != 'false') &&
         (
@@ -2526,7 +2569,8 @@ jobs:
           name: translations-engine
           ref: ${{ env.WARM_REF }}
 
-      - uses: ./.github/actions/node-deps
+      - if: needs.changes.outputs.main-warm-only != 'true'
+        uses: ./.github/actions/node-deps
         with:
           built: "true"
 
@@ -2553,6 +2597,7 @@ jobs:
       # The checkout keeps no credentials, so the pinned commit is fetched alone with the token; the suite exports the
       # corpus from it and fails when it does not match the pin.
       - name: Fetch the corpus's pinned commit
+        if: needs.changes.outputs.main-warm-only != 'true'
         env:
           TOKEN: ${{ github.token }}
         run: |
@@ -2561,10 +2606,11 @@ jobs:
           git -c "http.${GITHUB_SERVER_URL}/.extraheader=AUTHORIZATION: basic ${auth}" fetch --no-tags --depth=1 origin "$commit"
 
       - name: Check the rerail pack's translations
+        if: needs.changes.outputs.main-warm-only != 'true'
         run: npm run translations:check -- --pack rerail --engine target/release/rerail-engine --corpora "$RUNNER_TEMP/translations/corpora" --out "$RUNNER_TEMP/translations/out"
 
       - name: Upload the results
-        if: always()
+        if: always() && needs.changes.outputs.main-warm-only != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: translations
@@ -2582,6 +2628,7 @@ jobs:
         needs.changes.outputs.sessions != 'false' &&
         needs.changes.outputs.release-pr != 'true' &&
         needs.changes.outputs.tier2 == 'true' &&
+        needs.changes.outputs.main-warm-only != 'true' &&
         (
           github.event_name != 'pull_request' ||
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
@@ -2707,8 +2754,12 @@ jobs:
           mode: restore
           ref: ${{ env.WARM_REF }}
 
-      - if: steps.engine.outputs.hit != 'true'
+      # Keep the macOS npm cache warm on push to main even when the engine hits (provider-smoke is skipped on
+      # main-warm-only, so a JS-only lockfile bump would otherwise miss on PR provider-smoke runs).
+      - if: steps.engine.outputs.hit != 'true' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
         uses: ./.github/actions/node-deps
+        with:
+          cache-only: ${{ steps.engine.outputs.hit == 'true' && 'true' || 'false' }}
 
       # build:native's checks, then the release build as package.yml runs it.
       - name: Build the native engine
@@ -2719,6 +2770,7 @@ jobs:
           node scripts/build/release-engine.mjs aarch64-apple-darwin
 
       - name: Upload the macOS engine
+        if: needs.changes.outputs.main-warm-only != 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: engine-macos
@@ -2751,6 +2803,7 @@ jobs:
         needs.changes.outputs.sessions != 'false' &&
         needs.changes.outputs.release-pr != 'true' &&
         needs.changes.outputs.tier2 == 'true' &&
+        needs.changes.outputs.main-warm-only != 'true' &&
         (
           github.event_name != 'pull_request' ||
           (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
