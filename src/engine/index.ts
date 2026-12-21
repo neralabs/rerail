@@ -212,6 +212,7 @@ export {
   resetRepositoryHistory,
   resetRepositoryHistoryIn,
 } from "./storage/database.js";
+export { openRecordWriter } from "./storage/record-writes.js";
 export { DATABASE_RECOVERY_ADVICE } from "./storage/damage/database-damage.js";
 export { defaultRerailHome, STATUS_LINES_FOLDER } from "./storage/rerail-home.js";
 export { launcherRecordedNode } from "./node/launcher-node.js";

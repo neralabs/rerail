@@ -5,7 +5,7 @@ import { installedPacksPrefix, loadRuleCatalog } from "../engine/catalog/rule-ca
 import { databaseInstalledAt, openRerailDatabase, openSqliteDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { recheckReportedDamage } from "../engine/storage/damage/database-damage.js";
 import { syncHistoryLog } from "../engine/storage/log-sync.js";
-import { onRecordsWritten, openRecordWriter, type RecordWrite, type RecordWriter } from "../engine/storage/record-writes.js";
+import { borrowConnection, onRecordsWritten, openRecordWriter, type BorrowedConnection, type RecordWrite, type RecordWriter } from "../engine/storage/record-writes.js";
 import { SqliteAuditReader } from "../engine/audit/audit-store.js";
 import { SqlitePresentationPreferenceStore } from "../runtime/presentation-preference-store.js";
 import type { RuleCatalog, CheckoutContext, RepositoryStartState } from "../engine/catalog/repository-model.js";
@@ -51,7 +51,8 @@ export class DatabaseApiStores implements RerailApiStores {
   #sessionStore: SqliteSessionStore | undefined;
   #preferences: SqlitePresentationPreferenceStore | undefined;
   #auditControls: SqliteAuditControlStore | undefined;
-  #database: RerailDatabase | undefined;
+  /** The process's connection to the file, the record writer's, which its runtimes read on too (`borrowConnection`). */
+  #connection: BorrowedConnection | undefined;
   /** {@link dataVersion}'s statement on its own connection (`#versionReader`), once asked for. */
   #dataVersion: { get(): number | undefined } | undefined;
   #versionReader: RerailDatabase | undefined;
@@ -79,7 +80,7 @@ export class DatabaseApiStores implements RerailApiStores {
   constructor(path: string, options: DatabaseApiStoresOptions) {
     this.#path = path;
     this.#options = options;
-    // The read-only views never upgrade, so bring an existing database to the current schema first.
+    // Check the schema and any reported damage at startup, without creating an absent database.
     if (existsSync(path)) {
       const { $client } = openRerailDatabase(path);
       try {
@@ -88,8 +89,8 @@ export class DatabaseApiStores implements RerailApiStores {
         $client.close();
       }
     }
-    this.reader = new SqliteSessionReader(path);
-    this.audits = new SqliteAuditReader(path);
+    this.reader = new SqliteSessionReader(path, { opener: borrowConnection });
+    this.audits = new SqliteAuditReader(path, { opener: borrowConnection });
   }
 
   health(): z.infer<typeof presentationDaemonSchema> {
@@ -113,7 +114,7 @@ export class DatabaseApiStores implements RerailApiStores {
   }
 
   sessionStore(): SqliteSessionStore {
-    this.#sessionStore ??= new SqliteSessionStore(this.#path);
+    this.#sessionStore ??= new SqliteSessionStore(this.#path, { database: this.database() });
     return this.#sessionStore;
   }
 
@@ -123,18 +124,18 @@ export class DatabaseApiStores implements RerailApiStores {
   }
 
   auditControls(): SqliteAuditControlStore {
-    this.#auditControls ??= new SqliteAuditControlStore(this.#path);
+    this.#auditControls ??= new SqliteAuditControlStore(this.#path, this.database(), "borrowed");
     return this.#auditControls;
   }
 
   database(): RerailDatabase {
-    if (this.#database === undefined) {
-      this.#database = openRerailDatabase(this.#path);
+    if (this.#connection === undefined) {
+      this.#connection = borrowConnection(this.#path, "checked");
       // The record writer's use opens with the handle, as each store opens its own: never first at a write, which can
       // come while another process holds the lock.
       this.#records = openRecordWriter(this.#path);
     }
-    return this.#database;
+    return this.#connection.database;
   }
 
   async writeWhenFree(write: RecordWrite): Promise<boolean> {
@@ -241,6 +242,6 @@ export class DatabaseApiStores implements RerailApiStores {
     this.audits.close();
     this.#preferences?.close();
     this.#versionReader?.$client.close();
-    this.#database?.$client.close();
+    this.#connection?.close();
   }
 }
