@@ -259,6 +259,12 @@ describe("a coding agent's session", () => {
       "rules import is a person's, and Cursor runs this command (CURSOR_AGENT is set): it replaces your rules. Run it in a terminal of your own.",
     );
   });
+
+  it("can still read rules import --help", () => {
+    let stdout = "";
+    expect(runRulesCommand(["import", "--help"], () => "usage", { stdout: { write: text => (stdout += text) } }, { CURSOR_AGENT: "1" })).toBe(0);
+    expect(stdout).toContain("  rerail rules import <rules.json> [--replace]\n");
+  });
 });
 
 /** The managed updater, by version: `update` moves to the version it is given, finds nothing newer, or fails. */

@@ -799,7 +799,7 @@ fn test_row(file: &Path, test: &Test, store: Option<&Path>) -> serde_json::Value
     })
 }
 
-/// Runs `f` in `test`'s directory of `file` (`$TMPDIR/rerail-test-rr-work/<work_name>`), removed after.
+/// Runs `f` in `test`'s user-scoped temporary directory of `file` (`rerail-test-rr-work[-<uid>]/<work_name>`), removed after.
 pub fn in_work<T>(store: Option<&Path>, file: &Path, test: &str, f: impl FnOnce(&Path) -> T) -> Result<T, String> {
     let work = work_base()?.join(work_name(store, file, test)?);
     let out = f(&work);
@@ -831,12 +831,12 @@ fn work_name(store: Option<&Path>, file: &Path, test: &str) -> Result<String, St
 
 /// The directory of the tests' directories (`in_work`).
 fn work_base() -> Result<PathBuf, String> {
-    let base = std::env::temp_dir().join("rerail-test-rr-work");
-    std::fs::create_dir_all(&base).map_err(|e| format!("{}: {e}", base.display()))?;
+    let base = crate::code_rule_dsl::logic::plan::corpus::user_temp_directory("rerail-test-rr-work");
+    crate::content_store::prepare_cache_directory(&base).map_err(|e| format!("{}: {e}", base.display()))?;
     Ok(base)
 }
 
-/// Testing mode's store, one per build of the engine, kept between runs: `$TMPDIR/rerail-test-rr-stores/<build>.sqlite`,
+/// Testing mode's store, one per build of the engine and user, kept between runs: `rerail-test-rr-stores[-<uid>]/<build>.sqlite`,
 /// or the next of its slots that no other process owns (`corpus::owner::slot`: `<build>-2.sqlite`, …), so test-rr
 /// processes at once each have one. Not the project's store (`corpus::tape_cache_path`): a test's run would read what
 /// real runs left there, and wait behind their writes (O-test-rr-busy). Another build's store unused for a day is

@@ -6,7 +6,7 @@
 import { existsSync } from "node:fs";
 import { stat } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, join, relative, resolve, sep } from "node:path";
 import { createInterface, type Interface as ReadlineInterface } from "node:readline";
 import { and, eq, inArray } from "drizzle-orm";
 import { agentRunsText, agentSession } from "../../engine/agent-session.js";
@@ -26,10 +26,11 @@ import { folderContains, type RepositoryKey, type RuleCatalog } from "../../engi
 import { lookupCheckoutAt } from "../../engine/catalog/repository-registry.js";
 import { loadRuleCatalog } from "../../engine/catalog/rule-catalog.js";
 import { readSettings, type ReadSetting } from "../../engine/catalog/rule-configuration.js";
-import { readLibraryRow, storedLibraryRows } from "../../engine/catalog/rule-library.js";
+import { quarantinedLibraryRules, readLibraryRow, storedLibraryRows } from "../../engine/catalog/rule-library.js";
 import { stderrRowLog } from "../../engine/catalog/rule-quarantine.js";
 import { WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleCatalog } from "../../engine/catalog/worktree-pack.js";
 import { compareDeterministicStrings } from "../../engine/stable-json.js";
+import { commandUsage, hasHelpFlag } from "../usage/usage.js";
 import {
   defaultRerailDatabasePath,
   openRerailDatabase,
@@ -37,8 +38,10 @@ import {
   type RerailDatabase,
 } from "../../engine/storage/database.js";
 import { defaultRerailHome } from "../../engine/storage/rerail-home.js";
-import { libraryRules, repositories, ruleAttachments, ruleSettings } from "../../engine/storage/schema.js";
+import { checkouts, libraryRules, repositories, ruleAttachments, ruleSettings } from "../../engine/storage/schema.js";
 import { clean } from "../../harness/setup-screens.js";
+import { applyMigration } from "../../engine/migration/upgrade-migration.js";
+import { personalRulesStep } from "./steps/personal-rules-step.js";
 
 /** Maximum number of rule IDs printed inline before truncating with `(+N more)`. */
 const MAX_INLINE_RULES = 5;
@@ -87,13 +90,21 @@ function formatCheckoutMeta(checkout: MigrationCheckout): string {
   const parts: string[] = [];
   if (checkout.main) parts.push("main checkout");
   if (checkout.branch !== null) parts.push(`branch ${checkout.branch}`);
-  if (checkout.inProgressGitOp !== null) parts.push(`${checkout.inProgressGitOp} in progress`);
-  if (checkout.dirty) parts.push("uncommitted changes");
+  parts.push(...checkoutWarnings(checkout));
   return parts.length === 0 ? "checkout" : parts.join(", ");
 }
 
+function checkoutWarnings({ inProgressGitOp, dirty }: MigrationCheckout): string[] {
+  const warnings: string[] = [];
+  if (inProgressGitOp === undefined) warnings.push("Git operation unknown");
+  else if (inProgressGitOp !== null) warnings.push(`${inProgressGitOp} in progress`);
+  if (dirty === undefined) warnings.push("Git status unknown");
+  else if (dirty) warnings.push("uncommitted changes");
+  return warnings;
+}
+
 function isRecommendedCheckoutSafe(checkout: MigrationCheckout | undefined): checkout is MigrationCheckout {
-  return checkout !== undefined && !checkout.dirty && checkout.inProgressGitOp === null;
+  return checkout !== undefined && checkout.dirty === false && checkout.inProgressGitOp === null;
 }
 
 function formatPathArg(path: string): string {
@@ -626,6 +637,12 @@ export async function runRuleMigrationCommand(
   io?: RuleMigrationIo,
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<number> {
+  if (hasHelpFlag(args)) {
+    const text = commandUsage("rules", "move");
+    if (io !== undefined) io.say(text);
+    else process.stdout.write(`${text}\n`);
+    return 0;
+  }
   const parsed = parseMoveArguments(args, usage);
   const session = agentSession(env);
   if (parsed.removeLocal && session !== undefined) {
@@ -681,12 +698,112 @@ export async function runRuleMigrationCommand(
   }
 }
 
+interface BrokenCustomRule {
+  readonly label: string;
+  readonly location: string;
+  readonly reason: string;
+  readonly libraryRuleId?: string;
+}
+
+/**
+ * Skipped `.rerail/` entries in `checkoutPath` that are real read failures (not `being-read` or installed packs), each
+ * reason naming its files relative to the checkout, as its label does, so every worktree of a repository gives the same.
+ */
+function worktreeSkippedCustomRules(
+  installedCatalog: RuleCatalog,
+  checkoutPath: string,
+  repoName: string,
+): BrokenCustomRule[] {
+  if (!existsSync(checkoutPath)) return [];
+  const catalog = worktreeRuleCatalog(installedCatalog, checkoutPath);
+  const rerailRoot = resolve(checkoutPath, ".rerail");
+  const prefix = `${rerailRoot}${sep}`;
+  const broken: BrokenCustomRule[] = [];
+  for (const entry of catalog.skipped) {
+    if (entry.beingRead === true) continue;
+    const abs = resolve(entry.path);
+    if (abs !== rerailRoot && !abs.startsWith(prefix)) continue;
+    const rel = relative(checkoutPath, abs).split(sep).join("/");
+    broken.push({ label: rel, location: repoName, reason: entry.reason.replaceAll(`${checkoutPath}${sep}`, "") });
+  }
+  return broken;
+}
+
+/**
+ * Collects every custom rule that fails validation on this Rerail version across library rules (`library_rules`)
+ * and registered checkouts' `.rerail/rules/`. Never flags `being-read` rows, and deduplicates identical skipped
+ * `.rerail/rules/` findings shared across worktrees of the same repository. A checkout whose rules cannot be read
+ * is passed over, so it hides neither the other checkouts' findings nor the refresh's later notices.
+ */
+function collectBrokenCustomRulesOnRefresh(
+  db: RerailDatabase,
+  installedCatalog: RuleCatalog,
+  plans: readonly RepositoryMigrationPlan[],
+): BrokenCustomRule[] {
+  const broken: BrokenCustomRule[] = [];
+  const reposByLibraryRule = new Map<string, string[]>();
+  for (const plan of plans) {
+    for (const skipped of plan.skipped) {
+      if (skipped.reason !== "quarantined") continue;
+      const list = reposByLibraryRule.get(skipped.ruleId) ?? [];
+      if (!list.includes(plan.displayName)) list.push(plan.displayName);
+      reposByLibraryRule.set(skipped.ruleId, list);
+    }
+  }
+  for (const entry of quarantinedLibraryRules(db)) {
+    if (entry.code !== undefined) continue;
+    const repos = reposByLibraryRule.get(entry.ruleId);
+    broken.push({
+      label: entry.ruleId,
+      location: repos !== undefined && repos.length > 0 ? repos.join(", ") : "library",
+      reason: entry.reason,
+      libraryRuleId: entry.ruleId,
+    });
+  }
+  const seenWorktreeRules = new Set<string>();
+  const checkoutRows = db
+    .select({ checkoutPath: checkouts.checkoutPath, repositoryKey: checkouts.repositoryKey })
+    .from(checkouts)
+    .all();
+  for (const row of checkoutRows) {
+    const repoName = repositoryDisplayName(db, row.repositoryKey, row.checkoutPath);
+    let skipped: BrokenCustomRule[];
+    try {
+      skipped = worktreeSkippedCustomRules(installedCatalog, row.checkoutPath, repoName);
+    } catch {
+      continue;
+    }
+    for (const item of skipped) {
+      const key = `${row.repositoryKey}\0${item.label}\0${item.reason}`;
+      if (seenWorktreeRules.has(key)) continue;
+      seenWorktreeRules.add(key);
+      broken.push(item);
+    }
+  }
+  return broken;
+}
+
+function reportBrokenCustomRulesOnRefresh(broken: readonly BrokenCustomRule[], io: RuleMigrationIo): void {
+  if (broken.length === 0) return;
+  const write = io.warn ?? io.say;
+  write(
+    `Warning: ${plural(broken.length, "custom rule")} could not be loaded and ${broken.length === 1 ? "is" : "are"} skipped:`,
+  );
+  for (const item of broken) {
+    write(`  ${item.label} (${item.location}): ${item.reason}`);
+  }
+  const firstLibrary = broken.find(item => item.libraryRuleId !== undefined)?.libraryRuleId;
+  if (firstLibrary !== undefined) {
+    write(`  Run \`rerail rules show ${firstLibrary}\` to inspect a skipped library rule, or fix and test it with \`rerail rules test\`.`);
+  }
+}
+
 /**
  * Upgrade-time hook called from `refreshActiveVersion` (`rerail update` → `rerail install --refresh`).
  *
  * Never prompts interactively, never writes `.rerail/rules/` files, and never throws or fails the refresh. Auto-retires
- * any already-merged matching local copies (best-effort) and prints one concise non-blocking notice if any custom rules
- * remain on this computer instead of `.rerail/rules/`.
+ * any already-merged matching local copies (best-effort), warns about any custom rules that fail to load, and prints
+ * one concise non-blocking notice if any custom rules remain on this computer instead of `.rerail/rules/`.
  */
 export async function migrateLibraryRulesOnRefresh(
   home: string,
@@ -700,7 +817,10 @@ export async function migrateLibraryRulesOnRefresh(
 
   let db: RerailDatabase | undefined;
   try {
+    // The machine-only step shares the command's backup and sync; update never consents to repository writes.
+    const migration = await applyMigration({ home, steps: [personalRulesStep] });
     db = openRerailDatabase(databasePath, { readonly: true });
+    for (const step of migration.steps) if (step.stopped !== null) (activeIo.warn ?? activeIo.say)(`Personal rules: ${step.stopped}`);
     const installedCatalog = loadRuleCatalog(home);
     let plans = await findMovableLibraryRules(db, installedCatalog);
 
@@ -733,24 +853,13 @@ export async function migrateLibraryRulesOnRefresh(
       }
     }
 
-    const pendingPlans = plans.filter(plan => plan.movable.some(rule => !rule.alreadyInRecommendedCheckout));
-    if (pendingPlans.length === 0) return;
-
-    const totalRules = pendingPlans.reduce(
-      (sum, plan) => sum + plan.movable.filter(rule => !rule.alreadyInRecommendedCheckout).length,
-      0,
-    );
-    const repoNames = formatRuleList(pendingPlans.map(plan => plan.displayName));
-    activeIo.say(
-      `Note: ${plural(totalRules, "custom rule")} across ${plural(pendingPlans.length, "repository", "repositories")} `
-      + `(${repoNames}) ${totalRules === 1 ? "is" : "are"} still kept on this computer instead of ${WORKTREE_RULES_FOLDER}/. `
-      + "Run `rerail rules move` to move them into your repository.",
-    );
+    // Retirement only changes attachments. Carry them back into the personal source of truth too.
+    await applyMigration({ home, steps: [personalRulesStep] });
+    // Which rules still wait to move, and the command, is `rerail migrate`'s to say (`pendingMigrationLines`).
+    reportBrokenCustomRulesOnRefresh(collectBrokenCustomRulesOnRefresh(db, installedCatalog, plans), activeIo);
   } catch {
     // Refresh must never fail because the database is busy, unreadable, or migration could not run.
-    (activeIo.warn ?? activeIo.say)(
-      `Note: could not check custom rules kept on this computer; run \`rerail rules move\` to move any into ${WORKTREE_RULES_FOLDER}/.`,
-    );
+    (activeIo.warn ?? activeIo.say)("Note: could not check custom rules kept on this computer; `rerail migrate` shows what is left to move.");
   } finally {
     db?.$client.close();
     if (ownsIo) activeIo.close?.();
@@ -772,10 +881,10 @@ function resolveEffectiveOn(settings: readonly ReadSetting[], folders: readonly 
 }
 
 /**
- * Concise `rerail status` lines for machine-local custom rules attached to `repositoryKey`.
+ * Concise `rerail status` lines for custom rules attached to `repositoryKey` or skipped in `checkoutPath/.rerail/`.
  *
- * Returns 0 lines when the repository has no movable library rules, or 1 concise line naming either unmoved rules
- * or dual-present local copies. Fast (single indexed query when clean) and never throws.
+ * Returns 0 lines when the repository has no broken custom rules or movable library rules, otherwise warning lines
+ * naming any skipped custom rules followed by one line for unmoved or dual-present library copies. Never throws.
  */
 export function libraryRuleMigrationStatusLines(
   db: RerailDatabase,
@@ -784,6 +893,9 @@ export function libraryRuleMigrationStatusLines(
   repositoryKey: RepositoryKey,
 ): string[] {
   try {
+    const lines: string[] = [];
+    const repoName = repositoryDisplayName(db, repositoryKey, checkoutPath);
+    const worktreeCatalog = worktreeRuleCatalog(installedCatalog, checkoutPath);
     const attachedRows = db
       .select({ sourceId: ruleAttachments.sourceId, folder: ruleAttachments.folder })
       .from(ruleAttachments)
@@ -798,17 +910,33 @@ export function libraryRuleMigrationStatusLines(
       foldersByRule.set(row.sourceId, existing);
     }
     const uniqueIds = [...foldersByRule.keys()];
-    if (uniqueIds.length === 0) return [];
 
-    const rows = storedLibraryRows(db, inArray(libraryRules.ruleId, uniqueIds));
     const readableIds: string[] = [];
-    for (const row of rows) {
-      const read = readLibraryRow(row, db.$client.name, stderrRowLog(db));
-      if (!read.ok) continue;
-      if (read.rule.copiedFromRuleId !== null) continue;
-      readableIds.push(read.rule.document.rule.id);
+    const skippedCustom: BrokenCustomRule[] = [];
+    if (uniqueIds.length > 0) {
+      const rows = storedLibraryRows(db, inArray(libraryRules.ruleId, uniqueIds));
+      for (const row of rows) {
+        const read = readLibraryRow(row, db.$client.name, stderrRowLog(db));
+        if (!read.ok) {
+          if (read.quarantined.code === undefined) {
+            skippedCustom.push({ label: row.ruleId, location: "library", reason: read.quarantined.reason, libraryRuleId: row.ruleId });
+          }
+          continue;
+        }
+        if (read.rule.copiedFromRuleId !== null) continue;
+        readableIds.push(read.rule.document.rule.id);
+      }
     }
-    if (readableIds.length === 0) return [];
+    skippedCustom.push(...worktreeSkippedCustomRules(installedCatalog, checkoutPath, repoName));
+
+    if (skippedCustom.length > 0) {
+      lines.push(`Skipped custom rules (${skippedCustom.length}):`);
+      for (const item of skippedCustom) {
+        lines.push(`  ${item.label}: ${item.reason}`);
+      }
+    }
+
+    if (readableIds.length === 0) return lines;
 
     const repoSettings = readSettings(db, {
       where: and(
@@ -819,7 +947,6 @@ export function libraryRuleMigrationStatusLines(
       named: stderrRowLog(db),
     });
 
-    const worktreeCatalog = worktreeRuleCatalog(installedCatalog, checkoutPath);
     let notInCheckout = 0;
     let inBoth = 0;
     for (const ruleId of readableIds) {
@@ -836,17 +963,15 @@ export function libraryRuleMigrationStatusLines(
     }
 
     if (notInCheckout > 0) {
-      const repoName = repositoryDisplayName(db, repositoryKey, checkoutPath);
-      return [
-        `Custom rules on this computer: ${plural(notInCheckout, "rule")} in ${repoName} not yet in ${WORKTREE_RULES_FOLDER}/ — run rerail rules move`,
-      ];
-    }
-    if (inBoth > 0) {
-      return [
+      lines.push(
+        `Custom rules on this computer: ${plural(notInCheckout, "rule")} in ${repoName} not yet in ${WORKTREE_RULES_FOLDER}/ — run rerail migrate`,
+      );
+    } else if (inBoth > 0) {
+      lines.push(
         `Custom rules on this computer: ${plural(inBoth, "moved rule")} still ${inBoth === 1 ? "has" : "have"} a local copy — run rerail rules move --remove-local once merged`,
-      ];
+      );
     }
-    return [];
+    return lines;
   } catch {
     return [];
   }

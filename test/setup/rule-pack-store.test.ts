@@ -23,7 +23,7 @@ import {
   type PackStore,
   type PackVersion,
 } from "../../src/setup/index.js";
-import { PACKS_LOCK_WAIT_MS } from "../../src/setup/packs-lock.js";
+import { PACKS_NPM_WAIT_MS } from "../../src/setup/packs-lock.js";
 import { directoryPackStore } from "../support/directory-pack-store.js";
 import { installPackDirectory, linkingPackStore, thirdPartyPack, uninstallPack } from "../support/installed-packs.js";
 import { fixturesPath, repositoryPath } from "../support/oracles.js";
@@ -303,7 +303,7 @@ describe("npmPackStore", () => {
       return timeout! + KILL_GRACE_MS;
     });
     // The lock is held through a stopped install and its put-back: an install, then a removal.
-    expect(install! * 2 + remove!).toBeLessThan(PACKS_LOCK_WAIT_MS);
+    expect(install! * 2 + remove!).toBeLessThan(PACKS_NPM_WAIT_MS);
   });
 });
 
@@ -608,6 +608,66 @@ describe("addPackSpecs", { timeout: COMPILING_TIMEOUT_MS }, () => {
     expect(problem).toMatch(/(?:^|\s)pack\.json\b/u);
     expect(problem).toContain("must be lowercase letters, digits and dashes");
     expect(installedPackVersion(name, home)).toBeNull();
+  });
+
+  it("refuses a registry pack whose code rule the engine rejects and restores the prefix", async () => {
+    const home = temporaryHome();
+    const name = "@acme/rerail-pack-demo";
+    const folder = thirdPartyPack(join(home, "copies"), name, "demo");
+    writeFileSync(join(folder, "rules", "demo-pass-statement.json"), JSON.stringify({
+      format: "rerail.policy/v1", id: "demo-pass-statement", revision: 1, mode: "steer", description: "Broken regex.",
+      scope: { include: ["**/*.py"], exclude: [] },
+      clauses: [{ id: "broken", forbid: { regex: { pattern: "(", source: "file.content" } }, violation: { anchor: "witness.span", code: "BROKEN", message: "Broken" } }],
+    }));
+
+    const result = await addPackSpecs([`${name}@1.0.0`], linkingPackStore(home, { [name]: folder }));
+    expect(result).toEqual({ problem: expect.stringMatching(/cannot be used:.*cannot run its rule demo-pass-statement.*Nothing was changed\.$/su) });
+    expect(installedPackVersion(name, home)).toBeNull();
+  });
+
+  it("installs a local folder pack with one bad rule the same way runtime loads it, keeping its valid rule", async () => {
+    const home = temporaryHome();
+    const name = "rerail-pack-demo";
+    const folder = thirdPartyPack(join(home, "copies"), name, "demo");
+    writeFileSync(join(folder, "rules", "demo-broken.json"), JSON.stringify({
+      format: "rerail.policy/v1", id: "demo-broken", revision: 1, mode: "steer", description: "Broken regex.",
+      scope: { include: ["**/*.py"], exclude: [] },
+      clauses: [{ id: "broken", forbid: { regex: { pattern: "(", source: "file.content" } }, violation: { anchor: "witness.span", code: "BROKEN", message: "Broken" } }],
+    }));
+    const manifest = JSON.parse(readFileSync(join(folder, "pack.json"), "utf8")) as { rules: Record<string, unknown>[] };
+    manifest.rules.push({ ...manifest.rules[0], id: "demo-broken", title: "Broken", document: "rules/demo-broken.json" });
+    writeFileSync(join(folder, "pack.json"), JSON.stringify(manifest, null, 2));
+
+    const result = await addPackSpecs([folder], linkingPackStore(home, {}));
+    expect(result).toEqual({ installed: [{ packageName: name, id: "demo", version: "1.0.0" }], merged: [] });
+    const catalog = loadRuleCatalog(home);
+    expect(catalog.documents.has("demo-pass-statement")).toBe(true);
+    expect(catalog.documents.has("demo-broken")).toBe(false);
+    expect(catalog.skipped.some(entry => entry.reason.includes(folder) && entry.reason.includes("rerail packs add"))).toBe(true);
+  });
+
+  it("refuses a local folder pack whose core range leaves out this core with its direct reason, while runtime catalog keeps local-source advice", async () => {
+    const home = temporaryHome();
+    const name = "rerail-pack-demo";
+    const folder = thirdPartyPack(join(home, "copies"), name, "demo", "1.0.0", ">=9.0.0");
+
+    const result = await addPackSpecs([folder], linkingPackStore(home, {}));
+    expect(result).toEqual({ problem: expect.stringMatching(/cannot be used:.*>=9\.0\.0.*\. Nothing was changed\.$/u) });
+    const problem = "problem" in result ? result.problem : "";
+    expect(problem).not.toContain("rerail packs add");
+    expect(problem).not.toContain("reinstall");
+    expect(installedPackVersion(name, home)).toBeNull();
+
+    // Once installed in the home, runtime catalog reads keep the local-source reinstall advice on `skipped.reason`.
+    installPackDirectory(folder, name, home);
+    const catalog = loadRuleCatalog(home);
+    expect(catalog.packs.has("demo")).toBe(false);
+    expect(catalog.skipped).toEqual([
+      expect.objectContaining({
+        packageName: name,
+        reason: expect.stringMatching(/>=9\.0\.0.*rerail packs add/su),
+      }),
+    ]);
   });
 
   it("puts back a loaded pack that the install replaced with one its core range leaves out, and says why", async () => {

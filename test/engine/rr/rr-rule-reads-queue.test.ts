@@ -11,6 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RrDescribed, RrDescription } from "../../../src/engine/rr/rr-runner.js";
 import type * as RuleReadsModule from "../../../src/engine/rr/rr-rule-reads.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
+import { runProgram } from "../../support/processes/run-program.js";
+import { gitRepository } from "../../support/repository-setup.js";
 
 /** Each describe the module under test started, with the answer the test gives it. */
 const describes = vi.hoisted(() => [] as { paths: string[]; answer: (described: RrDescribed) => void }[]);
@@ -73,6 +75,38 @@ async function settle(): Promise<void> {
 }
 
 describe("the daemon's background reads of rule files", () => {
+  it("forget both finished and outstanding readings when Git prunes a worktree", async () => {
+    const reads = await daemonReads();
+    const { openRerailDatabase } = await import("../../../src/engine/storage/database.js");
+    const { recordCheckout, pruneCheckouts } = await import("../../../src/engine/catalog/repository-registry.js");
+    const main = gitRepository(join(folder, "main"));
+    const root = join(folder, "linked");
+    const git = (...args: string[]) => runProgram("git", ["worktree", ...args], { cwd: main });
+    git("add", "-q", "--detach", root);
+    const rules = (): string[] => ["ready", "pending"].map(name => ruleFile(name, join("linked", ".rerail", "rules")));
+    const paths = rules();
+    const rows = paths.map(path => reading(path, reads.ruleFileSha256(path)!));
+    for (const path of paths) reads.describeRuleFiles([path]);
+    describes[0]!.answer({ rows: [rows[0]!], stopped: null });
+    await settle();
+    expect(reads.describeRuleFiles(paths).map(reads.isBeingRead)).toEqual([false, true]);
+
+    const db = openRerailDatabase(join(folder, "rerail.sqlite"));
+    try {
+      recordCheckout(db, main, "person");
+      recordCheckout(db, root, "person");
+      git("remove", "--force", root);
+      expect(await pruneCheckouts(db)).toEqual([root]);
+    } finally {
+      db.$client.close();
+    }
+    describes[1]!.answer({ rows: [rows[1]!], stopped: null });
+    await settle();
+    git("add", "-q", "--detach", root);
+    // Identical bytes would validate either of the previous checkout's readings.
+    expect(reads.describeRuleFiles(rules()).map(reads.isBeingRead)).toEqual([true, true]);
+  });
+
   it("run one read at a time for a folder, and READS_AT_ONCE in all, the next starting as one ends", async () => {
     const reads = await daemonReads();
     expect(reads.READS_AT_ONCE).toBe(3);

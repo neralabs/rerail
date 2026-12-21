@@ -2,9 +2,10 @@
 
 A page per reviewed journey, for design and product: each step a person or coding agent takes, how long the product
 took to answer, how many interactions it needed, and how both compare with the step's performance budget. The pages
-come out of every journeys run, as the workflow artifact `journeys-review`. Main's latest nightly review is also served,
-unlinked and unindexed, at https://neralabs.github.io/rerail/journeys/: the docs site (`.github/workflows/docs-site.yml`)
-builds again each time a nightly run on main ends.
+come out of every journeys run, as the workflow artifact `journeys-review`. Main's latest nightly review (the journeys
+on the canary build, `release-canary.yml`) is also served, unlinked and unindexed, at
+https://neralabs.github.io/rerail/journeys/: the docs site (`.github/workflows/docs-site.yml`) builds again each time a
+canary run on main ends.
 
 Terms:
 
@@ -80,19 +81,20 @@ so. Every platform's response times are judged against the same budgets, though 
 run summary lists each step that needs attention on Linux x64 (`REFERENCE_PLATFORM`), and each reviewed journey with no
 Linux x64 data, so it never reads clean without it.
 
-The history comes from main's nightly runs (`journeys-nightly.yml`). Each run's `summary` job uploads its review data
-as the artifact `journeys-review-data` (`build.ts --data`: which run it is, and its records without screenshots or
-output, kept 90 days), and downloads the data of main's latest nightly runs before it builds the pages (`--history`).
+The history comes from main's canary runs (`release-canary.yml`, nightly and by hand). Each run's `summary` job uploads
+its review data as the artifact `journeys-review-data` (`build.ts --data`: which run it is, and its records without
+screenshots or output, kept 90 days), and downloads the data of main's latest canary runs before it builds the pages
+(`--history`).
 The latest release's run (`--release`) is the newest run of `release.yml` on that version's tag, or of `journeys.yml`
 dispatched by hand, whose review data is of that core version; release runs from before the review data existed
 (0.2.6 and earlier) have none.
 Listing those runs needs `actions: read`, which every caller of `journeys.yml` grants. A run whose data is gone, or a
 download that fails, only leaves that run out.
 
-The nightly run (`journeys-nightly.yml`) links the review from its tracking issue: `journeys.yml` gives the uploaded
-artifact's address and the summary's head line as its `review-url` and `review-headline` outputs, and each text the
-issue gets has `[Journey review](…): <head line>.` under its counts. A night whose build failed has no review, and no
-link.
+The nightly canary run (`release-canary.yml`) links the review from its tracking issue: `journeys.yml` gives the
+uploaded artifact's address and the summary's head line as its `review-url` and `review-headline` outputs, and each
+text the issue gets has `[Journey review](…): <head line>.` under its counts. A night whose canary failed to publish
+has no review, and no link.
 
 ## Which journeys are reviewed
 
@@ -121,8 +123,8 @@ The history of a step is kept by its journey and step id. A renamed journey or s
 first run that recorded the new id; earlier runs keep their records under the old one, which the index does not show.
 
 The index page names the release candidate the records are of: the version tag that published it (`v0.2.6`), or, for a
-nightly build of main (`0.2.6-main.g74e8119`), which is never published, the tag of the release expected to publish
-what main holds (`v0.2.6`), with the build's version beside it.
+build of main no tag published, a canary build (`0.2.6-canary.3`) or a local build (`0.2.6-main.g74e8119`), the tag of
+the release expected to publish what main holds (`v0.2.6`), with the build's version beside it.
 
 ## Adding a step, or a journey
 

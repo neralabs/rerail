@@ -1,26 +1,30 @@
-import { constants, type Dirent, existsSync, lstatSync, writeFileSync } from "node:fs";
+import { constants as bufferLimits } from "node:buffer";
+import { constants, existsSync, lstatSync, writeFileSync } from "node:fs";
 import { type FileHandle, opendir } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { deserialize, serialize } from "node:v8";
+import { serialize } from "node:v8";
 import { parseArguments } from "../daemon/daemon.js";
 import { storedFailures, storedViolations } from "../engine/audit/audit-store.js";
+import { sidecarWriter } from "../engine/file-replace.js";
+import { processStartedAtThroughEngine, processState, START_CLOCK_SLACK_MS } from "../engine/process-liveness.js";
 import { scrubSecrets, scrubValue } from "../engine/secret-scrub.js";
-import { stableJsonText } from "../engine/stable-json.js";
+import { eventCopy, payloadText, V8_ONLY_PAYLOAD } from "../engine/storage/damage/event-payload.js";
 import { openNoFollow } from "../engine/no-follow.js";
-import {
-  eraseFreedPages, openRerailDatabase, openSqliteDatabase, RERAIL_DATABASE_FILE, type RerailDatabase,
-} from "../engine/storage/database.js";
+import { DATABASE_RECOVERY_ADVICE, sqliteCorruption } from "../engine/storage/damage/database-damage.js";
+import { openRerailDatabase, openSqliteDatabase, RERAIL_DATABASE_FILE, type RerailDatabase } from "../engine/storage/database.js";
+import { hookFailureForDisk } from "../engine/storage/hook-records/hook-failures.js";
 import { readLedgerFile } from "../engine/storage/ledger-paths.js";
-import { defaultRerailHome } from "../engine/storage/rerail-home.js";
+import { defaultRerailHome, HOME_LOGS } from "../engine/storage/rerail-home.js";
 import { type LeftoverChildFolders, removeLeftoverChildFolders } from "../engine/rr/rr-child-process.js";
 import { storedList } from "../engine/storage/stored-list.js";
 import { tableColumns } from "../engine/storage/table-probe.js";
 import { type HookHost, withPendingFileLock } from "../harness/hook-adapter.js";
-import { preUpdateSnapshotPath } from "./project-cli.js";
-import { DAEMON_LOG_FILE } from "../runtime/daemon-control.js";
+import { eraseFreedHistory, type EraseResult, preUpdateSnapshotPath } from "./project-cli.js";
+import { hasHelpFlag, writeCommandUsage } from "./usage/usage.js";
 import {
-  openRecordLines, type LineStore, type RecordFolder, type RecordStore, scrubbedRecordLine, SESSION_RECORD_STORES, type WholeStore, writeRecord,
+  heldCopyStore, isRecordLine, openRecordLines, type LineStore, type RecordFolder, type RecordStore, scrubbedRecordLine,
+  SESSION_RECORD_STORES, type WholeStore, writeRecord,
 } from "../runtime/session-records.js";
 import { defaultStorageRoot, sessionDirectory } from "../runtime/session-paths.js";
 
@@ -38,8 +42,11 @@ const PENDING_HOSTS = Object.keys({ "claude-code": true, codex: true, cursor: tr
 export const SCRUB_HINT_FILE = "scrub-hint.json";
 
 /** What `rerail scrub` rewrote in one database: rows changed, of those it read. */
-interface DatabaseReport {
+interface DatabaseReport extends EraseResult {
+  failedRows: string[];
   events: { scrubbed: number; read: number };
+  /** Events whose binary copy did not decode: rebuilt from their scrubbed text, or removed with nothing to rebuild from. */
+  unreadableCopies: Record<UnreadableCopy, number>;
   audits: { scrubbed: number; read: number };
   auditPages: { scrubbed: number; read: number };
   /** Each audit or result page whose stored findings list does not read (`UnreadList`), with the list and why. */
@@ -49,10 +56,6 @@ interface DatabaseReport {
   workLinks: number;
   /** The reasons of `rerail feedback` notes it rewrote. */
   feedbackNotes: number;
-  /** False when another connection's read kept the WAL from being emptied (`eraseFreedPages`). */
-  erased: boolean;
-  /** Why `eraseFreedPages` failed (busy, or no disk space for `VACUUM`'s copy); the rows are rewritten all the same. */
-  eraseFailure?: string;
 }
 
 /** What `rerail scrub` rewrote below the checkouts' session folders, the files it left, and the folders it could not list. */
@@ -63,19 +66,17 @@ interface SessionFilesReport {
   /** Files rewritten in the held-steers folders: held steers and the files hooks keep beside them. */
   pendingFiles: number;
   checkouts: number;
+  /** Busy files and failed reads can be retried. A damaged held file needs a different remedy. */
   skipped: string[];
-  /** Each folder this account may not list, with what it scrubbed there through the database ({@link listedOrRecorded}). */
-  unlisted: string[];
+  damaged: string[];
+  /** Folders we could not list. */
+  warnings: Set<string>;
+  /** What a secret may stay in, with what removes it: an unfinished line left intact, a replacement no run can decide. */
+  left: Set<string>;
 }
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-/** A stored payload text that is no JSON, scrubbed as text; undefined when that changes nothing. */
-function scrubbedText(json: string): { json: string; v8: null } | undefined {
-  const text = scrubSecrets(json);
-  return text === json ? undefined : { json: text, v8: null };
 }
 
 /** The JSON value `json` holds, or undefined when it is no JSON. */
@@ -87,9 +88,28 @@ function jsonValue(json: string): { value: unknown } | undefined {
   }
 }
 
-/** A stored event payload's text, as `persistEvent` writes `payload`. */
-function payloadText(payload: unknown): string {
-  return stableJsonText(payload) ?? JSON.stringify({ encoding: "node:v8" });
+/** What became of a binary copy that did not decode: rebuilt from the scrubbed text, or removed with no payload left. */
+type UnreadableCopy = "rebuilt" | "removed";
+
+interface PayloadUpdate {
+  json: string;
+  v8: Buffer | null;
+  unreadableCopy?: UnreadableCopy;
+}
+
+/** Replace an unreadable copy even when the text is clean. The placeholder holds no payload to recover. */
+function scrubbedText(json: string, v8: Buffer | null): PayloadUpdate | undefined {
+  if (v8 !== null) {
+    const read = jsonValue(json);
+    if (read === undefined) return { json: scrubSecrets(json), v8: null, unreadableCopy: "removed" };
+    const value = scrubValue(read.value);
+    const text = payloadText(value);
+    return text === V8_ONLY_PAYLOAD
+      ? { json: text, v8: null, unreadableCopy: "removed" }
+      : { json: text, v8: serialize(value), unreadableCopy: "rebuilt" };
+  }
+  const text = scrubSecrets(json);
+  return text === json ? undefined : { json: text, v8: null };
 }
 
 /** The members of every object in `value`, at any depth: as many as a JSON text that reads as `value` holds. */
@@ -147,14 +167,12 @@ function payloadTextHoldsMore(json: string, v8: Buffer | null, stored: { value: 
 }
 
 /**
- * A stored event payload as `persistEvent` would now write it; undefined when it holds no secret. A text with no
- * `node:v8` copy that is no JSON (a damaged file or a hand edit) is scrubbed as text, so a secret in it goes as one in
- * any other row does, and the rows after it are still read. A text holding what its value lacks
- * (`payloadTextHoldsMore`) is written again from the value, the `node:v8` copy where there is one.
+ * Prefer a readable `node:v8` copy. Rewrite text holding what its value lacks (`payloadTextHoldsMore`), and
+ * fall back to the stored text if the copy does not read. Return undefined when neither form needs a rewrite.
  */
-function scrubbedPayload(json: string, v8: Buffer | null): { json: string; v8: Buffer | null } | undefined {
-  const stored = v8 === null ? jsonValue(json) : { value: deserialize(v8) as unknown };
-  if (stored === undefined) return scrubbedText(json);
+function scrubbedPayload(json: string, v8: Buffer | null): PayloadUpdate | undefined {
+  const stored = v8 === null ? jsonValue(json) : eventCopy(v8);
+  if (stored === undefined) return scrubbedText(json, v8);
   const payload = stored.value;
   const scrubbed = scrubValue(payload);
   if (scrubbed !== payload) return { json: payloadText(scrubbed), v8: v8 === null ? null : serialize(scrubbed) };
@@ -266,18 +284,20 @@ function unreadAudit(row: FindingsRow, { list, why, left }: ScrubbedFindings["un
   };
 }
 
+type DatabaseScrub = { client: RerailDatabase["$client"]; failedRows: string[] };
+type RewriteRow<Row> = (row: Row, write: (...values: unknown[]) => void) => void;
+
 /**
  * Rewrites one table's rows in batches by `key`, ascending from `start` (its nulls select from the first row), each
- * batch in its own immediate transaction. `rewrite` gives a row's new values, or undefined to leave it. A file without
- * the table or one of its `columns` (`[table, ...columns]`), as an older build's copy may be, is left as it is.
+ * batch in its own immediate transaction. `rewrite` calls `write` before counting a repair, or skips it to leave the
+ * row. Older copies without the table or one of its `columns` (`[table, ...columns]`) are left as they are.
  */
 function rewriteRows<Row extends Record<string, unknown>>(
-  database: RerailDatabase,
+  { client, failedRows }: DatabaseScrub,
   query: { columns: readonly [string, ...string[]]; select: string; update: string; start: readonly null[] },
   key: (row: Row) => unknown[],
-  rewrite: (row: Row) => unknown[] | undefined,
+  rewrite: RewriteRow<Row>,
 ): { scrubbed: number; read: number } {
-  const client = database.$client;
   const [table, ...columns] = query.columns;
   const present = new Set(tableColumns(client, table));
   if (!columns.every(column => present.has(column))) return { scrubbed: 0, read: 0 };
@@ -290,11 +310,17 @@ function rewriteRows<Row extends Record<string, unknown>>(
     const rows = next.all(...after, BATCH_ROWS) as Row[];
     if (rows.length === 0) break;
     client.transaction(() => {
-      for (const row of rows) {
-        const values = rewrite(row);
-        if (values === undefined) continue;
-        write.run(...values, ...key(row));
-        scrubbed += 1;
+      for (const [index, row] of rows.entries()) {
+        try {
+          rewrite(row, (...values) => {
+            write.run(...values, ...key(row));
+            scrubbed += 1;
+          });
+        } catch (error) {
+          // SQLite can roll back the whole transaction. Otherwise only this row failed. Its key or error may hold secrets.
+          if (!client.inTransaction) throw error;
+          failedRows.push(`${table} row ${read + index + 1}`);
+        }
       }
     }).immediate();
     read += rows.length;
@@ -309,16 +335,16 @@ function rewriteRows<Row extends Record<string, unknown>>(
  * text, as `scrubWorkLinks` reads a URL, so a value a damaged file or a hand edit left as a BLOB is scrubbed as its text
  * and never reaches the scrubber as bytes.
  */
-function scrubTextColumn(database: RerailDatabase, [table, key, column]: readonly [string, string, string]): number {
-  return rewriteRows<{ id: string; text: string }>(database, {
+function scrubTextColumn(run: DatabaseScrub, [table, key, column]: readonly [string, string, string]): number {
+  return rewriteRows<{ id: string; text: string }>(run, {
     columns: [table, key, column],
     select: `SELECT ${key} AS id, CAST(${column} AS TEXT) AS text FROM ${table} `
       + `WHERE ${column} IS NOT NULL AND ${key} > coalesce(?, '') ORDER BY ${key} LIMIT ?`,
     update: `UPDATE ${table} SET ${column} = ? WHERE ${key} = ?`,
     start: [null],
-  }, row => [row.id], row => {
+  }, row => [row.id], (row, write) => {
     const text = scrubSecrets(row.text);
-    return text === row.text ? undefined : [text];
+    if (text !== row.text) write(text);
   }).scrubbed;
 }
 
@@ -335,33 +361,30 @@ function scrubTextColumn(database: RerailDatabase, [table, key, column]: readonl
  */
 function scrubDatabase(database: RerailDatabase): DatabaseReport {
   type EventRow = { sequence: number; payloadJson: string; payloadV8: Buffer | null };
-  const events = rewriteRows<EventRow>(database, {
+  const run: DatabaseScrub = { client: database.$client, failedRows: [] };
+  const unreadableCopies = { rebuilt: 0, removed: 0 };
+  const events = rewriteRows<EventRow>(run, {
     columns: ["events", "sequence", "payload_json", "payload_v8"],
     select: "SELECT sequence, CAST(payload_json AS TEXT) AS payloadJson, CAST(payload_v8 AS BLOB) AS payloadV8 FROM events "
       + "WHERE sequence > coalesce(?, -1) ORDER BY sequence LIMIT ?",
     update: "UPDATE events SET payload_json = ?, payload_v8 = ? WHERE sequence = ?",
     start: [null],
-  }, row => [row.sequence], row => {
+  }, row => [row.sequence], (row, write) => {
     const payload = scrubbedPayload(row.payloadJson, row.payloadV8);
-    return payload === undefined ? undefined : [payload.json, payload.v8];
+    if (payload === undefined) return;
+    write(payload.json, payload.v8);
+    if (payload.unreadableCopy !== undefined) unreadableCopies[payload.unreadableCopy] += 1;
   });
-  const { audits, auditPages, unreadAudits } = scrubAudits(database);
+  const { audits, auditPages, unreadAudits } = scrubAudits(run);
   let errors = 0;
   for (const [table, key] of [["repository_audits", "workspace_root"], ["audit_requests", "id"]] as const) {
-    errors += scrubTextColumn(database, [table, key, "error"]);
+    errors += scrubTextColumn(run, [table, key, "error"]);
   }
-  const workLinks = scrubWorkLinks(database);
-  const feedbackNotes = scrubTextColumn(database, ["steer_feedback", "id", "reason"]);
-  let eraseFailure: string | undefined;
-  let erased = false;
-  try {
-    erased = eraseFreedPages(database);
-  } catch (error) {
-    eraseFailure = message(error);
-  }
+  const workLinks = scrubWorkLinks(run);
+  const feedbackNotes = scrubTextColumn(run, ["steer_feedback", "id", "reason"]);
   return {
-    events, audits, auditPages, unreadAudits, errors, workLinks, feedbackNotes, erased,
-    ...(eraseFailure === undefined ? {} : { eraseFailure }),
+    failedRows: run.failedRows, events, unreadableCopies, audits, auditPages, unreadAudits, errors, workLinks, feedbackNotes,
+    ...eraseFreedHistory(database, "scrub"),
   };
 }
 
@@ -370,16 +393,16 @@ function scrubDatabase(database: RerailDatabase): DatabaseReport {
  * text, so one a damaged file or a hand edit left as a BLOB is scrubbed as its text and never reaches the scrubber as
  * bytes.
  */
-function scrubWorkLinks(database: RerailDatabase): number {
-  return rewriteRows<{ linkId: number; url: string }>(database, {
+function scrubWorkLinks(run: DatabaseScrub): number {
+  return rewriteRows<{ linkId: number; url: string }>(run, {
     columns: ["work_links", "link_id", "url"],
     select: "SELECT link_id AS linkId, CAST(url AS TEXT) AS url FROM work_links "
       + "WHERE url IS NOT NULL AND link_id > coalesce(?, -1) ORDER BY link_id LIMIT ?",
     update: "UPDATE work_links SET url = ? WHERE link_id = ?",
     start: [null],
-  }, row => [row.linkId], row => {
+  }, row => [row.linkId], (row, write) => {
     const url = scrubSecrets(row.url);
-    return url === row.url ? undefined : [url];
+    if (url !== row.url) write(url);
   }).scrubbed;
 }
 
@@ -399,19 +422,19 @@ type FindingsRow = AuditRow | PageRow;
  * applied to these writes: on a row whose text is no JSON they fail whatever is written, and the scrubber writes only
  * arrays it serialized or a text that does not read with its secrets replaced.
  */
-function scrubAudits(database: RerailDatabase): Pick<DatabaseReport, "audits" | "auditPages" | "unreadAudits"> {
+function scrubAudits(run: DatabaseScrub): Pick<DatabaseReport, "audits" | "auditPages" | "unreadAudits"> {
   const unreadAudits: UnreadAudit[] = [];
-  const findings = (row: FindingsRow): unknown[] | undefined => {
+  const findings: RewriteRow<FindingsRow> = (row, write) => {
     const scrubbed = scrubbedFindings(row);
-    unreadAudits.push(...scrubbed.unread.map(unread => unreadAudit(row, unread)));
     const changed = scrubbed.violations !== row.violations || scrubbed.failures !== row.failures;
-    return changed ? [scrubbed.violations, scrubbed.failures] : undefined;
+    if (changed) write(scrubbed.violations, scrubbed.failures);
+    unreadAudits.push(...scrubbed.unread.map(unread => unreadAudit(row, unread)));
   };
-  database.$client.pragma("ignore_check_constraints = ON");
+  run.client.pragma("ignore_check_constraints = ON");
   try {
-    return { ...rewriteFindings(database, findings), unreadAudits };
+    return { ...rewriteFindings(run, findings), unreadAudits };
   } finally {
-    database.$client.pragma("ignore_check_constraints = OFF");
+    run.client.pragma("ignore_check_constraints = OFF");
   }
 }
 
@@ -422,17 +445,17 @@ function scrubAudits(database: RerailDatabase): Pick<DatabaseReport, "audits" | 
  * back as text would set off the history trigger, whose `json_each` fails on a list that is no JSON.
  */
 function rewriteFindings(
-  database: RerailDatabase,
-  findings: (row: FindingsRow) => unknown[] | undefined,
+  run: DatabaseScrub,
+  findings: RewriteRow<FindingsRow>,
 ): Pick<DatabaseReport, "audits" | "auditPages"> {
-  const audits = rewriteRows<AuditRow>(database, {
+  const audits = rewriteRows<AuditRow>(run, {
     columns: ["audits", "audit_id", "violations_json", "failures_json"],
     select: "SELECT audit_id AS auditId, violations_json AS violations, CAST(failures_json AS TEXT) AS failures FROM audits "
       + "WHERE audit_id > coalesce(?, '') ORDER BY audit_id LIMIT ?",
     update: "UPDATE audits SET violations_json = ?, failures_json = ? WHERE audit_id = ?",
     start: [null],
   }, row => [row.auditId], findings);
-  const auditPages = rewriteRows<PageRow>(database, {
+  const auditPages = rewriteRows<PageRow>(run, {
     columns: ["audit_result_pages", "audit_id", "page_index", "violations_json", "failures_json"],
     select: "SELECT audit_id AS auditId, page_index AS pageIndex, CAST(violations_json AS TEXT) AS violations, CAST(failures_json AS TEXT) AS failures "
       + "FROM audit_result_pages WHERE (audit_id, page_index) > (coalesce(?, ''), coalesce(?, -1)) ORDER BY audit_id, page_index LIMIT ?",
@@ -501,6 +524,9 @@ function outsideReserveForm(rewritten: string | undefined): string | undefined {
   return rewritten !== undefined && isReserveLine(rewritten) ? `{ ${rewritten.slice(1)}` : rewritten;
 }
 
+/** A final fragment can still be part of a write. Only a newline makes it a complete line. */
+type RewriteLine = (line: string, complete: boolean) => string | undefined;
+
 /**
  * Rewrites the complete lines of a file other processes append to through `rewriteLine` (the new line, or undefined
  * to keep it), and never loses or overwrites a line they append meanwhile. Every process that writes the files
@@ -518,7 +544,7 @@ function outsideReserveForm(rewritten: string | undefined): string | undefined {
  */
 export async function rewriteAppendedFile(
   openFile: (flags: number) => Promise<FileHandle>,
-  rewriteLine: (line: string) => string | undefined,
+  rewriteLine: RewriteLine,
 ): Promise<number | undefined> {
   const handle = await openForRewrite(openFile);
   if (handle === undefined) return 0;
@@ -539,9 +565,9 @@ export async function rewriteAppendedFile(
 }
 
 /** The file opened to rewrite it; undefined when it is not there. */
-async function openForRewrite(openFile: (flags: number) => Promise<FileHandle>): Promise<FileHandle | undefined> {
+async function openForRewrite(openFile: (flags: number) => Promise<FileHandle>, flags = constants.O_RDWR): Promise<FileHandle | undefined> {
   try {
-    return await openFile(constants.O_RDWR);
+    return await openFile(flags);
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
     throw error;
@@ -556,7 +582,7 @@ interface Appending {
 interface RewriteTarget {
   readonly handle: FileHandle;
   readonly openFile: (flags: number) => Promise<FileHandle>;
-  readonly rewriteLine: (line: string) => string | undefined;
+  readonly rewriteLine: RewriteLine;
   readonly stats: Awaited<ReturnType<FileHandle["stat"]>>;
   readonly appending: Appending;
 }
@@ -575,7 +601,7 @@ interface RewritePass {
   readonly reserves: number;
 }
 
-function rewrittenLines(bytes: Buffer, end: number, rewriteLine: (line: string) => string | undefined): Pick<RewritePass, "lines" | "changed" | "lastChanged" | "reserves"> {
+function rewrittenLines(bytes: Buffer, end: number, rewriteLine: RewriteLine): Pick<RewritePass, "lines" | "changed" | "lastChanged" | "reserves"> {
   // Lines as bytes: one kept is written back exactly as it was, even where it is not valid UTF-8.
   const lines: Buffer[] = [];
   let changed = 0;
@@ -590,7 +616,7 @@ function rewrittenLines(bytes: Buffer, end: number, rewriteLine: (line: string) 
       reserves += 1;
       continue;
     }
-    const rewritten = outsideReserveForm(rewriteLine(text));
+    const rewritten = outsideReserveForm(rewriteLine(text, true));
     if (rewritten !== undefined) {
       changed += 1;
       lastChanged = lines.length;
@@ -604,7 +630,7 @@ async function readRewritePass({ handle, rewriteLine }: RewriteTarget): Promise<
   const bytes = await readWhole(handle);
   const end = bytes.lastIndexOf(0x0a) + 1;
   const tail = bytes.subarray(end).toString("utf8");
-  const midLine = tail !== "" && rewriteLine(tail) !== undefined;
+  const midLine = tail !== "" && rewriteLine(tail, false) !== undefined;
   return { end, tail, midLine, ...rewrittenLines(bytes, end, rewriteLine) };
 }
 
@@ -612,12 +638,16 @@ async function readRewritePass({ handle, rewriteLine }: RewriteTarget): Promise<
 async function writeInPlace(handle: FileHandle, { lines, lastChanged, end }: RewritePass): Promise<boolean> {
   const size = rewrittenSize(lines);
   if (size > end) return false;
+  await writeAt(handle, paddedLines(lines, lastChanged, end - size), 0);
+  return true;
+}
+
+function paddedLines(lines: readonly Buffer[], lastChanged: number, spaces: number): Buffer {
   const padded = lastChanged === -1 ? lines.length - 1 : lastChanged;
   const newline = Buffer.from("\n");
-  await writeAt(handle, Buffer.concat(lines.flatMap((line, index) => (
-    index === padded ? [line, Buffer.from(`${" ".repeat(end - size)}\n`)] : [line, newline]
-  ))), 0);
-  return true;
+  return Buffer.concat(lines.flatMap((line, index) => (
+    index === padded ? [line, Buffer.from(`${" ".repeat(spaces)}\n`)] : [line, newline]
+  )));
 }
 
 const rewrittenSize = (lines: readonly Buffer[]): number => lines.reduce((total, line) => total + line.length + 1, 0);
@@ -658,18 +688,31 @@ const settledCount = ({ midLine }: RewritePass, count: number): number | undefin
 /**
  * A stored JSON text that holds a member its value lacks (`hidesMember`), as its store writes that value: a ledger line
  * or a held-steer file whose value the walk leaves as it is, with a member under the first of two equal names, which
- * `JSON.parse` drops for the last. Undefined for any other text, and for one that is no JSON. The spaces an in-place
- * rewrite pads a line with (`writeInPlace`) are no part of it.
+ * `JSON.parse` drops for the last. Scrub invalid JSON as text only on a complete line: the writer may still be
+ * appending the rest. Ignore the spaces an in-place rewrite pads a line with (`writeInPlace`) when parsing.
  */
-function writtenFromValue(stored: string): string | undefined {
+function writtenFromValue(stored: string, completeLine = false, form?: (value: unknown) => unknown): string | undefined {
   const text = stored.trimEnd();
   const read = jsonValue(text);
-  return read !== undefined && hidesMember(text, read.value) ? JSON.stringify(read.value) : undefined;
+  if (read === undefined) return completeLine ? logLine(stored) : undefined;
+  const value = form === undefined ? read.value : form(read.value);
+  return value !== read.value || hidesMember(text, read.value) ? JSON.stringify(value) : undefined;
 }
 
-/** One line of a file of `store` as it is now written (`scrubbedRecordLine`, `writtenFromValue`); undefined when it stays. */
-function recordLine(store: LineStore): (line: string) => string | undefined {
-  return line => (line === "" ? undefined : scrubbedRecordLine(store, line) ?? writtenFromValue(line));
+/** A copy can mix event and watermark lines. Only an original has a known store. */
+function recordLine(store?: LineStore): RewriteLine {
+  return (line, complete) => scrubbedRecordLine(store, line) ?? writtenFromValue(line, complete);
+}
+
+/** A cut JSON line may contain a secret even when it is too early to rewrite the line. */
+function withTailWarning(path: string, report: SessionFilesReport, rewrite: RewriteLine): RewriteLine {
+  return (line, complete) => {
+    const written = rewrite(line, complete);
+    if (!complete && (written !== undefined || logLine(line) !== undefined)) {
+      report.left.add(`Unfinished last line in ${path} may still hold a secret.`);
+    }
+    return written;
+  };
 }
 
 /** One `daemon.log` line as the daemon now writes it (`scrubWrites`); undefined when it stays. */
@@ -681,27 +724,41 @@ function logLine(line: string): string | undefined {
 /** The stores of `SESSION_RECORD_STORES` whose files lie in `folder`. */
 const storesIn = (folder: RecordFolder): readonly RecordStore[] => SESSION_RECORD_STORES.filter(store => store.folder === folder);
 
-/** The store a held-steers folder's file named `name` is of (`<digest><store.file>`); undefined for any other file. */
-const heldStoreOf = (name: string): RecordStore | undefined => storesIn("held").find(store => name.endsWith(store.file));
+/** Only a path a writer opens can receive appends or need a hook lock. A copy can have the original's basename. */
+function originalStore(folder: string, name: string): RecordStore | undefined {
+  if (/^[0-9a-f]{64}$/iu.test(folder)) return storesIn("session").find(store => store.file === name);
+  if (!PENDING_HOSTS.some(host => folder === `${host}-pending`)) return undefined;
+  const suffix = /^[0-9a-f]{64}(\..+)$/iu.exec(name)?.[1];
+  return storesIn("held").find(store => store.file === suffix);
+}
 
-/**
- * Scrubs the files hooks keep between hooks (`<sessions>/<host>-pending/`): each file of a store `SESSION_RECORD_STORES`
- * names there, held steers and the files beside them, in its store's form (`scrubRecordFile`). A folder or file that is
- * a link is skipped, never followed. In a held-steer folder this account may not list, those of the sessions the
- * database records, the folder named in `report` as unlisted ({@link listedOrRecorded}).
- */
-async function scrubHeldFiles(sessions: string, sessionIds: readonly string[], report: SessionFilesReport): Promise<void> {
-  for (const host of PENDING_HOSTS) {
-    const folder = join(sessions, `${host}-pending`);
-    if (!realDirectory(folder)) continue;
-    const digests = sessionIds.map(id => basename(sessionDirectory(sessions, id)));
-    const recorded = () => digests.flatMap(digest => storesIn("held").map(store => join(folder, `${digest}${store.file}`))).filter(path => realFile(path));
-    const paths = await listedOrRecorded(folder, entry => entry.isFile() && heldStoreOf(entry.name) !== undefined, recorded, "held steer file", report);
-    for (const path of paths) {
-      const store = heldStoreOf(basename(path));
-      if (store !== undefined) await scrubRecordFile(store, path, report);
-    }
+async function scrubListedFile(sessions: string, path: string, report: SessionFilesReport): Promise<void> {
+  // An archive can contain a digest folder or even a copy of the hook's locks folder.
+  const folder = relative(sessions, dirname(path));
+  const name = basename(path);
+  if (/^[0-9a-f]{64}\.lock$/iu.test(name) && PENDING_HOSTS.some(host => folder === `${host}-locks`)) return;
+  const store = originalStore(folder, name);
+  // A background marker is empty. A record copied onto its name can still hold text.
+  if (store !== undefined && store.kind !== "fixed") return await scrubRecordFile(store, path, report);
+  await scrubWhole(undefined, path, report);
+}
+
+interface RecordEntries {
+  files: string[];
+  folders: string[];
+}
+
+/** Only a refused listing needs the paths the database can reconstruct. */
+async function recordEntries(folder: string, sessionIds: readonly string[], report: SessionFilesReport): Promise<RecordEntries> {
+  if (PENDING_HOSTS.some(host => basename(folder) === `${host}-pending`)) {
+    const recorded = () => sessionIds.flatMap(id => {
+      const digest = basename(sessionDirectory(dirname(folder), id));
+      return storesIn("held").map(store => join(folder, `${digest}${store.file}`));
+    }).filter(realFile);
+    return await listedOrRecorded(folder, recorded, "held steer file", report);
   }
+  const recorded = () => storesIn("session").map(store => join(folder, store.file)).filter(realFile);
+  return await listedOrRecorded(folder, recorded, "session file", report);
 }
 
 /**
@@ -719,38 +776,100 @@ async function scrubRecordFile(store: RecordStore, path: string, report: Session
  * hook's (`underHookLock`), counting it in `report`. One that is no JSON is named there as left: no reader takes it, and
  * the scrub cannot write it back as the JSON its store holds.
  */
-async function scrubWhole(store: WholeStore, path: string, report: SessionFilesReport): Promise<void> {
+async function scrubWhole(store: WholeStore | undefined, path: string, report: SessionFilesReport): Promise<void> {
   try {
+    if (leftToItsWriter(path, report)) return;
     const outcome = await underHookLock(store, path, () => rewriteWhole(store, path));
-    if (outcome === "scrubbed") report.pendingFiles += 1;
-    if (outcome === "no JSON") report.skipped.push(`${path} (it is no JSON, which only a damaged file or a hand edit leaves, so no reader takes it; delete it to remove what it holds)`);
+    if (Buffer.isBuffer(outcome)) return countLines(report, await rewriteLineCopy(path, outcome));
+    if (outcome === "scrubbed") {
+      report.pendingFiles += 1;
+      if (store === undefined) reportCopy(path);
+    }
+    if (outcome === "no JSON") report.damaged.push(path);
   } catch (error) {
     report.skipped.push(`${path} (${message(error)})`);
   }
 }
 
-/**
- * Writes the file of `store` at `path` again in the store's form (`writeRecord`) where that changes it, or where its
- * text holds a member its value lacks (`writtenFromValue`): whether it did, or that its text is no JSON.
- */
-async function rewriteWhole(store: WholeStore, path: string): Promise<"scrubbed" | "kept" | "no JSON"> {
-  const text = await readLedgerFile(path, dirname(path));
-  if (text === undefined) return "kept";
-  const read = jsonValue(text);
-  if (read === undefined) return "no JSON";
-  const changed = store.form(read.value) !== read.value || writtenFromValue(text) !== undefined;
-  if (changed) await writeRecord(store, path, read.value);
-  return changed ? "scrubbed" : "kept";
+function reportCopy(path: string): void {
+  process.stdout.write(`Scrubbed copy ${scrubSecrets(path)}.\n`);
 }
+
+/**
+ * Names in `report` a hook's temporary replacement whose writer may still run, and says whether it did: one whose
+ * writer may still be writing it is left for the next run, and one no run can decide is left to be deleted.
+ */
+function leftToItsWriter(path: string, report: SessionFilesReport): boolean {
+  const writer = writerOf(path);
+  if (writer === "writing") report.skipped.push(`${path} (a hook may still be writing it)`);
+  if (writer === "unknown") {
+    report.left.add(`Left ${path}: a running process holds the id of the process that wrote it, and this system does not say when `
+      + "that process started, so Rerail cannot tell whether a hook is still writing it. Delete it when no coding agent is running.");
+  }
+  return writer !== "done";
+}
+
+/**
+ * Whether the process that wrote the temporary replacement at `path` may still be writing it. A process that started
+ * after the last write cannot be the writer, even if it has the same pid. Where the system does not say when the
+ * process holding that pid started (`processStartedAtThroughEngine`), no later run can tell either: "unknown".
+ */
+function writerOf(path: string): "writing" | "unknown" | "done" {
+  const writer = sidecarWriter(basename(path));
+  if (writer === undefined || processState(writer) === "gone") return "done";
+  const started = processStartedAtThroughEngine(writer);
+  if (started === undefined) return "unknown";
+  return started <= lstatSync(path).mtimeMs + START_CLOCK_SLACK_MS ? "writing" : "done";
+}
+
+/** Rewrite a held record in its store's form. Return copied ledger bytes for a line at a time instead. */
+async function rewriteWhole(original: WholeStore | undefined, path: string): Promise<"scrubbed" | "kept" | "no JSON" | Buffer> {
+  const source = original === undefined ? await readCopy(path) : await readLedgerFile(path, dirname(path));
+  if (source === undefined) return "kept";
+  const record = wholeRecord(source);
+  if (Buffer.isBuffer(record)) return record;
+  if (record === undefined) return "no JSON";
+  const store = original ?? heldCopyStore(record.value, path);
+  if (!needsRewrite(store, record.text, record.value)) return "kept";
+  await writeRecord(store, path, record.value);
+  return "scrubbed";
+}
+
+/** Keep copies as bytes: a ledger can outgrow a string. Empty copies include background markers. */
+async function readCopy(path: string): Promise<Buffer | undefined> {
+  const handle = await openForRewrite(flags => openRecordLines(undefined, path, flags), constants.O_RDONLY);
+  if (handle === undefined) return undefined;
+  try {
+    const bytes = await readWhole(handle);
+    return bytes.length === 0 ? undefined : bytes;
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Return a copied ledger's bytes for line processing. An original held file must be one JSON value. */
+function wholeRecord(source: string | Buffer): { text: string; value: unknown } | Buffer | undefined {
+  if (source.length > bufferLimits.MAX_STRING_LENGTH && Buffer.isBuffer(source)) return source;
+  const text = source.toString();
+  const read = jsonValue(text);
+  if (Buffer.isBuffer(source) && isLineCopy(text, read)) return source;
+  return read && { text, value: read.value };
+}
+
+const isLineCopy = (text: string, read: { value: unknown } | undefined): boolean =>
+  read === undefined ? text.includes("\n") : isRecordLine(read.value);
+
+const needsRewrite = (store: WholeStore, text: string, value: unknown): boolean =>
+  store.form(value) !== value || hidesMember(text, value);
 
 /**
  * Runs `work` on the file of `store` at `path`; a file in a held-steers folder under the lock a hook holds for its
  * session (`withPendingFileLock`, by that session's held steers' name), so neither replaces what the other wrote.
  */
-async function underHookLock<T>(store: WholeStore, path: string, work: () => Promise<T>): Promise<T> {
-  if (store.folder !== "held") return await work();
-  const name = basename(path);
-  return await withPendingFileLock(join(dirname(path), `${name.slice(0, name.length - store.file.length)}.json`), work);
+async function underHookLock<T>(store: WholeStore | undefined, path: string, work: () => Promise<T>): Promise<T> {
+  if (store?.folder !== "held") return await work();
+  const digest = basename(path, store.file).toLowerCase();
+  return await withPendingFileLock(join(dirname(path), `${digest}.json`), work);
 }
 
 /** A real file at `path`, never a link to one. */
@@ -762,8 +881,18 @@ function realFile(path: string): boolean {
   }
 }
 
+/** List one level at a time so the directory handle closes before we descend. Never follow links. */
+async function listRecords(folder: string): Promise<RecordEntries> {
+  const entries: RecordEntries = { files: [], folders: [] };
+  for await (const entry of await opendir(folder)) {
+    if (entry.isFile()) entries.files.push(join(folder, entry.name));
+    if (entry.isDirectory()) entries.folders.push(join(folder, entry.name));
+  }
+  return entries;
+}
+
 /**
- * The paths in `folder` it lists that `listed` keeps, or, where this account may not list it, the `recorded` ones: those
+ * The regular files and folders in `folder`, or, where this account may not list it, the `recorded` ones: those
  * the database's session ids name, the folder then named in `report` as unlisted with how many `kind`s the database
  * named there, since what a session it does not record left there is not scrubbed. That is no failure: in a records
  * folder another account shares, this one may make its own session folders and held steers but list neither the
@@ -772,34 +901,30 @@ function realFile(path: string): boolean {
  */
 async function listedOrRecorded(
   folder: string,
-  listed: (entry: Dirent) => boolean,
   recorded: () => string[],
-  kind: string,
+  kind: "session folder" | "session file" | "held steer file",
   report: SessionFilesReport,
-): Promise<string[]> {
-  const paths: string[] = [];
+): Promise<RecordEntries> {
   try {
-    for await (const entry of await opendir(folder)) if (listed(entry)) paths.push(join(folder, entry.name));
-    return paths;
+    return await listRecords(folder);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code !== "EACCES" && code !== "EPERM") throw error;
     const found = recorded();
-    report.unlisted.push(`${folder} (${code}): scrubbed the ${plural(found.length, kind)} the database records there`);
-    return found;
+    report.warnings.add(`Could not list ${folder} (${code}): scrubbed the ${plural(found.length, kind)} the database records there; ${unlisted(kind)}.`);
+    if (kind !== "session folder") return { files: found, folders: [] };
+    // Even if listing the root failed, a hook's own folder can still be reached directly.
+    const pending = PENDING_HOSTS.map(host => join(folder, `${host}-pending`)).filter(realDirectory);
+    return { files: [], folders: [...found, ...pending] };
   }
 }
+
+const unlisted = (kind: string): string => kind === "session file" ? "unlisted copies are left" : "a session it does not record is left";
 
 /** What the database records that `rerail scrub` finds session files by: its checkouts and its sessions' ids. */
 interface RecordedSessions {
   readonly checkouts: readonly string[];
   readonly sessionIds: readonly string[];
-}
-
-/** The session folders in `sessions`, a checkout's records folder, as {@link listedOrRecorded} finds them. */
-async function sessionFolders(sessions: string, sessionIds: readonly string[], report: SessionFilesReport): Promise<string[]> {
-  const recorded = () => sessionIds.map(id => sessionDirectory(sessions, id)).filter(folder => realDirectory(folder));
-  return await listedOrRecorded(sessions, entry => entry.isDirectory(), recorded, "session folder", report);
 }
 
 /**
@@ -809,7 +934,9 @@ async function sessionFolders(sessions: string, sessionIds: readonly string[], r
  * next checkout is still read.
  */
 async function scrubSessionFiles(recorded: RecordedSessions): Promise<SessionFilesReport> {
-  const report: SessionFilesReport = { lines: 0, files: 0, pendingFiles: 0, checkouts: 0, skipped: [], unlisted: [] };
+  const report: SessionFilesReport = {
+    lines: 0, files: 0, pendingFiles: 0, checkouts: 0, skipped: [], damaged: [], warnings: new Set(), left: new Set(),
+  };
   for (const checkout of recorded.checkouts) {
     try {
       const sessions = recordsFolder(checkout);
@@ -823,16 +950,21 @@ async function scrubSessionFiles(recorded: RecordedSessions): Promise<SessionFil
   return report;
 }
 
-/**
- * Scrubs one checkout's session records folder, `sessions`: each file of each store `SESSION_RECORD_STORES` names, in
- * the folder itself, in each session's folder (`sessionFolders`) and in each held-steers folder (`scrubHeldFiles`).
- */
+/** Copies of several stores can share a folder. Check each regular file, never a link. */
 async function scrubCheckout(sessions: string, sessionIds: readonly string[], report: SessionFilesReport): Promise<void> {
-  for (const store of storesIn("records")) await scrubRecordFile(store, join(sessions, store.file), report);
-  for (const folder of await sessionFolders(sessions, sessionIds, report)) {
-    for (const store of storesIn("session")) await scrubRecordFile(store, join(folder, store.file), report);
+  const recorded = () => sessionIds.map(id => sessionDirectory(sessions, id)).filter(realDirectory);
+  const root = await listedOrRecorded(sessions, recorded, "session folder", report);
+  const stores = storesIn("records");
+  for (const store of stores) await scrubRecordFile(store, join(sessions, store.file), report);
+  for (const path of root.files) {
+    if (!stores.some(store => store.file === basename(path))) await scrubWhole(undefined, path, report);
   }
-  await scrubHeldFiles(sessions, sessionIds, report);
+  const pending = root.folders;
+  for (let folder = pending.pop(); folder !== undefined; folder = pending.pop()) {
+    const entries = await recordEntries(folder, sessionIds, report);
+    for (const path of entries.files) await scrubListedFile(sessions, path, report);
+    for (const child of entries.folders) pending.push(child);
+  }
 }
 
 /** `<checkout>/.rerail/sessions` when the checkout path is absolute and it, `.rerail` and `sessions` are each a real folder. */
@@ -848,28 +980,86 @@ function recordsFolder(checkout: string): string | undefined {
  */
 async function scrubLines(store: LineStore, path: string, report: SessionFilesReport): Promise<void> {
   try {
-    const lines = await rewriteAppendedFile(flags => openRecordLines(store, path, flags), recordLine(store));
+    const lines = await rewriteAppendedFile(flags => openRecordLines(store, path, flags), withTailWarning(path, report, recordLine(store)));
     if (lines === undefined) report.skipped.push(`${path} (a session kept writing to it)`);
-    else if (lines > 0) {
-      report.lines += lines;
-      report.files += 1;
-    }
+    else countLines(report, lines);
   } catch (error) {
     report.skipped.push(`${path} (${message(error)})`);
   }
 }
 
-/** Scrubs `daemon.log` in the Rerail home in place (`rewriteAppendedFile`), never through a link. */
-async function scrubDaemonLog(home: string, report: SessionFilesReport): Promise<number> {
-  const path = join(home, DAEMON_LOG_FILE);
+function countLines(report: SessionFilesReport, lines: number): void {
+  if (lines === 0) return;
+  report.lines += lines;
+  report.files += 1;
+}
+
+/**
+ * The lines of a file no writer appends to (a copy, a log part moved aside), rewritten through `rewrite`: its last line
+ * is complete even without a newline, which is supplied only to the reader, not the file.
+ */
+function finishedLines(bytes: Buffer, rewrite: RewriteLine): { output: Buffer; changed: number } {
+  const terminated = bytes.at(-1) === 0x0a;
+  const input = terminated ? bytes : Buffer.concat([bytes, Buffer.from("\n")]);
+  const { lines, changed, lastChanged } = rewrittenLines(input, input.length, rewrite);
+  if (changed === 0) return { output: bytes, changed };
+  const output = paddedLines(lines, lastChanged, Math.max(0, input.length - rewrittenSize(lines)));
+  return { output: terminated ? output : output.subarray(0, -1), changed };
+}
+
+/** A session never appends to a copy. */
+async function rewriteLineCopy(path: string, bytes: Buffer): Promise<number> {
+  const { output, changed } = finishedLines(bytes, recordLine());
+  if (changed === 0) return 0;
+  const handle = await openRecordLines(undefined, path, constants.O_WRONLY);
   try {
-    const lines = await rewriteAppendedFile(flags => openNoFollow(path, flags), logLine);
+    await writeAt(handle, output, 0);
+    reportCopy(path);
+    return changed;
+  } finally {
+    await handle.close();
+  }
+}
+
+/** A log part moved aside takes no more lines, so its last line is scrubbed even with no newline (`finishedLines`). */
+async function rewriteMovedLog(path: string, rewrite: RewriteLine): Promise<number> {
+  const handle = await openForRewrite(flags => openNoFollow(path, flags));
+  if (handle === undefined) return 0;
+  try {
+    if (!(await handle.stat()).isFile()) return 0;
+    const { output, changed } = finishedLines(await readWhole(handle), rewrite);
+    if (changed > 0) await writeAt(handle, output, 0);
+    return changed;
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Scrub a log in place, never through a link. A missing part has no lines to scrub. */
+async function scrubLog(path: string, report: SessionFilesReport, rewrite: RewriteLine, movedAside: boolean): Promise<number> {
+  try {
+    if (movedAside) return await rewriteMovedLog(path, rewrite);
+    const lines = await rewriteAppendedFile(flags => openNoFollow(path, flags), rewrite === logLine ? rewrite : withTailWarning(path, report, rewrite));
     if (lines !== undefined) return lines;
     report.skipped.push(`${path} (Rerail kept writing to it)`);
   } catch (error) {
     report.skipped.push(`${path} (${message(error)})`);
   }
   return 0;
+}
+
+/** Read every part named by the writers, even when one part could not be opened. Writers append only to the first. */
+async function scrubHomeLogs(home: string, report: SessionFilesReport): Promise<number> {
+  const failureLine: RewriteLine = (line, complete) => writtenFromValue(line, complete, hookFailureForDisk);
+  let daemonLines = 0;
+  for (const log of Object.values(HOME_LOGS)) {
+    const rewrite = log.format === "hook" ? failureLine : logLine;
+    let lines = 0;
+    for (const [part, file] of log.files.entries()) lines += await scrubLog(join(home, file), report, rewrite, part > 0);
+    if (log === HOME_LOGS.daemon) daemonLines = lines;
+    else if (lines > 0) process.stdout.write(`Scrubbed ${plural(lines, "line")} in ${log.name}.\n`);
+  }
+  return daemonLines;
 }
 
 /** Marks the post-update hint shown; a hint file already there is kept. */
@@ -943,12 +1133,13 @@ function printDatabaseReport(path: string, report: DatabaseReport): boolean {
     + `${plural(report.errors, "error message")}, ${plural(report.workLinks, "work-link URL")}, `
     + `${plural(report.feedbackNotes, "feedback note")}.\n`,
   );
+  printUnreadableCopies(path, report.unreadableCopies);
+  printFailedRows(path, report.failedRows);
   const scrubbedAll = printUnreadAudits(path, report.unreadAudits);
   if (report.eraseFailure !== undefined) {
     process.stdout.write(
-      `Could not rewrite ${path} to erase the replaced text (${report.eraseFailure}). The rows are redacted, but their `
-      + `old text may remain in ${path}-wal or the file's free pages. Run rerail scrub again when Rerail is idle, with `
-      + "free disk space for a second copy of the database.\n",
+      `Could not rewrite ${path} to erase the replaced text (${report.eraseFailure.reason}). The rows are redacted, but their `
+      + `old text may remain in ${path}-wal or the file's free pages. ${report.eraseFailure.advice}\n`,
     );
     return false;
   }
@@ -956,7 +1147,21 @@ function printDatabaseReport(path: string, report: DatabaseReport): boolean {
     process.stdout.write(`Another Rerail process was reading ${path}, so the replaced text may remain in ${path}-wal until it stops; run rerail scrub again then.\n`);
     return false;
   }
-  return scrubbedAll;
+  return scrubbedAll && report.failedRows.length === 0;
+}
+
+/** A person needs to tell a rebuilt copy, which keeps its payload, from a removed one, which loses it. */
+function printUnreadableCopies(path: string, { rebuilt, removed }: DatabaseReport["unreadableCopies"]): void {
+  if (rebuilt > 0) process.stdout.write(`Rebuilt the unreadable binary copies of ${plural(rebuilt, "event")} in ${path} from their scrubbed text.\n`);
+  if (removed > 0) {
+    process.stdout.write(`Removed the unreadable binary copies of ${plural(removed, "event")} in ${path}; their text held no payload to rebuild them from, so those payloads are lost.\n`);
+  }
+}
+
+function printFailedRows(path: string, rows: readonly string[]): void {
+  if (rows.length === 0) return;
+  process.stdout.write(`Could not scrub ${plural(rows.length, "row")} in ${path}. ${rows.length === 1 ? "It" : "They"} may still hold secrets.\n`);
+  process.stdout.write(`In read order: ${rows.join(", ")}.\n`);
 }
 
 /** Scrubs the database at `path` as `scrubDatabase` does, then prints the report; false when something is left. */
@@ -971,7 +1176,8 @@ function scrubDatabaseFile(path: string, openDatabase: () => RerailDatabase, ope
       db.$client.close();
     }
   } catch (error) {
-    process.stdout.write(`Could not scrub ${path} (${message(error)}); it may still hold secrets. Run rerail scrub again when Rerail is idle.\n`);
+    const advice = sqliteCorruption(error) === undefined ? "Run rerail scrub again when Rerail is idle." : DATABASE_RECOVERY_ADVICE;
+    process.stdout.write(`Could not scrub ${path} (${message(error)}); it may still hold secrets. ${advice}\n`);
     return false;
   }
 }
@@ -1001,15 +1207,16 @@ function scrubRecordingDatabase(path: string): { complete: boolean; recorded: Re
  * `rerail scrub`: redacts secrets from what earlier builds stored, with the scrubber writes now use (`secret-scrub`):
  * the Rerail database's events and audit text (then rewritten so the old text is gone from its bytes and WAL), the
  * copy `rerail update` keeps of it for a rollback, the session ledgers and held steers of every checkout it records,
- * and `daemon.log`; and it removes the `.rerail` children's folders a stopped Rerail process left in the home
+ * and the daemon and hook failure logs. It removes the `.rerail` children's folders a stopped Rerail process left in the home
  * (`removeLeftoverChildFolders`), copies of source text and findings no rewrite could redact. A running daemon and
  * running sessions carry on: no line a session or the daemon appends to a
  * ledger or `daemon.log` while it runs is lost or written over (`rewriteAppendedFile`), and a hook never loses a steer
  * it holds (`scrubPending`). A step that fails is reported and the others still run; the exit code is 1 when anything
- * was left for another run, or an audit's findings it cannot rewrite (`printUnreadAudits`). Running it again changes
- * nothing.
+ * was left that may hold a secret (`printFileProblems`), or an audit's findings it cannot rewrite
+ * (`printUnreadAudits`). Running it again changes nothing.
  */
 export async function runScrubCommand(args: readonly string[], usage: () => string): Promise<number> {
+  if (hasHelpFlag(args)) return writeCommandUsage("scrub");
   parseArguments(args, { flags: [], options: [] }, argument => `Unknown scrub option: ${argument}\n\n${usage()}`);
   const home = defaultRerailHome();
   const path = join(home, RERAIL_DATABASE_FILE);
@@ -1021,14 +1228,14 @@ export async function runScrubCommand(args: readonly string[], usage: () => stri
   const copy = preUpdateSnapshotPath(path);
   if (existsSync(copy)) complete = scrubDatabaseFile(copy, () => openSqliteDatabase(copy)) && complete;
   const files = await scrubSessionFiles(scrubbed.recorded);
-  const daemonLogLines = await scrubDaemonLog(home, files);
+  const daemonLogLines = await scrubHomeLogs(home, files);
   const childFolders = removeLeftoverChildFolders(home);
   return reportScrub(files, daemonLogLines, childFolders, complete);
 }
 
 /**
  * Prints what `rerail scrub` scrubbed and what it left, and gives its exit code: 1 when the databases were not all
- * scrubbed or a file or folder was left for another run, 0 otherwise. A child's folder a running Rerail process still
+ * scrubbed or a file or folder was left that may hold a secret, 0 otherwise. A child's folder a running Rerail process still
  * uses is named, and fails nothing: it goes when that process's child ends, or at the next daemon's start.
  */
 function reportScrub(files: SessionFilesReport, daemonLogLines: number, childFolders: LeftoverChildFolders, databasesComplete: boolean): number {
@@ -1039,9 +1246,16 @@ function reportScrub(files: SessionFilesReport, daemonLogLines: number, childFol
   if (childFolders.removed.length > 0) {
     process.stdout.write(`Removed ${plural(childFolders.removed.length, ".rerail child folder")} a stopped Rerail process left.\n`);
   }
-  for (const unlisted of files.unlisted) process.stdout.write(`Could not list ${unlisted}; a session it does not record is left.\n`);
-  for (const skipped of files.skipped) process.stdout.write(`Left ${skipped}; run rerail scrub again.\n`);
+  const failedFiles = printFileProblems(files);
   for (const { folder, error } of childFolders.failed) process.stdout.write(`Left ${folder} (${error}); run rerail scrub again.\n`);
   for (const { folder, owner } of childFolders.inUse) process.stdout.write(`Left ${folder}: Rerail process ${owner} still uses it, and removes it when done.\n`);
-  return databasesComplete && files.skipped.length === 0 && childFolders.failed.length === 0 ? 0 : 1;
+  return databasesComplete && failedFiles + childFolders.failed.length === 0 ? 0 : 1;
+}
+
+function printFileProblems(files: SessionFilesReport): number {
+  for (const warning of files.warnings) process.stdout.write(`${warning}\n`);
+  for (const line of files.left) process.stdout.write(`${line}\n`);
+  for (const path of files.damaged) process.stdout.write(`Left ${path}: it is not JSON. Delete it to remove what it holds.\n`);
+  for (const skipped of files.skipped) process.stdout.write(`Left ${skipped}; run rerail scrub again.\n`);
+  return files.left.size + files.damaged.length + files.skipped.length;
 }

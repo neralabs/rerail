@@ -1,8 +1,15 @@
 import { rerailCommandList } from "./rerail-commands.js";
 import type { CommandSigil } from "../engine/adapter-contract.js";
+import { databaseDamageLine, DATABASE_RECOVERY_ADVICE } from "../engine/storage/damage/database-damage.js";
 import type { SessionPresentation, SummaryState } from "../presentation/session-presentation.js";
 
 export interface RerailSummaryInput {
+  /**
+   * A file SQLite reported damaged: reported instead of a missing daemon, since a daemon's read failed on it, or, where
+   * no daemon runs (`noDaemon`), after the lines that say how to start one.
+   */
+  damagedFile?: string | undefined;
+  noDaemon?: true;
   /** This session's presentation, read on demand; null where the coding agent cannot name its session (Cursor). */
   presentation: SessionPresentation | null;
   /** The repository's state when there is no session presentation; ignored otherwise. */
@@ -26,6 +33,12 @@ export interface RerailSummaryInput {
 }
 
 const plural = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? "" : "s"}`;
+
+function missingSummary({ damagedFile, noDaemon }: RerailSummaryInput): readonly string[] {
+  if (damagedFile === undefined) return NOT_RUNNING;
+  const damage = [databaseDamageLine(damagedFile), `  ${DATABASE_RECOVERY_ADVICE}`];
+  return noDaemon === true ? [...NOT_RUNNING, ...damage] : damage;
+}
 
 const NOT_RUNNING: readonly string[] = ["✕ Rerail is not running.", "  Start it with `rerail daemon start` in a terminal."];
 
@@ -65,7 +78,7 @@ const onLine = ({ repositoryName }: RerailSummaryInput): string => `● Rerail i
 function repositoryHeadline(input: RerailSummaryInput): readonly string[] {
   switch (input.repositoryState) {
     case null:
-      return NOT_RUNNING;
+      return missingSummary(input);
     case "not-answering":
       return NOT_ANSWERING;
     case "not-set-up":
@@ -104,7 +117,7 @@ function headline(input: RerailSummaryInput): readonly string[] {
     case "not-set-up":
       return notSetUpLines(input);
     case "not-running":
-      return NOT_RUNNING;
+      return missingSummary(input);
     case "not-answering":
       return NOT_ANSWERING;
     case "starting":
@@ -115,6 +128,7 @@ function headline(input: RerailSummaryInput): readonly string[] {
       const { rules, steered } = presentation.counts ?? { rules: null, steered: null };
       const coverage = rules === null ? "rules unavailable" : plural(rules, "rule");
       const lines = [onLine(input), `  ${coverage} · ${steeringText(steered)}`];
+      for (const item of presentation.health ?? []) lines.push(`  ! ${item}`);
       if (presentation.url !== null) lines.push(`  See what it logged → ${presentation.url}`);
       return lines;
     }

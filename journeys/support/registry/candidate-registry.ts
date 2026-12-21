@@ -1,6 +1,6 @@
 /**
  * The candidate registry: an npm registry proxy that forwards every request to the real registry and rewrites one
- * thing, the `latest` dist-tag of the packages a journey names. Tarballs, signatures (`/-/npm/v1/keys`) and
+ * thing, the dist-tags (`latest`, or a channel's) of the packages a journey names. Tarballs, signatures (`/-/npm/v1/keys`) and
  * attestations are npmjs's own bytes, so `npm audit signatures` in a managed install still checks the real thing, and a
  * journey sees npm as it will be after a promotion (or as it is today) without publishing anything.
  *
@@ -43,14 +43,31 @@ export interface CandidateRegistry {
   /** Sets `dist-tags.latest` of each named package (by npm name, `@neralabs/rerail`), replacing any earlier setting. */
   setLatest(versions: Record<string, string>): void;
   /**
+   * Sets `dist-tags[tag]` of each named package, replacing any earlier setting of that tag, as `setLatest` sets
+   * `latest`: a channel (`next`, `canary`) a journey updates on then names the candidate.
+   */
+  setTag(tag: string, versions: Record<string, string>): void;
+  /**
    * Makes every later request meet `kind` ({@link RegistryFault}); `undefined` ends the fault. A request held `offline`
    * stays unanswered until the registry closes.
    */
   fault(kind: RegistryFault | undefined, options?: { delayMs?: number }): void;
-  /** Every request received so far, in the order they came (`Date.now()` times). */
+  /** Every request received so far, in the order they came (times of the registry's {@link RegistryClock}). */
   requests(): readonly RegistryRequest[];
   close(): Promise<void>;
 }
+
+/** Where the registry reads the time, and how it holds a `slow` answer back: the system's, unless a test gives its own. */
+export interface RegistryClock {
+  now(): number;
+  /** Runs `run` once `ms` have passed. */
+  after(ms: number, run: () => void): void;
+}
+
+const SYSTEM_CLOCK: RegistryClock = {
+  now: () => Date.now(),
+  after: (ms, run) => void setTimeout(run, ms),
+};
 
 /** How late a `slow` registry answers, unless the fault says. */
 const SLOW_DELAY_MS = 2_000;
@@ -77,10 +94,10 @@ function packumentName(method: string | undefined, url: string): string | undefi
   return method === "GET" && PACKAGE_NAME.test(path) && !path.startsWith("-/") ? path : undefined;
 }
 
-/** `document` with `latest` naming `version`, which the packument must hold. */
-function withLatest(document: PackumentDocument, name: string, version: string): PackumentDocument {
-  if (document.versions?.[version] === undefined) throw new Error(`${name} has no version ${version} to make latest`);
-  return { ...document, "dist-tags": { ...document["dist-tags"], latest: version } };
+/** `document` with dist-tag `tag` naming `version`, which the packument must hold. */
+function withTag(document: PackumentDocument, name: string, tag: string, version: string): PackumentDocument {
+  if (document.versions?.[version] === undefined) throw new Error(`${name} has no version ${version} to make ${tag}`);
+  return { ...document, "dist-tags": { ...document["dist-tags"], [tag]: version } };
 }
 
 /**
@@ -162,16 +179,18 @@ function rewrittenAnswer(answer: IncomingMessage, raw: Buffer, rewrite: Rewrite)
 
 /**
  * Starts the registry on a free local port. `upstream` is the registry it forwards to (default npmjs), and `build` a
- * local build whose packages it serves too.
+ * local build whose packages it serves too. `clock` times the requests and holds `slow` answers (the system's by default).
  */
-export async function startCandidateRegistry(options: { upstream?: string; build?: LocalBuild | undefined } = {}): Promise<CandidateRegistry> {
+export async function startCandidateRegistry(options: { upstream?: string; build?: LocalBuild | undefined; clock?: RegistryClock | undefined } = {}): Promise<CandidateRegistry> {
   const upstream = new URL(options.upstream ?? NPMJS);
+  const clock = options.clock ?? SYSTEM_CLOCK;
   const build = options.build;
   const built = new Map<string, BuildPackage>((build?.packages ?? []).map((each) => [each.name, each]));
   const tarballs = new Map<string, BuildPackage>((build?.packages ?? []).map((each) => [tarballPath(each), each]));
   const builtAt = build?.indexedAt ?? "";
   const send = upstream.protocol === "https:" ? httpsRequest : httpRequest;
-  const latest = new Map<string, string>();
+  /** Each dist-tag set, with the version it names for each package. */
+  const tags = new Map<string, Map<string, string>>();
   const sockets = new Set<import("node:net").Socket>();
   const received: RegistryRequest[] = [];
   let fault: { kind: RegistryFault; delayMs: number } | undefined;
@@ -218,16 +237,19 @@ export async function startCandidateRegistry(options: { upstream?: string; build
     incoming.pipe(upstreamRequest);
   }
 
-  /** The change to the packument of `name`: the build's version of it added, then `latest` set, where either applies. */
+  /** The change to the packument of `name`: the build's version of it added, then each tag set, where either applies. */
   function packumentRewrite(name: string): Rewrite | undefined {
     const own = built.get(name);
-    const version = latest.get(name);
-    if (own === undefined && version === undefined) return undefined;
+    const moved = [...tags].flatMap(([tag, versions]) => {
+      const version = versions.get(name);
+      return version === undefined ? [] : [[tag, version] as const];
+    });
+    if (own === undefined && moved.length === 0) return undefined;
     return {
       absentOk: own !== undefined,
       change(document) {
         const held = own === undefined ? (document ?? {}) : withBuildVersion(document, own, builtAt);
-        return version === undefined ? held : withLatest(held, name, version);
+        return moved.reduce((changed, [tag, version]) => withTag(changed, name, tag, version), held);
       },
     };
   }
@@ -262,15 +284,15 @@ export async function startCandidateRegistry(options: { upstream?: string; build
   }
 
   const server: Server = createServer((incoming, response) => {
-    const request: RegistryRequest = { method: incoming.method ?? "GET", path: incoming.url ?? "/", receivedAt: Date.now() };
+    const request: RegistryRequest = { method: incoming.method ?? "GET", path: incoming.url ?? "/", receivedAt: clock.now() };
     received.push(request);
     response.on("finish", () => {
-      request.answeredAt = Date.now();
+      request.answeredAt = clock.now();
     });
     const now = fault;
     if (now?.kind === "offline") return;
     if (now?.kind === "error") return void incoming.socket.destroy();
-    if (now?.kind === "slow") return void setTimeout(() => answer(incoming, response), now.delayMs);
+    if (now?.kind === "slow") return clock.after(now.delayMs, () => answer(incoming, response));
     answer(incoming, response);
   });
   server.on("connection", (socket) => {
@@ -285,8 +307,10 @@ export async function startCandidateRegistry(options: { upstream?: string; build
   return {
     url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     setLatest(versions) {
-      latest.clear();
-      for (const [name, version] of Object.entries(versions)) latest.set(name, version);
+      tags.set("latest", new Map(Object.entries(versions)));
+    },
+    setTag(tag, versions) {
+      tags.set(tag, new Map(Object.entries(versions)));
     },
     fault(kind, options = {}) {
       fault = kind === undefined ? undefined : { kind, delayMs: options.delayMs ?? SLOW_DELAY_MS };

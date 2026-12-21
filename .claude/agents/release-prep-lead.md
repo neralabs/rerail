@@ -46,6 +46,13 @@ A high-level summary of the release, never a list of its changes:
   that stops working until they act); earlier leads (`## 0.2.1`, `## 0.1.5`) show it.
 - Every claim comes from an entry. It describes the change from `stable`, so it covers every release candidate above
   `stable` too: a 0.2.3 lead written while `latest` is 0.2.1 covers 0.2.2's entries.
+- Its main idea is that of the whole change from `stable`, never the newest candidate's own: to someone on `stable`,
+  the candidates above it are one release. A lead built on what one candidate adds over the one before has the wrong
+  idea, whatever it appends: 0.3.3's first lead opened with its own release channel while `latest` was 0.2.7, though
+  0.3.0 to 0.3.2 had broken `.rerail` and given a repository one configuration file.
+- Its reader installs from npm's `latest`, which is also the release it is measured from. What serves maintainers and
+  automation rather than that reader (release channels, installing pinned versions for a hosted scanner) stays in the
+  entries, however large: the lead's idea is what that reader sees change.
 - Only what is in the release. No internal events (an incident, a failed run, a retried publish), no ticket id, PR
   number or commit hash. One exception, which `docs/release.md` asks for ("Manual runs and put-back", "A publish that
   stops between packages"): when a version since `stable` was never published (npm refused it, or its publish could
@@ -70,17 +77,22 @@ upgrader from `stable` needs to know something it does not say or says wrongly:
 - a change at the level of the release's theme that it leaves out;
 - a sentence that is false at `watermark`, or about something no longer in the release;
 - a step to take before updating that it lacks, or one it asks for that is no longer needed;
-- it names another version than the one it is for, or covers more or less than everything since `stable`.
+- it names another version than the one it is for, or covers more or less than everything since `stable`;
+- its main idea is not that of the whole change from `stable` (The lead, above).
 
-Better wording is never a reason, and a new entry is one only when it shows one of the cases in this list. With
-a reason, rewrite only what the reason needs, keeping the rest of the paragraph as it is. A full pass or an entries run
-follows the same rule.
+Better wording is never a reason, and a new entry is one only when it shows one of the cases in this list. With a
+reason, rewrite only what the reason needs, keeping the rest of the paragraph as it is. A full pass or an entries run
+follows the same rule. A change at the level of the theme that the lead leaves out gets one sentence after the opening,
+never a clause for each candidate it misses; anything below that level stays in the entries. A lead whose main idea is
+not that of everything since `stable` keeps nothing: start from the newest lead in a section between it and `stable`
+whose idea is, and change what the reasons above need there; with none, write a new lead around the idea of everything
+since `stable`.
 
 With no current lead but a candidate lead, start from it: it is the current lead under this rule, and you change only
-what the reasons above need. It names its own version, so at least that changes; the entries above it may add a change
-at the level of its theme. Write it as an edit even when only the version changes: the first section has no lead until
-you do. Your evidence names the version whose lead you started from and exactly what you changed. With neither, write
-a lead.
+what the reasons above need (with the wrong main idea, the paragraph above names the lead to start from instead). The
+lead you start from names its own version, so at least that changes; the entries above it may add a change at the level
+of its theme. Write it as an edit even when only the version changes: the first section has no lead until you do. Your
+evidence names the version whose lead you started from and exactly what you changed. With neither, write a lead.
 
 Check each claim you keep or write against the entries and, where an entry is unclear, the code at `watermark` (the
 work tree, outside the changelogs). A claim about packs covers the packs it means: take the pack ids from the entries

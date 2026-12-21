@@ -35,8 +35,8 @@ import type { DeclaredRuleConfig } from "../engine/catalog/packs-file/pack-confi
 import type { RrPolicySource, RuleCatalog, RuleSetting } from "../engine/catalog/repository-model.js";
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { listGitWorktreeFiles } from "../engine/catalog/rule-pack-matcher.js";
-import { rulePackPackageOf } from "../engine/catalog/rule-packs.js";
-import { resolveRrModes, setRuleSetting, setUpRepository } from "../engine/catalog/rule-configuration.js";
+import { packIdOfPackage, rulePackPackageOf } from "../engine/catalog/rule-packs.js";
+import { loadCheckoutRuleSet, resolveRrModes, setRuleSetting, setUpRepository } from "../engine/catalog/rule-configuration.js";
 import { storeLibraryRule, upsertLibraryRule } from "../engine/catalog/rule-library.js";
 import type { RuleDocument } from "../engine/catalog/rule-store.js";
 import { isWorktreePack, MAX_RULE_DOCUMENT_BYTES, rrPayloadHash, WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleCatalog, worktreeScanCatalog } from "../engine/catalog/worktree-pack.js";
@@ -57,10 +57,11 @@ import { defaultRerailDatabasePath, openRerailDatabase, openRerailDatabaseAsIs, 
 import { libraryRules, repositories } from "../engine/storage/schema.js";
 import { tableColumns } from "../engine/storage/table-probe.js";
 import { setRepositoryStarted, stateOf } from "../runtime/repository-start.js";
-import type { PackStore } from "../setup/rule-pack-store.js";
-import { declaredScanPacks, type DeclaredScanPacks, type ScanPack, type ScanPackAttachment } from "./scan-packs.js";
+import { npmResolutionRegistry, type PackStore, type ResolutionRegistry } from "../setup/rule-pack-store.js";
+import { declaredScanPacks, type DeclaredScanPacks, type ScanChannel, type ScanPack, type ScanPackAttachment } from "./scan-packs.js";
 import { resolveRulesRef, treeConfiguration, type DeclaredPacks, type RulesRefTree } from "../engine/catalog/repository-rules/tree-configuration.js";
-import { RepositoryManifestError } from "../engine/catalog/repository-rules/repository-manifest.js";
+import { RepositoryManifestError, type RerailChannel } from "../engine/catalog/repository-rules/repository-manifest.js";
+import { channelSlot } from "../setup/configuration-resolution.js";
 import { PacksFileError } from "../engine/catalog/packs-file/packs-file.js";
 
 export const SCAN_SCHEMA = "rerail.scan/1";
@@ -206,6 +207,13 @@ export interface HeadlessScanOptions {
   ruleDocuments?: Map<string, RuleDocument>;
   /** Installs the published packs the tree's `.rerail` configuration lists into a scan's own home; npm (`npmPackStore`) by default. */
   packStore?: (home: string) => PackStore;
+  /**
+   * The caller's channel (`--channel`, or `RERAIL_CHANNEL`; Decision 0807), for a configuration that names none;
+   * `latest` when undefined. Never overrides a channel the configuration names.
+   */
+  channel?: RerailChannel;
+  /** Where the version of a pack that follows the channel is read; npm (`npmResolutionRegistry`) by default. */
+  resolutionRegistry?: ResolutionRegistry;
 }
 
 const SCAN_GIT_BUFFER = 256 * 1024 * 1024;
@@ -361,6 +369,16 @@ export function rulesAtRef(root: string, { ref, commit, source }: RulesRefTree, 
   return { provenance, documents, skipped: [...failures, ...skipped], ...(rr.length === 0 ? {} : { rr: { catalog, source } }) };
 }
 
+/** The catalog's actual refusal for a required pack, or the existing missing-install advice. */
+function requiredPackProblem(catalog: RuleCatalog, name: string): string {
+  const packageName = rulePackPackageOf(name);
+  const refused = catalog.skipped.find(pack => pack.packageName !== null
+    && (pack.packageName === name || packIdOfPackage(pack.packageName) === name || pack.packageName === packageName));
+  if (refused !== undefined) return `pack ${name} cannot be used: ${refused.reason}`;
+  const known = [...catalog.packs.keys()].sort().join(", ") || "none";
+  return `pack ${name} is not installed in the Rerail home (installed: ${known}); install it with rerail packs add ${name}`;
+}
+
 /**
  * Each `--pack` as the id of a pack installed in the Rerail home, given by its id (`complexity`) or its package name
  * (`@neralabs/rerail-pack-complexity`). One that is not installed is an error: a scan must not pass with its rules
@@ -372,10 +390,7 @@ function installedPackIds(requested: readonly string[]): string[] {
   const installed = [...catalog.packs.values()];
   return requested.map(name => {
     const found = installed.find(pack => pack.id === name || pack.packageName === name || pack.packageName === rulePackPackageOf(name));
-    if (found === undefined) {
-      const known = installed.map(pack => pack.id).sort().join(", ") || "none";
-      throw new Error(`--pack ${name} is not installed in the Rerail home (installed: ${known}); install it with rerail packs add ${name}`);
-    }
+    if (found === undefined) throw new Error(`--${requiredPackProblem(catalog, name)}`);
     return found.id;
   });
 }
@@ -991,13 +1006,13 @@ function skippedScanFolders(root: string, paths: readonly string[] | null, audit
 
 /** `run` with the packs `declared` lists installed in a scratch folder of the scan's own, removed after. */
 async function withDeclaredPacks<T>(
-  root: string, declared: DeclaredPacks | undefined, packStore: HeadlessScanOptions["packStore"],
+  root: string, declared: DeclaredPacks | undefined, packStore: HeadlessScanOptions["packStore"], following: ScanChannel,
   run: (packs: DeclaredScanPacks | undefined) => Promise<T>,
 ): Promise<T> {
   if (declared === undefined) return run(undefined);
   const scratch = mkdtempSync(join(tmpdir(), "rerail-scan-"));
   try {
-    return await run(await declaredScanPacks(root, declared, scratch, packStore));
+    return await run(await declaredScanPacks(root, declared, scratch, packStore, following));
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }
@@ -1043,6 +1058,13 @@ async function scanReport(
   };
   const { useHome, refRuleIds, repository } = home === undefined ? readConfiguration() : home.$client.transaction(readConfiguration)();
   home?.$client.close();
+  if (useHome && !explicitRr) {
+    const checkout = lookupCheckout(database, root)!;
+    const view = loadCheckoutRuleSet(database, catalog ?? installed, checkout, checkoutStatus(database, checkout),
+      parentCheckouts(database, checkout).map(parent => parent.checkoutPath));
+    const missingPacks = view.unavailable.filter(reference => reference.sourceKind === "pack");
+    if (missingPacks.length > 0) throw new Error(missingPacks.map(pack => `Required ${requiredPackProblem(catalog ?? installed, pack.sourceId)}`).join("\n"));
+  }
   const { failures: pathFailures = [], ...target } = await scanTarget(options, root, source);
   const { paths } = target;
   if (source !== undefined && paths !== null) source.restrictPaths(paths);
@@ -1163,10 +1185,12 @@ export async function runHeadlessScan(options: HeadlessScanOptions): Promise<Sca
   // policies alike.
   const refTree = options.rulesRef === undefined ? undefined : resolveRulesRef(root, options.rulesRef, resolve(options.repo));
   let declared: DeclaredPacks | undefined;
+  let channel = channelSlot(undefined, options.channel);
   try {
     if (!options.rr?.length) {
       const configuration = treeConfiguration(root, refTree);
       if (configuration.problem?.kind === "manifest") throw new RepositoryManifestError(configuration.problem.message);
+      channel = channelSlot(configuration.channel, options.channel);
       // `--pack` replaces the declared packs: they are not used, and the scan runs the home's installed version of each.
       if (options.packs.length === 0) {
         if (configuration.problem !== undefined) throw new PacksFileError(configuration.problem.message);
@@ -1209,7 +1233,8 @@ export async function runHeadlessScan(options: HeadlessScanOptions): Promise<Sca
     try {
       configuration = openRerailDatabase(":memory:");
       const database = configuration;
-      const findings = await withDeclaredPacks(root, declared, options.packStore, declaredPacks =>
+      const following = { channel, registry: options.resolutionRegistry ?? npmResolutionRegistry() };
+      const findings = await withDeclaredPacks(root, declared, options.packStore, following, declaredPacks =>
         scanReport(database, options, { root, home, packs, declaredPacks, refTree, scanId, startedAt, source, analysisStore, analysisRun }));
       report = { ...findings, analysisScope, cache };
     } finally {

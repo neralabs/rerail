@@ -72,6 +72,8 @@ export const COMMAND_CASES: Record<string, CommandCase> = {
   update: { coveredBy: "update-and-leave" },
   "update status": { coveredBy: "update-and-leave" },
   "update check": { coveredBy: "first-day" },
+  migrate: { coveredBy: "update-and-leave" },
+  "rules migrate": { coveredBy: "update-and-leave" },
   packs: { coveredBy: "published-packs" },
   "packs add": { coveredBy: "published-packs" },
   start: { coveredBy: "first-day" },
@@ -136,6 +138,17 @@ export const COMMAND_CASES: Record<string, CommandCase> = {
     check: async ({ stdout }) => {
       expect(parsed(stdout)).toMatchObject({ schema: "rerail.config/1", valid: true, ref: null, problems: [] });
     },
+  },
+  // The sandbox's repository has no .rerail/rerail.json: any core, on latest, and no packs.
+  "config resolve": {
+    run: ["config", "resolve", "--json"],
+    status: 0,
+    check: async ({ stdout }) => {
+      expect(parsed(stdout)).toMatchObject({ schema: "rerail.resolve/1", channel: "latest", core: { range: null, version: expect.any(String) }, packs: [], problems: [] });
+    },
+  },
+  "config install": {
+    exempt: "downloads a whole Rerail release from npm into a folder: installing into a temporary prefix is checked in test/cli/config/config-cli.test.ts, and against npm in decision 0807's acceptance run",
   },
   // The sandbox's repository lists no packs, so there is nothing to move and nothing is written.
   "config migrate": {
@@ -308,7 +321,7 @@ export const COMMAND_CASES: Record<string, CommandCase> = {
   "activation request": { exempt: INTERNAL },
   profile: { exempt: INTERNAL },
   events: { exempt: INTERNAL },
-  scan: { exempt: INTERNAL },
+  scan: { coveredBy: "update-and-leave" },
   "scope delete": { exempt: INTERNAL },
   "scope retire-store": { exempt: INTERNAL },
   "scope stores": { exempt: INTERNAL },

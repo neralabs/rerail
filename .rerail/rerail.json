@@ -1,0 +1,15 @@
+{
+  "core": "^0.3.3-0",
+  "channel": "next",
+  "packs": [
+    {
+      "id": "complexity",
+      "config": {
+        "ceiling": 50
+      }
+    },
+    {
+      "path": "packs/rerail"
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 /** Which command answers each word of `rerail`, told apart by everything it writes when it refuses a bad argument. */
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
-import { mkdtempSync, realpathSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -83,6 +83,31 @@ describe("rerail's command dispatch", () => {
     expect(run).toMatchObject({ stdout: "No active Rerail customer profile.\n", stderr: "", status: 0 });
   }, 60_000);
 
+  it("allows --profile with profile status and profile --help while activation profiles are off", () => {
+    vi.stubEnv("RERAIL_EXPERIMENTAL_ACTIVATION_PROFILES", "0");
+    const status = rerail(["--profile", "acme", "profile", "status"]);
+    expect(status.stderr).not.toContain(experimentOffMessage("ACTIVATION_PROFILES"));
+    const help = rerail(["--profile", "acme", "profile", "--help"]);
+    expect(help.stdout).toMatch(/^Usage:\n  rerail \[--profile <name>\] profile /u);
+    expect(help.stderr).toBe("");
+    expect(help.status).toBe(0);
+  }, 60_000);
+
+  it.each([
+    [["update", "--help"], "  rerail update"],
+    [["packs", "update", "--help"], "  rerail packs update"],
+  ])("%j answers with a --profile that cannot be loaded, which the command itself refuses", (args, expectedLine) => {
+    vi.stubEnv("RERAIL_EXPERIMENTAL_ACTIVATION_PROFILES", "1");
+    const help = rerail(["--profile", "missing", ...args]);
+    expect(help.stdout).toMatch(/^Usage:\n/u);
+    expect(help.stdout).toContain(expectedLine);
+    expect(help.stderr).toBe("");
+    expect(help.status).toBe(0);
+    const run = rerail(["--profile", "missing", ...args.filter(argument => argument !== "--help")]);
+    expect(run.stderr).toContain("missing");
+    expect(run.status).toBe(1);
+  }, 60_000);
+
   it.each([
     [["remote", "list"]],
     [["remote", "exclude", "--repo", named]],
@@ -146,6 +171,54 @@ describe("rerail's command dispatch", () => {
     const run = rerail(["update", flag]);
     expect(run.stdout).toBe(`Usage:\n${usage.split("\n").filter(line => line.startsWith("  rerail update")).join("\n")}\n`);
     expect(run.stdout).toContain("  rerail update check [--channel <tag>]\n");
+    expect(run.stderr).toBe("");
+    expect(run.status).toBe(0);
+  }, 60_000);
+
+  it("plans migration with the directly invoked core, not an older managed CLI", () => {
+    const machine = mkdtempSync(join(tmpdir(), "rerail-direct-migrate-"));
+    try {
+      const older = join(machine, "older");
+      mkdirSync(join(older, "dist", "cli"), { recursive: true });
+      writeFileSync(join(older, "dist", "cli", "cli.js"), 'process.stdout.write("older managed CLI\\n"); process.exitCode = 9;\n');
+      writeFileSync(join(machine, "update-state.json"), JSON.stringify({
+        schemaVersion: 1, channel: "canary", current: { version: "0.2.7", packageRoot: older },
+      }));
+      const run = spawnSync(process.execPath, [
+        "--import", "tsx", join(PACKAGE_ROOT, "src/cli/cli.ts"), "migrate", "--dry-run", "--only", "repository-packs", "--json", "--repo", checkout,
+      ], { cwd: PACKAGE_ROOT, encoding: "utf8", env: { ...process.env, RERAIL_HOME: machine, RERAIL_AUTOSTART: "0" } });
+      expect(run.stderr).toBe("");
+      expect(run.status).toBe(0);
+      expect(JSON.parse(run.stdout).schema).toBe("rerail.migrate/1");
+    } finally {
+      removeFolderSync(machine);
+    }
+  }, 60_000);
+
+  it.each([
+    [["state", "--help"], "  rerail state [--set-up | --never-started]"],
+    [["manage", "--help"], "  rerail manage [--print]"],
+    [["status", "--help"], "  rerail status"],
+    [["version", "--help"], "  rerail version"],
+    [["session", "-h"], "  rerail session [<host> [<session-id>]] [--open]"],
+    [["start", "--help"], "  rerail start "],
+    [["stop", "-h"], "  rerail stop "],
+    [["daemon", "--help"], "  rerail daemon start "],
+    [["daemon", "start", "--help"], "  rerail daemon start "],
+    [["daemon", "stop", "--help"], "  rerail daemon stop"],
+    [["seed", "--help"], "  rerail seed"],
+    [["scope", "--help"], "  rerail scope delete "],
+    [["update", "check", "--help"], "  rerail update check [--channel <tag>]"],
+    [["update", "status", "--help"], "  rerail update status"],
+    [["events", "--help"], "  rerail [--profile <name>] events "],
+    [["activate", "--help"], "  rerail [--profile <name>] activate --file "],
+    [["rules", "migrate", "--help"], "  rerail rules migrate "],
+  ] as Array<[string[], string]>)("%j prints command usage on stdout and exits 0", (args, expectedLine) => {
+    vi.stubEnv("RERAIL_EXPERIMENTAL_EVENT_STREAM", "0");
+    vi.stubEnv("RERAIL_EXPERIMENTAL_ACTIVATION_PROFILES", "0");
+    const run = rerail(args);
+    expect(run.stdout).toMatch(/^Usage:\n/u);
+    expect(run.stdout).toContain(expectedLine);
     expect(run.stderr).toBe("");
     expect(run.status).toBe(0);
   }, 60_000);

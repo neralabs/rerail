@@ -39,7 +39,9 @@ test.describe("mature", () => {
       // Every mature session has a violation.
       await expect(tileValue(page, "sessions")).toHaveText(`${sessions} of ${sessions}`);
     }
-    await expect(content(page).locator(".welcome")).toHaveCount(0);
+    // Mature has sessions so no day-one welcome banner shows; its seeded computer-local rules do surface the migrations banner.
+    await expect(content(page).locator(".welcome:not(.migrations)")).toHaveCount(0);
+    await expect(content(page).locator(".welcome.migrations")).toHaveCount(1);
   });
 
   test("tiles land on the list that produced their number", async ({ page, rerail }) => {

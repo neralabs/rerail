@@ -1,1 +1,0 @@
-A rule that offers its fix only under an option it reads, such as `typescript-eslint-no-explicit-any` with `fixToUnknown`, now runs when the option is not set. It failed with "relation(s) of the cross-file part hold or read a node id", which failed the whole scan.

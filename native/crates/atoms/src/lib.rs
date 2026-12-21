@@ -339,6 +339,8 @@ pub struct State {
     map: Option<map::Map>,
 }
 
+type LeaseWaker = Box<dyn Fn() -> bool + Send + Sync>;
+
 /// A process's atoms of one database (decision 0049): the arena, its watermark and the lease.
 pub struct Atoms {
     /// The database file; `None` for an in-memory database, whose atoms are never written.
@@ -357,6 +359,9 @@ pub struct Atoms {
     /// Lock order: `lease`, then `reader`, then `state`.
     lease: Mutex<Option<File>>,
     leased: AtomicBool,
+    /// Wakes the owning store's write-back thread when this arena acquires `<db>-atoms.lock` so a writer parked
+    /// in `recv()` switches to polling `-atoms.want` (`WANT_CHECK`). Returning `false` clears the slot.
+    lease_waker: Mutex<Option<LeaseWaker>>,
     /// When this holder last looked for a waiter, and what it saw.
     wanted: Mutex<(Option<Instant>, bool)>,
     /// A connection of this process's own, for reading where the database's atoms end (`atom_blocks`).
@@ -610,6 +615,17 @@ impl Drop for Reservation {
     }
 }
 
+/// RAII guard for [`Atoms::ready_for_run`] / [`Atoms::run_over`]: guarantees `run_over()` runs even when
+/// a run returns early with an error or unwinds, so `<db>-atoms.lock` is never leaked.
+#[must_use = "dropping RunLease ends the run"]
+pub struct RunLease(Arc<Atoms>);
+
+impl Drop for RunLease {
+    fn drop(&mut self) {
+        self.0.run_over();
+    }
+}
+
 /// The atoms a component reserved: published (counted as pending) when dropped, as the component retires.
 #[derive(Default)]
 pub struct Reserved(Vec<(ReservedSet, Vec<Sym>)>);
@@ -745,6 +761,7 @@ impl Atoms {
             kept: std::sync::OnceLock::new(),
             lease: Mutex::new(None),
             leased: AtomicBool::new(false),
+            lease_waker: Mutex::new(None),
             wanted: Mutex::new((None, false)),
             reader: Mutex::new(None),
             flushed: Mutex::new(HashMap::new()),
@@ -1238,6 +1255,7 @@ impl Atoms {
         // The lease is held while ids are given out, so a flush on another thread cannot give it
         // back between the check and the new ids. Taking it reads the store's end.
         let mut lease = self.lease.lock();
+        let was_leased = lease.is_some();
         self.acquire(&mut lease)?;
         let ids = self.give(values, &hashes, found);
         // If every string was already stored once `read_end` caught up (no pending atoms created) and no run holds
@@ -1246,7 +1264,11 @@ impl Atoms {
             self.leased.store(false, Ordering::Release);
             self.complete.store(false, Ordering::Release);
         }
+        let took_lease = !was_leased && lease.is_some();
         drop(lease);
+        if took_lease {
+            self.notify_lease_acquired();
+        }
         Ok(ids)
     }
 
@@ -1343,6 +1365,38 @@ impl Atoms {
     /// Whether this process currently holds `<db>-atoms.lock`.
     pub fn has_lease(&self) -> bool {
         self.leased.load(Ordering::Acquire)
+    }
+
+    /// Registers a callback invoked when this arena transitions from unleased to holding `<db>-atoms.lock`.
+    /// Returning `false` unregisters the callback (its writer ended).
+    pub fn set_lease_waker(&self, waker: impl Fn() -> bool + Send + Sync + 'static) {
+        *self.lease_waker.lock() = Some(Box::new(waker));
+    }
+
+    fn notify_lease_acquired(&self) {
+        let mut slot = self.lease_waker.lock();
+        if let Some(wake) = slot.as_ref() && !wake() {
+            *slot = None;
+        }
+    }
+
+    /// Gives `<db>-atoms.lock` back when another process (or shared object) waits on `-atoms.want` and no
+    /// unstored atoms are pending here (or this arena is already forked). Returns whether the lease is no
+    /// longer held.
+    pub fn yield_if_wanted(&self) -> bool {
+        if !self.leased.load(Ordering::Acquire) {
+            return true;
+        }
+        if !self.forked() && !self.wanted() {
+            return false;
+        }
+        let mut lease = self.lease.lock();
+        let state = self.state.read();
+        if (state.map.is_some() || state.atoms.pending().0 == 0) && lease.take().is_some() {
+            self.leased.store(false, Ordering::Release);
+            self.complete.store(false, Ordering::Release);
+        }
+        lease.is_none()
     }
 
     /// Releases `<db>-atoms.lock` if this process forked while holding it (decision 0170): a forked process maps its
@@ -1631,19 +1685,21 @@ impl Atoms {
         // (decision 0160: the run's new ids are provisional). A nested run is inside it and reads nothing.
         if !lease_free() {
             let mut lease = self.lease.lock();
+            let was_leased = lease.is_some();
             self.acquire(&mut lease)?;
             self.runs.fetch_add(1, Ordering::AcqRel);
-        } else if self.runs.fetch_add(1, Ordering::AcqRel) == 0 && !self.leased.load(Ordering::Acquire) && !rerail_store_base::content_store::hazards::inside_waves() {
-            let _lease = self.lease.lock();
-            if let Some(rows) = self.read_rows()? {
-                let end = stored::end_of(&rows) as usize;
-                let (base, pending) = { let s = self.state.read(); (s.atoms.base(), s.atoms.pending().0) };
-                if end > base && end != self.wrote.load(Ordering::Acquire) && pending > 0 && !self.forked() {
-                    self.fork_reading()?;
-                } else if pending == 0 && !self.forked() {
-                    self.advance_reading(rows)?;
-                }
+            let took_lease = !was_leased && lease.is_some();
+            drop(lease);
+            if took_lease {
+                self.notify_lease_acquired();
             }
+        } else if self.runs.fetch_add(1, Ordering::AcqRel) == 0
+            && !self.leased.load(Ordering::Acquire)
+            && !rerail_store_base::content_store::hazards::inside_waves()
+            && let Err(error) = self.sync_lease_free()
+        {
+            let _ = self.runs.try_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
+            return Err(error);
         }
         // Inside another run's waves (decision 0160's trial) nothing is read: what is mapped stays as it was.
         if lease_free() && rerail_store_base::content_store::hazards::inside_waves() {
@@ -1653,6 +1709,27 @@ impl Atoms {
             self.complete.store(true, Ordering::Release);
         }
         Ok(true)
+    }
+
+    fn sync_lease_free(&self) -> StoreResult<()> {
+        let _lease = self.lease.lock();
+        if let Some(rows) = self.read_rows()? {
+            let end = stored::end_of(&rows) as usize;
+            let (base, pending) = { let s = self.state.read(); (s.atoms.base(), s.atoms.pending().0) };
+            if end > base && end != self.wrote.load(Ordering::Acquire) && pending > 0 && !self.forked() {
+                self.fork_reading()?;
+            } else if pending == 0 && !self.forked() {
+                self.advance_reading(rows)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Calls [`Self::ready_for_run`] and returns a guard that calls [`Self::run_over`] when dropped so an early
+    /// error return or unwind never leaks the run counter or `<db>-atoms.lock`.
+    pub fn enter_run(self: &Arc<Self>) -> StoreResult<(bool, RunLease)> {
+        let complete = self.ready_for_run()?;
+        Ok((complete, RunLease(Arc::clone(self))))
     }
 
     /// Whether the atoms a stored row names are checked as the row is read (`hold_named`): this process maps its ids
@@ -1746,7 +1823,7 @@ impl Atoms {
                 return true;
             }
         }
-        self.wanted()
+        self.has_lease() && self.wanted()
     }
 
     /// Whether another process waits for this one's lease (looked at most every `WANT_CHECK`).
@@ -1889,6 +1966,11 @@ impl Atoms {
     /// Whether the arena holds every atom its store has.
     pub fn complete_now(&self) -> bool {
         self.complete.load(Ordering::Acquire)
+    }
+    /// Forgets what the last look for a process waiting for the lease saw (`wanted`): the next looks at
+    /// `<db>-atoms.want` again, however soon after the last (`WANT_CHECK`).
+    pub fn forget_wanted(&self) {
+        *self.wanted.lock() = (None, false);
     }
     /// The atoms of the store at `path` (`for_path`).
     pub fn of_path(path: &Path) -> Arc<Atoms> {

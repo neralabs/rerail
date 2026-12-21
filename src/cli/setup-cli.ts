@@ -25,8 +25,9 @@ import { INSTALLED_PACKS_DIR, installedPacksPrefix, loadRuleCatalog, packsWithRu
 import { PACK_COMPILE_CHECKS_FILE } from "../engine/catalog/pack-compile-checks.js";
 import { RR_CHILDREN_FOLDER } from "../engine/rr/rr-child-process.js";
 import { BUDGET_STOPS_FILE } from "../engine/rr/rr-over-budget.js";
-import { MACHINE_ID_FILE, REMOTE_CONFIG_FILE, REMOTE_OUTBOX_FILE, REMOTE_TOKENS_FOLDER, STATUS_LINES_FOLDER } from "../engine/storage/rerail-home.js";
+import { CONFIG_INSTALLS_DIR, MACHINE_ID_FILE, REMOTE_CONFIG_FILE, REMOTE_OUTBOX_FILE, REMOTE_TOKENS_FOLDER, STATUS_LINES_FOLDER } from "../engine/storage/rerail-home.js";
 import { MAIN_INSTANCE_HOLDER_FILE } from "../engine/native/main-instance.js";
+import { INSTALLED_KERNELS_DIR, installedKernelsPrefix, KERNELS_ASIDE_DIR, KERNELS_STAGING_DIR } from "../engine/native/gpu-kernels.js";
 import { LOCKS_DIR } from "../engine/native/file-lock.js";
 import { UNTAKEN_EVENTS_DIR } from "../engine/storage/hook-records/untaken-events.js";
 import { contentStoreFiles, contentStoreOverride, legacyWindowsContentStoreDirectory, mainContentStoreDirectory } from "../engine/native/rerail-build.js";
@@ -88,9 +89,11 @@ import { setupPreflight, wslNote } from "../setup/preflight.js";
 import { addLauncherToPath, describeLauncherPath, LAUNCHER_PATH_FILE, launcherPathMarker, recordLauncherPath, removeLauncherFromPath, type LauncherPathChange } from "../setup/shell-path.js";
 import { TerminalInput } from "./setup-menu.js";
 import { terminalUninstallQuestion, type UninstallData, type UninstallQuestion } from "./uninstall-question.js";
+import { commandUsage, hasHelpFlag, writeCommandUsage } from "./usage/usage.js";
 import { KEEP_DATA, REMOVE_EVERYTHING, UNINSTALL_ANSWERS } from "../harness/rerail-commands.js";
 import { checkSetupAnswer, parseCodingAgents, runSetup, runSetupStep, setupAgents, setupPacks, startRerailStep, type DashboardDaemon, type DashboardPage, type SetupEnvironment, type SetupRequest } from "./repository-setup.js";
 import { npmPackStore, packsLeftOutByCore, type PackStore, type PackVersion } from "../setup/rule-pack-store.js";
+import { PACK_REFRESH_FOLDER } from "../engine/catalog/migration/installed-pack-refresh-state.js";
 import { setUpGpuKernels } from "../setup/gpu-kernels.js";
 import { startedRepositories, workspaceStartState, type RepositorySetupIo } from "../runtime/repository-start.js";
 import { NO_AGENTS, notRunLine, renderBanner, renderInstalled, renderOnPath, SETUP_FLAGS, type DashboardLink, type SetupCommand, type SetupLane } from "../harness/setup-screens.js";
@@ -103,6 +106,7 @@ import { requireLfsContent } from "../setup/lfs-pointers.js";
 import { streamProgress } from "../runtime/progress.js";
 import { SCRUB_HINT_FILE, scrubHintOnce } from "./scrub-cli.js";
 import { migrateLibraryRulesOnRefresh } from "./migration/rule-migration-cli.js";
+import { pendingMigrationLines } from "../engine/migration/pending-migrations.js";
 import { HOOK_FAILURES_FILE } from "../engine/storage/hook-records/hook-failures.js";
 import { WAITED_START_FAILED_FILE } from "../runtime/daemon/daemon-waits.js";
 import { CURSOR_CLOUD_MARKER } from "../hosts/cursor/cursor-cloud.js";
@@ -454,9 +458,10 @@ function printFailedRemovals(failed: readonly FailedRemoval[]): void {
 
 /**
  * What the uninstall deletes from the installation, each with what it is, in the order it goes: the installed
- * package and what it drew for the coding agents it is now disconnected from. A folder with `ours` goes whole only
- * when everything in it is Rerail's; otherwise only Rerail's entries go and the folder stays, so a Rerail home shared
- * with other files (`RERAIL_HOME=$HOME`) keeps its own `bin`, `versions` or `packs`.
+ * package, the packages set-up installed beside it, and what it drew for the coding agents it is now disconnected from.
+ * A folder with `ours` goes whole only when everything in it is Rerail's; otherwise only Rerail's entries go and the
+ * folder stays, so a Rerail home shared with other files (`RERAIL_HOME=$HOME`) keeps its own `bin`, `versions`,
+ * `packs` or `kernels`.
  */
 function installedFiles(context: SetupContext): Array<{ path: string; what: string; ours?: (name: string, path: string) => boolean }> {
   const { updater } = context;
@@ -478,6 +483,13 @@ function installedFiles(context: SetupContext): Array<{ path: string; what: stri
     },
     { path: updater.statePath, what: "the record of the installed versions" },
     { path: installedPacksPrefix(context.home), what: "the installed rule packs", ours: name => RULE_PACK_PREFIX_ENTRIES.has(name) },
+    { path: installedKernelsPrefix(context.home), what: "the installed GPU kernels", ours: name => KERNELS_PREFIX_ENTRIES.has(name) },
+    // What an install of the GPU kernels that was stopped leaves beside them (`src/setup/gpu-kernels.ts`).
+    ...[KERNELS_STAGING_DIR, KERNELS_ASIDE_DIR].map(name => ({
+      path: join(context.home, name),
+      what: "an unfinished install of the GPU kernels",
+      ours: (entry: string) => KERNELS_PREFIX_ENTRIES.has(entry),
+    })),
     { path: join(context.home, STATUS_LINES_FOLDER), what: "the Claude Code status lines", ours: isStatusFileEntry },
     // Every Cursor hook of this home reads it, so an uninstall that left it would leave the next install in cloud mode.
     { path: join(context.home, CURSOR_CLOUD_MARKER), what: "the mark rerail start --cursor-cloud left for Cursor's hooks" },
@@ -493,6 +505,9 @@ function isContentCache(path: string): boolean {
 
 /** What npm and the rule pack store put in the packs prefix, with the lock a pack change holds. */
 const RULE_PACK_PREFIX_ENTRIES: ReadonlySet<string> = new Set(["node_modules", "package.json", "package-lock.json", "staging", ".lock"]);
+
+/** What npm puts in the GPU kernels prefix, and in the prefixes an install of them builds and moves aside beside it. */
+const KERNELS_PREFIX_ENTRIES: ReadonlySet<string> = new Set(["node_modules", "package.json", "package-lock.json"]);
 
 /** In the Rerail home: the person's one approval that Rerail may read their coding agent sessions (T2b). */
 export const CONSENT_FILE = "consent.json";
@@ -524,7 +539,11 @@ const RERAIL_HOME_ENTRIES: readonly string[] = [
   ACTIVE_PROFILE_FILE,
   DEVICE_SECRETS_DIR,
   INSTALLED_PACKS_DIR,
+  INSTALLED_KERNELS_DIR,
+  KERNELS_STAGING_DIR,
+  KERNELS_ASIDE_DIR,
   PACK_COMPILE_CHECKS_FILE,
+  PACK_REFRESH_FOLDER,
   REMOTE_CONFIG_FILE,
   REMOTE_TOKENS_FOLDER,
   MACHINE_ID_FILE,
@@ -533,6 +552,7 @@ const RERAIL_HOME_ENTRIES: readonly string[] = [
   UPDATE_CHECK_FILE,
   UPDATE_LOCK_DIR,
   VERSIONS_DIR,
+  CONFIG_INSTALLS_DIR,
   CURRENT_LINK,
   LAUNCHER_DIR,
   SCRUB_HINT_FILE,
@@ -643,7 +663,7 @@ function planRemoval(context: SetupContext): InstallationRemoval {
 
 /**
  * The uninstall's last step, once the coding agents are disconnected, the daemon has stopped and the data is kept in
- * the Rerail home or deleted: delete the installation itself (the versions, the launcher, `current`, the rule packs and the cache), so
+ * the Rerail home or deleted: delete the installation itself (the versions, the launcher, `current`, the rule packs, the GPU kernels and the cache), so
  * "removed from this computer" holds. `current` is unlinked, never followed: `install --root` points it at a checkout.
  * A file Windows keeps locked (a session still running Rerail, an antivirus scan) is named with the command that
  * finishes the job; the uninstall itself has happened, so it still exits 0. Returns what it set out to remove and keep.
@@ -689,7 +709,7 @@ export const DELETE_KEPT_DATA = "npx @neralabs/rerail install --remove --delete-
 /**
  * After the uninstall that keeps the data: where it is, what brings it back and what deletes it. In a Rerail home
  * shared with other files (`RERAIL_HOME=$HOME`) it names Rerail's files alone, and never a folder kept for the files in
- * it that are not Rerail's (`bin`, `versions`, `packs`). A dry run, before the daemon's stop, names no files.
+ * it that are not Rerail's (`bin`, `versions`, `packs`, `kernels`). A dry run, before the daemon's stop, names no files.
  */
 async function describeKeptData(context: SetupContext, { keep }: InstallationRemoval, dryRun: boolean): Promise<void> {
   const { home } = context;
@@ -937,6 +957,8 @@ async function refreshActiveVersion(context: SetupContext): Promise<void> {
   // Auto-retire merged local copies and print a short non-blocking notice if any custom rules remain on this computer.
   // Migration is never allowed to fail the refresh or block `rerail packs update`.
   await migrateLibraryRulesOnRefresh(context.home).catch(() => undefined);
+  // `rerail update` writes no repository's files (Decision 0797 §3): what `rerail migrate` would move is only said.
+  for (const line of pendingMigrationLines(context.home, process.cwd())) process.stdout.write(`${line}\n`);
   // After an update to a version that scrubs what it stores: once, the hint to scrub what earlier versions stored. It
   // asks the person to run a command, so it comes last, where the update's other lines cannot bury it.
   const scrubHint = scrubHintOnce(context.home);
@@ -1128,6 +1150,7 @@ async function runRefreshAlone(flags: ReadonlySet<string>, options: ReadonlyMap<
 }
 
 export async function runInstallCommand(args: readonly string[], context: SetupContext): Promise<number> {
+  if (hasHelpFlag(args)) return writeCommandUsage("install");
   const { flags, options } = parseArguments(
     args,
     { flags: ["--dry-run", "--remove", "--refresh", ...UNINSTALL_ANSWERS.map(answer => answer.flag)], options: ["--root", "--agents"] },
@@ -1586,18 +1609,29 @@ export function machinePlace(context: SetupContext, cwd: string = process.cwd())
 export async function runSetupCommand(
   args: readonly string[],
   context: SetupContext,
-  io: SetupIo = setupIo(args),
+  io?: SetupIo,
   nodeVersion: string = process.versions.node,
 ): Promise<number> {
+  if (hasHelpFlag(args)) {
+    try {
+      const text = commandUsage("setup");
+      if (io !== undefined) io.say(text);
+      else process.stdout.write(`${text}\n`);
+      return 0;
+    } finally {
+      io?.close();
+    }
+  }
+  const activeIo = io ?? setupIo(args);
   try {
     if (args.includes(JSON_FLAG)) {
       const step = await setupStep(args, context, machinePlace(context), nodeVersion);
-      io.say(JSON.stringify(step));
+      activeIo.say(JSON.stringify(step));
       return step.step === "error" || (step.question !== null && args.includes(SETUP_FLAGS.allowSessions)) ? 1 : 0;
     }
-    return await setupText(args, context, io, nodeVersion);
+    return await setupText(args, context, activeIo, nodeVersion);
   } finally {
-    io.close();
+    activeIo.close();
   }
 }
 

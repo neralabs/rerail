@@ -143,6 +143,40 @@ describe("set-up where the repository keeps its own Rerail configuration in .rer
     expect(readsRepository).not.toHaveBeenCalled();
   });
 
+  it("asks the catalog whether a pack kept in the repository runs: offers a >=0.2.1 pack, lists a rule it leaves out, and never offers one it refuses", async () => {
+    const setup = await fixture();
+    const rule = (id: string, header = ""): string => [`.policy "${id}" revision 1`, ...(header === "" ? [] : [header]), `.description "No ternaries."`, ".language typescript", ".mode steer", `.scope include "**/*"`, `.violation T(at: node) "Ternary."`, `T(t) :- kind(t, "ternary_expression").`, ""].join("\n");
+    const keptPack = (folder: string, id: string, range: string, rules: Record<string, string>): void => {
+      const directory = join(setup.repo, folder, ".rerail");
+      mkdirSync(join(directory, "rules"), { recursive: true });
+      writeFileSync(join(directory, "pack.json"), JSON.stringify({
+        format: "rerail.rule-pack/v1", id, name: id, category: "repository", covers: "The team's rules.", reason: "kept in the repository",
+        match: { any: [{ files: ["**/*.ts"], label: "*.ts files" }] },
+        rules: Object.keys(rules).map(rule => ({ id: rule, document: `rules/${rule}.rerail`, title: rule, group: id })),
+      }));
+      writeFileSync(join(directory, "package.json"), JSON.stringify({ name: `@acme/rerail-pack-${id}`, version: "1.0.0", files: ["pack.json", "rules"], peerDependencies: { "@neralabs/rerail": range } }));
+      for (const [ruleId, text] of Object.entries(rules)) writeFileSync(join(directory, "rules", `${ruleId}.rerail`), text);
+    };
+    keptPack("web", "web-rules", ">=0.2.1", { "web-one": rule("web-one"), "web-later": rule("web-later", `.engine "99.0.0"`) });
+    keptPack("kit", "kit-rules", ">=0.2.1", { "kit-one": rule("kit-one") });
+    writePacksFile(setup.repo, [{ path: "web/.rerail" }, { path: "kit/.rerail", folders: ["kit"] }]);
+
+    const ready = agentIo();
+    await runSetup(ready, request(setup, fakeSetupEnvironment()));
+    expect(ready.text()).toContain("web/.rerail  pack web-rules · 1 rule · 1 left out");
+    expect(ready.text()).toContain("kit/.rerail  pack kit-rules · 1 rule · in kit");
+    expect(ready.text()).toContain("This Rerail leaves these rules out, and runs the rest:");
+    expect(ready.text()).toMatch(/web\/\.rerail\/rules\/web-later\.rerail: .*requires Rerail engine 99\.0\.0.*`rerail update` installs the newest Rerail/u);
+    expect(ready.text()).toContain("--answer use-config");
+
+    keptPack("kit", "kit-rules", ">=99.0.0", { "kit-one": rule("kit-one") });
+    const refused = agentIo();
+    await runSetup(refused, request(setup, fakeSetupEnvironment()));
+    expect(refused.text()).toContain("It can’t be used as it is:");
+    expect(refused.text()).toContain(".rerail/packs.json lists kit/.rerail, which does not run: it needs a newer Rerail (>=99.0.0)");
+    expect(refused.text()).not.toContain("--answer use-config");
+  });
+
   it("offers only to scan, saying why, when .rerail/packs.json cannot be read", async () => {
     const setup = await fixture();
     writePacksFile(setup.repo, "{ \"schema\": ");
@@ -165,12 +199,17 @@ describe("set-up where the repository keeps its own Rerail configuration in .rer
     expect(repositoryConfiguration(setup.repo, { coreVersion: "0.2.7" })).toEqual({
       ownRules: 1,
       packs: [],
+      channel: "latest",
       problem: "This repository needs Rerail >=0.5.0 (you have 0.2.7). Run rerail update.",
     });
     expect(repositoryConfiguration(setup.repo, { coreVersion: "0.5.0" })).toMatchObject({
       ownRules: 1,
       packs: [{ kind: "repository", id: "design-rerail", ruleCount: 1 }],
     });
+    // A RERAIL_CHANNEL that is no channel is the configuration's problem, for a file that names none.
+    vi.stubEnv("RERAIL_CHANNEL", "nope");
+    expect(repositoryConfiguration(setup.repo, { coreVersion: "0.5.0" })).toMatchObject({ channel: "latest", problem: "RERAIL_CHANNEL takes latest, next, canary, not nope" });
+    vi.stubEnv("RERAIL_CHANNEL", undefined);
 
     // Set-up resolves the core version of the Rerail home it is configuring (`environment.packs.home`),
     // even when it differs from the default `RERAIL_HOME`.
