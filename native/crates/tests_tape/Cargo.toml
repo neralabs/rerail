@@ -96,7 +96,7 @@ dunce = "=1.0.5"
 # Only under `test-hooks` (above); the tests have it as a dev-dependency.
 tempfile = { version = "=3.27.0", optional = true }
 # `.rerail`'s @ed25519_ok (code_rule_dsl/logic/crypto.rs): W's verify_ed25519, with the crates and versions it used.
-base64 = "=0.22.1"
+base64 = "=0.23.1"
 ed25519-dalek = { version = "=3.0.0", default-features = false }
 # Relational kernels on every lane and the executor that batches their launches (decision 0098).
 rerail-accel = { path = "../../../accel" }

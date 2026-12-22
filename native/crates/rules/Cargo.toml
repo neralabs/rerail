@@ -16,7 +16,7 @@ test-hooks = ["rerail-matcher/test-hooks", "rerail-adapters/test-hooks", "rerail
 [dependencies]
 ast-grep-core = "=0.51.0"
 ast-grep-language = { version = "=0.51.0", default-features = false }
-base64 = "=0.22.1"
+base64 = "=0.23.1"
 ed25519-dalek = { version = "=3.0.0", default-features = false }
 fallible-iterator = "0.3"
 foldhash = "=0.2.0"

@@ -48,7 +48,7 @@ rerail-section = { path = "../section" }
 dunce = "=1.0.5"
 libc = "0.2.189"
 arc-swap = "=1.9.5"
-base64 = "=0.22.1"
+base64 = "=0.23.1"
 ed25519-dalek = { version = "=3.0.0", default-features = false }
 ast-grep-core = "=0.51.0"
 ast-grep-language = { version = "=0.51.0", default-features = false }
