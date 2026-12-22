@@ -7,10 +7,10 @@
  *
  * A finding's position is read in the file on disk, while the lines an edit wrote are measured in the text it wrote.
  * So a file whose findings are kept by those lines runs only while the file on disk still holds that text, checked
- * when the run's turn comes and again once it has ended; a file another writer changed meanwhile waits for this
- * session's next write of it, unless its check is owed again (a missed turn, the turn's end, a dropped steer): that
- * check runs on the text on disk, for the session's lines it still holds. A checkout removed by the turn, or while its
- * run ran (`rr-removed-checkout.ts`), runs nothing more: its files are dropped.
+ * when the run's turn comes and again once it has ended; a file another writer changed meanwhile is owed until this
+ * session's next write of it or the turn's end, as a missed turn or a dropped steer is: the check the turn's end starts
+ * runs on the text on disk, for the session's lines it still holds. A checkout removed by the turn, or while its run
+ * ran (`rr-removed-checkout.ts`), runs nothing more: its files are dropped.
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -940,7 +940,7 @@ export class RerailEditRuns implements RrRunOwner {
 
   /**
    * The gathered files whose file on disk holds the text their edit wrote ({@link asWritten}), taken for a run; one
-   * another writer changed since stays gathered until this session writes it again.
+   * another writer changed since is owed until the turn's end (`#asWritten`).
    */
   #takeAsWritten(): Gathered[] {
     const current = this.owed.current([...this.#gathered.values()]);
@@ -961,16 +961,20 @@ export class RerailEditRuns implements RrRunOwner {
     return undefined;
   }
 
+  /**
+   * Of `current`, the files whose file on disk holds the text their edit wrote. Each other one is owed until this
+   * session's next write of it or the turn's end, which checks the session's lines the file still holds (`OwedEdits`).
+   */
   #asWritten(current: readonly Gathered[]): Gathered[] {
     const files = current.filter(file => asWritten(this.#host.workspaceRoot, file));
-    for (const file of current) if (!files.includes(file)) this.#gathered.set(fileKey(file), file);
+    this.owed.deferUnwritten(current.filter(file => !files.includes(file)), this.#retry);
     return files;
   }
 
   /**
-   * Records how `flight`'s run ended and steers its findings. A file another writer changed while it ran goes back to
-   * wait and reports nothing from this run: its findings' positions are in the other writer's text. A run that gave no
-   * findings in a checkout removed meanwhile ends `interrupted`, its files dropped.
+   * Records how `flight`'s run ended and steers its findings. A file another writer changed while it ran is owed until
+   * the turn's end and reports nothing from this run: its findings' positions are in the other writer's text. A run
+   * that gave no findings in a checkout removed meanwhile ends `interrupted`, its files dropped.
    */
   #settle(flight: Flight, outcome: RrRunEnd): void {
     if (this.#flight === flight) this.#flight = undefined;

@@ -378,31 +378,43 @@ describe("a session's .rerail runs after its edits", () => {
     expect(finished[0]).toMatchObject({ status: "failed", failures: [{ ruleId: "rr-edited-while-waiting", message: expect.stringContaining(`${library} changed since Rerail read it`) }] });
   });
 
-  it("runs no file another writer changed between the edit and the run's turn, until this session writes it again", async () => {
+  // The session writes `assert y` below `x = 1`; another program puts `import os` and `assert os` above them before the
+  // run's turn comes, or while the run reads the file. Each run finds both asserts.
+  it.each([
+    { when: "before the run's turn", first: [] },
+    { when: "while the run went on", first: [{ status: "completed", violations: [], failures: [] }] },
+  ])("checks at the turn's end, with no other write, the session's lines a file another writer changed $when still holds, and none of that writer's", async ({ when, first }) => {
+    vi.useFakeTimers();
     const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
-    const { runs, started, finished, write, slots } = session([assert], "ai-output");
-    const asked = vi.spyOn(slots, "run");
-    const holding = slots.run({ start: () => ({ root, policies: ["/rules/held.rerail"] }) });
-    await vi.waitFor(() => expect(runs).toHaveLength(1));
-    onDisk("shop/views.py", "x = 1\nassert y\n");
-    write(5, written("shop/views.py", "x = 1\nassert y\n", "x = 1\n"));
-    // Before the run reads the file, another session inserts lines at the top.
-    onDisk("shop/views.py", "import os\nimport sys\nx = 1\nassert y\n");
-    // The edit's run asks for its turn after its quiet period; a turn asked after it comes only once it has passed.
-    await vi.waitFor(() => expect(asked).toHaveBeenCalledTimes(2));
-    runs[0]!.end(completed([]));
-    await holding;
-    expect(await slots.run({ start: () => undefined })).toMatchObject({ status: "completed" });
-    expect(runs).toHaveLength(1);
-    expect(started).toEqual([]);
-
-    // This session's next write of the file runs it, reporting every line it wrote since the first edit.
-    onDisk("shop/views.py", "import os\nimport sys\nx = 1\nassert y\nassert z\n");
-    write(6, written("shop/views.py", "import os\nimport sys\nx = 1\nassert y\nassert z\n", "import os\nimport sys\nx = 1\nassert y\n"));
-    await vi.waitFor(() => expect(runs).toHaveLength(2));
-    runs[1]!.end(completed([finding("rr-sample-assert", "shop/views.py", 2, 21, 26), finding("rr-sample-assert", "shop/views.py", 3, 27, 35), finding("rr-sample-assert", "shop/views.py", 4, 36, 44)]));
-    await vi.waitFor(() => expect(finished).toHaveLength(1));
-    expect(finished[0]!.violations?.map(violation => violation.span?.startLine)).toEqual([3, 4]);
+    const { runs, started, finished, steers, write, edits } = session([assert], "ai-output");
+    const changed = "import os\nassert os\nx = 1\nassert y\n";
+    const found = completed([finding(assert.id, "shop/views.py", 1, 10, 19), finding(assert.id, "shop/views.py", 3, 26, 34)]);
+    try {
+      onDisk("shop/views.py", "x = 1\nassert y\n");
+      write(1, written("shop/views.py", "x = 1\nassert y\n", "x = 1\n"));
+      if (when === "before the run's turn") onDisk("shop/views.py", changed);
+      // The queue's quiet period of 1 ms passes and the run's turn comes.
+      await vi.advanceTimersByTimeAsync(1);
+      if (when === "while the run went on") {
+        onDisk("shop/views.py", changed);
+        runs[0]!.end(found);
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      // Nothing reports from the turn: a finding's position is in the other program's text, not the session's.
+      expect(started).toHaveLength(first.length);
+      expect(finished).toEqual(first);
+      expect(steers).toEqual([]);
+      edits.turnEnded();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(runs).toHaveLength(first.length + 1);
+      runs.at(-1)!.end(found);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(finished.at(-1)?.violations?.map(violation => violation.span?.startLine)).toEqual([3]);
+      expect(steers.map(s => [s.metadata?.revision, s.metadata?.generatedEdit?.violations.map(violation => violation.span?.startLine)])).toEqual([[1, [3]]]);
+    } finally {
+      edits.close();
+      vi.useRealTimers();
+    }
   });
 
   it("starts no child for a checkout removed while its run waited for the turn, and records its audit interrupted as removed", async () => {
@@ -427,27 +439,6 @@ describe("a session's .rerail runs after its edits", () => {
       status: "interrupted", violations: [],
       failures: [{ clauseId: "source", code: "source-incomplete", stage: "read", message: `The checkout ${worktree} was removed before its .rerail rules could check it: nothing was checked.` }],
     }]);
-  });
-
-  it("reports nothing for a file another writer changed while the run went on, and runs it again at this session's next write", async () => {
-    const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
-    const { runs, finished, steers, write } = session([assert], "ai-output");
-    onDisk("shop/models.py", "x = 1\nassert y\n");
-    write(1, written("shop/models.py", "x = 1\nassert y\n", "x = 1\n"));
-    await vi.waitFor(() => expect(runs).toHaveLength(1));
-    onDisk("shop/models.py", "import os\nx = 1\nassert y\n");
-    runs[0]!.end(completed([finding("rr-sample-assert", "shop/models.py", 1, 10, 15)]));
-    await vi.waitFor(() => expect(finished).toHaveLength(1));
-    expect(finished[0]).toMatchObject({ status: "completed", violations: [] });
-    expect(steers).toEqual([]);
-
-    onDisk("shop/models.py", "import os\nx = 1\nassert y\nassert z\n");
-    write(2, written("shop/models.py", "import os\nx = 1\nassert y\nassert z\n", "import os\nx = 1\nassert y\n"));
-    await vi.waitFor(() => expect(runs).toHaveLength(2));
-    runs[1]!.end(completed([finding("rr-sample-assert", "shop/models.py", 2, 16, 24), finding("rr-sample-assert", "shop/models.py", 3, 25, 33)]));
-    await vi.waitFor(() => expect(finished).toHaveLength(2));
-    // The lines written since the first edit's preimage: `assert y`, and `assert z`.
-    expect(finished[1]!.violations?.map(violation => violation.span?.startLine)).toEqual([2, 3]);
   });
 
   it("gathers only the writes some rule takes: in its placement, its scope and its language", async () => {

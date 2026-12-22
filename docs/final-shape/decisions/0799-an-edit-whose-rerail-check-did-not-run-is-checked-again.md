@@ -99,7 +99,9 @@ session across lanes with timed backoff, which ended waits and kills `failed`, a
 - `rr-edit-runs.test.ts`: a run killed past its deadline is a gap and runs no more after the turn end; a run that waited
   or failed is checked again; a line whose steer was dropped or discarded is reported at the next write, one that was
   queued is not; files of different revisions steer one steer each; a gathered edit one of whose rules changed, before
-  the write or while the run waited for its turn, starts no run, and every rule runs at the catalog's next reading.
+  the write or while the run waited for its turn, starts no run, and every rule runs at the catalog's next reading; a
+  file another program changed before the run's turn or while the run read it is checked at the turn's end with no
+  other write, for the session's line it still holds and not the one that program added.
 - `rr-local-pool.test.ts`: an expired edit's retry runs at the turn it kept, before a check queued after it, and not
   at all once the pool closes.
 - `rr-checkout-runs.test.ts`: each read of the rules asks every lane to check what waits for it; a change no session
