@@ -163,7 +163,8 @@ describe("live harness evidence", () => {
       const artifacts = join(root, stem);
       const child = join(artifacts, "subagent-1.jsonl");
       await mkdir(artifacts, { recursive: true });
-      await writeFile(main, '{"type":"session","id":"s1"}\n{"type":"message","message":{"role":"user","content":"hi"}}\n');
+      // OMP 19+ writes a `type: "title"` slot on line 1 ahead of `type: "session"`; Pi starts with `type: "session"`.
+      await writeFile(main, '{"type":"title","v":1,"title":"","updatedAt":"2026-12-22T15:00:00.000Z"}\n{"type":"session","id":"s1"}\n{"type":"message","message":{"role":"user","content":"hi"}}\n');
       await writeFile(child, '{"type":"session","id":"sub-1"}\n');
       await writeFile(join(artifacts, "changes.jsonl"), '{"type":"change","agent":"Main","path":"api/probe.py"}\n');
       await writeFile(join(artifacts, "empty.jsonl"), "\n");

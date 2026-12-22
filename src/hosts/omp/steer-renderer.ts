@@ -236,6 +236,12 @@ function wrapRow(text: string, indent: number, width: number): string[] {
       continue;
     }
     if (piece.width === 0) {
+      if (pendingWidth > 0 && col + pendingWidth <= inner) {
+        current += pendingSpace;
+        col += pendingWidth;
+        pendingSpace = "";
+        pendingWidth = 0;
+      }
       current += piece.raw;
       applyEscapesIn(state, piece.raw);
       continue;
