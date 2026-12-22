@@ -114,6 +114,19 @@ it.skipIf(process.platform === "win32")("sends a hook the ordinary way once anot
   expect(await hookEventDaemon()).toBeUndefined();
 });
 
+// The record names a socket file for its address, which a Windows daemon's record cannot.
+it.skipIf(process.platform === "win32")("sends a hook the ordinary way to a daemon another package recorded", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "rerail-hook-package-"));
+  homes.push(folder);
+  const socketPath = join(folder, "engine.sock");
+  await writeFile(socketPath, "");
+  const { home, state } = await recordDaemon(socketPath);
+  const other = { ...state, packageRoot: folder };
+  await writeFile(join(home, DAEMON_STATE_FILE), JSON.stringify({ ...other, hookAddress: hookAddress(other) }));
+  vi.stubEnv("RERAIL_HOME", home);
+  expect(await hookEventDaemon()).toBeUndefined();
+});
+
 it("sends a Windows hook's folder as spelt beside its real path", async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), "rerail-hook-header-")));
   homes.push(root);
