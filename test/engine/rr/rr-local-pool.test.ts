@@ -147,6 +147,34 @@ describe("RrLocalPool", () => {
     }
   });
 
+  it("gives a later edit the worker that checked a file with the program, not one that only warmed it", async () => {
+    const warming = Promise.withResolvers<RrRunOutcome>();
+    const workers: FakeWorker[] = [];
+    const pool = new RrLocalPool(
+      () => {
+        const first = workers.length === 0;
+        const worker = makeWorker(async () => (first && worker.calls.length === 1 ? await warming.promise : OK));
+        workers.push(worker);
+        return worker.session;
+      },
+      new PoolMemory(),
+      () => 2,
+    );
+    pool.hold();
+    try {
+      const program = { root: "/repo", policies: ["/a.rerail"], options: {}, programKey: "a".repeat(64) };
+      const warm = pool.warm(program);
+      // The first edit comes while the opening's warm-up holds the first worker, which has read no file's program.
+      expect(await pool.run({ ...program, inputFiles: ["first.py"] })).toEqual(OK);
+      warming.resolve(OK);
+      await warm;
+      expect(await pool.run({ ...program, inputFiles: ["second.py"] })).toEqual(OK);
+      expect(workers.map(worker => worker.calls.map(call => call.inputFiles))).toEqual([[[]], [["first.py"], ["second.py"]]]);
+    } finally {
+      await pool.release();
+    }
+  });
+
   it("waits for a failed worker's exit at shutdown even after removing it from the pool", async () => {
     const exit = Promise.withResolvers<void>();
     const { session } = makeWorker(async () => ({ status: "failed", message: "boom" }));

@@ -49,6 +49,9 @@ class LocalWorker implements PoolMember {
   /** Policy-set keys (paths, options, and content fingerprint when supplied) this worker has completed a run for. */
   // not checkout-keyed: policy-set keys (policies + options + content fingerprint), shared across checkouts
   readonly compiledPolicies = new Set<string>();
+  /** Policy-set keys this worker has checked files with: it holds in memory the program those files' runs read. */
+  // not checkout-keyed: policy-set keys, shared across checkouts
+  readonly checkedPolicies = new Set<string>();
   // not checkout-keyed: each program digest and split path names a private store until this worker exits.
   readonly programs = new Set<string>();
 
@@ -104,6 +107,17 @@ interface QueuedLocal {
   readonly cold: boolean;
   readonly resolve: (outcome: RrLocalOutcome) => void;
   readonly cleanup: () => void;
+}
+
+/**
+ * The idle worker a request takes: one that checked files with its policy set, which holds the program in memory as
+ * main's worker does after its first check; else one holding the program (opened or warmed); else one with room to
+ * open another. A warm-up that opened a stored program has read no file's part of it yet.
+ */
+function preferredWorker(idle: readonly LocalWorker[], policyKey: string, key: string | undefined): LocalWorker | undefined {
+  return idle.find(worker => worker.checkedPolicies.has(policyKey))
+    ?? idle.find(worker => key === undefined ? worker.compiledPolicies.has(policyKey) : worker.programs.has(key))
+    ?? idle.find(worker => key === undefined || worker.programs.size < PROGRAMS_PER_WORKER);
 }
 
 /** Stable key identifying a file-local policy set, its option values, and its content fingerprint when supplied. */
@@ -317,12 +331,11 @@ export class RrLocalPool {
     return this.#acquireWorker(policyKey, request.programKey ?? undefined);
   }
 
-  /** Prefer a resident program, then an idle worker that can open another private store. */
+  /** The preferred idle worker (`preferredWorker`), else a new one up to the limit. */
   #acquireWorker(policyKey: string, key?: string): { worker: LocalWorker | undefined } | { failed: string } {
     this.#pruneDead();
     const idle = this.#workers.filter(worker => !worker.busy);
-    const matching = idle.find(worker => key === undefined ? worker.compiledPolicies.has(policyKey) : worker.programs.has(key));
-    const taken = matching ?? idle.find(worker => key === undefined || worker.programs.size < PROGRAMS_PER_WORKER);
+    const taken = preferredWorker(idle, policyKey, key);
     if (taken !== undefined) return { worker: taken };
     try {
       if (this.#workers.length >= this.#limit()) {
@@ -371,7 +384,10 @@ export class RrLocalPool {
   #finished(worker: LocalWorker, outcome: RrRunOutcome, policyKey: string, checkedFiles: boolean): void {
     if (outcome.status === "completed") {
       worker.compiledPolicies.add(policyKey);
-      if (checkedFiles) this.#measured.set(policyKey, outcome.wallMs);
+      if (checkedFiles) {
+        worker.checkedPolicies.add(policyKey);
+        this.#measured.set(policyKey, outcome.wallMs);
+      }
     }
     if (outcome.status !== "completed" || !worker.live) this.#removeWorker(worker);
   }
