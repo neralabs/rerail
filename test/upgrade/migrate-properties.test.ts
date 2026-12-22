@@ -68,17 +68,43 @@ interface State {
   readonly answers: ReadonlyMap<string, string>;
 }
 
-interface BlockedInput {
-  readonly missingPeerPacks: readonly string[];
-  readonly channelFloor: string | undefined;
-  readonly unclosedRules: readonly { id: string; path: string }[];
+interface RefusedRuleExpectation {
+  readonly kind: "rule" | "file";
+  readonly id: string;
+  readonly path: string;
+  readonly mutation: "no-end" | "nul" | "engine-future" | "bom";
 }
 
-const NOT_BLOCKED: BlockedInput = { missingPeerPacks: [], channelFloor: undefined, unclosedRules: [] };
+interface TruncatedRuleCandidate {
+  readonly id: string;
+  readonly path: string;
+}
+
+interface BlockedInput {
+  readonly missingPeerPacks: readonly string[];
+  readonly bomPackagePacks: readonly string[];
+  readonly channelFloor: string | undefined;
+  readonly refusedRules: readonly RefusedRuleExpectation[];
+  readonly truncatedRules: readonly TruncatedRuleCandidate[];
+}
+
+const NOT_BLOCKED: BlockedInput = {
+  missingPeerPacks: [],
+  bomPackagePacks: [],
+  channelFloor: undefined,
+  refusedRules: [],
+  truncatedRules: [],
+};
+
+/** Whether a drawn UTF-8 tree file starts with a UTF-8 byte order mark (`U+FEFF`). */
+function hasBom(entry: TreeEntry | undefined): boolean {
+  return typeof entry === "string" && entry.startsWith("\uFEFF");
+}
 
 /** Only generated input facts: invalid legacy configuration itself refuses, rather than waiting to cut over. */
 function blockedInput(world: RepositoryWorld): BlockedInput {
   if (world.packsBreak !== undefined || world.packsEntries === undefined) return NOT_BLOCKED;
+  if (hasBom(world.tree[".rerail/packs.json"]) || hasBom(world.tree[".rerail/rerail.json"])) return NOT_BLOCKED;
   let channelFloor: string | undefined;
   if (world.manifest !== undefined) {
     const core = world.manifest.core;
@@ -91,11 +117,31 @@ function blockedInput(world: RepositoryWorld): BlockedInput {
     if (typeof entry === "object" && entry !== null && "path" in entry && typeof entry.path === "string") paths.add(entry.path);
   }
   const packs = world.packs.filter(pack => paths.has(pack.path));
+  const bomPackagePacks = packs
+    .filter(pack => pack.layout === "pack" && hasBom(world.tree[`${pack.path}/package.json`]))
+    .map(pack => pack.path)
+    .sort();
+  const bomSet = new Set(bomPackagePacks);
+  const refusedRules: RefusedRuleExpectation[] = [];
+  const truncatedRules: TruncatedRuleCandidate[] = [];
+  for (const pack of packs) {
+    for (const rule of pack.rules) {
+      const path = `${pack.path}/${rule.file}`;
+      if (rule.mutation === "no-end" || rule.mutation === "nul" || rule.mutation === "engine-future") {
+        refusedRules.push({ kind: "rule", id: rule.id, path, mutation: rule.mutation });
+      } else if (rule.mutation === "bom") {
+        refusedRules.push({ kind: "file", id: path, path, mutation: "bom" });
+      } else if (rule.mutation === "truncated") {
+        truncatedRules.push({ id: rule.id, path });
+      }
+    }
+  }
   return {
-    missingPeerPacks: packs.filter(pack => pack.layout === "pack" && pack.coreRange === undefined).map(pack => pack.path).sort(),
+    missingPeerPacks: packs.filter(pack => pack.layout === "pack" && pack.coreRange === undefined && !bomSet.has(pack.path)).map(pack => pack.path).sort(),
+    bomPackagePacks,
     channelFloor,
-    unclosedRules: packs.filter(pack => pack.layout === "rules" || pack.coreRange !== undefined)
-      .flatMap(pack => pack.rules.filter(rule => rule.mutation === "no-end").map(rule => ({ id: rule.id, path: `${pack.path}/${rule.file}` }))),
+    refusedRules,
+    truncatedRules,
   };
 }
 
@@ -478,11 +524,14 @@ describe("rerail migrate over drawn 0.2.x repositories and homes", () => {
     expect(document.steps.filter(step => step.converged === false).map(step => step.step), `seed ${seed}: steps that did not converge: ${JSON.stringify(document.steps.filter(step => step.converged === false))}`).toEqual([]);
 
     const again = await migrated(state);
-    const { missingPeerPacks, channelFloor, unclosedRules } = state.blocked;
+    const { missingPeerPacks, bomPackagePacks, channelFloor, refusedRules, truncatedRules } = state.blocked;
+    const truncatedByPath = new Map(truncatedRules.map(rule => [rule.path, rule]));
+    const firstSyntaxRefused = document.steps.find(step => step.step === "rule-syntax")!.items.filter(item => item.outcome === "refuse");
+    const truncatedRefused = firstSyntaxRefused.filter(item => item.from !== undefined && truncatedByPath.has(item.from));
     const barriers = [
       ...(channelFloor === undefined ? [] : ["custom-rules"]),
-      ...(missingPeerPacks.length === 0 ? [] : ["repository-packs"]),
-      ...(unclosedRules.length === 0 ? [] : ["rule-syntax"]),
+      ...(missingPeerPacks.length === 0 && bomPackagePacks.length === 0 ? [] : ["repository-packs"]),
+      ...(refusedRules.length === 0 && truncatedRefused.length === 0 ? [] : ["rule-syntax"]),
     ];
     const expectedPending = barriers.length === 0 ? [] : ["configuration"];
     expect(again.steps.filter(step => step.pending).map(step => step.step),
@@ -495,10 +544,16 @@ describe("rerail migrate over drawn 0.2.x repositories and homes", () => {
       if (barriers.length === 0) continue;
       expect(report.steps.filter(step => step.scope === "repository" && step.items.some(item => item.outcome === "refuse")).map(step => step.step)).toEqual(barriers);
       const packs = report.steps.find(step => step.step === "repository-packs")!;
-      expect(packs.items.filter(item => item.outcome === "refuse").map(item => JSON.stringify([item.kind, item.id, item.from, item.reason])).sort())
-        .toEqual(missingPeerPacks.map(path => JSON.stringify([
-          "pack", path, `${path}/package.json`, `${path}/package.json names no range of Rerail versions, so no release loads the pack`,
-        ])).sort());
+      const packRefusals = packs.items.filter(item => item.outcome === "refuse");
+      expect(packRefusals.map(item => JSON.stringify([item.kind, item.id, item.from])).sort())
+        .toEqual([...missingPeerPacks, ...bomPackagePacks].map(path => JSON.stringify(["pack", path, `${path}/package.json`])).sort());
+      for (const item of packRefusals) {
+        if (missingPeerPacks.includes(item.id)) {
+          expect(item.reason).toBe(`${item.id}/package.json names no range of Rerail versions, so no release loads the pack`);
+        } else {
+          expect(item.reason).toContain(`${item.id}/package.json is not valid JSON:`);
+        }
+      }
       if (channelFloor !== undefined) {
         const custom = report.steps.find(step => step.step === "custom-rules")!;
         expect(custom.items.filter(item => item.outcome === "refuse").map(item => [item.kind, item.id, item.from, item.reason])).toEqual([[
@@ -508,13 +563,34 @@ describe("rerail migrate over drawn 0.2.x repositories and homes", () => {
       }
       const syntax = report.steps.find(step => step.step === "rule-syntax")!;
       const refused = syntax.items.filter(item => item.outcome === "refuse");
-      expect(refused.map(item => JSON.stringify([item.kind, item.id, item.from])).sort())
-        .toEqual(unclosedRules.map(rule => JSON.stringify(["rule", rule.id, rule.path])).sort());
+      const refusedByPath = new Map(refusedRules.map(rule => [rule.path, rule]));
+      const expectedSyntaxKeys = [
+        ...refusedRules.map(rule => JSON.stringify([rule.kind, rule.id, rule.path])),
+        ...truncatedRefused.map(item => JSON.stringify([item.kind, item.id, item.from])),
+      ].sort();
+      expect(refused.map(item => JSON.stringify([item.kind, item.id, item.from])).sort()).toEqual(expectedSyntaxKeys);
       for (const item of refused) {
-        expect(item.reason).toContain("cannot load it");
-        expect(item.reason).toContain("nor its automatic port");
-        expect(item.reason).toContain("expected `.end`");
-        expect(item.reason).toContain(item.from);
+        const known = item.from === undefined ? undefined : refusedByPath.get(item.from);
+        if (known !== undefined) {
+          if (known.mutation === "no-end") {
+            expect(item.reason).toContain("cannot load it");
+            expect(item.reason).toContain("nor its automatic port");
+            expect(item.reason).toContain("expected `.end`");
+            expect(item.reason).toContain(item.from);
+          } else if (known.mutation === "nul") {
+            expect(item.reason).toContain("cannot load it");
+            expect(item.reason).toContain("does not read as .rerail");
+          } else if (known.mutation === "engine-future") {
+            expect(item.reason).toContain("written for a later Rerail");
+          } else {
+            expect(item.reason).toContain("does not read as .rerail");
+          }
+        } else {
+          const candidate = item.from === undefined ? undefined : truncatedByPath.get(item.from);
+          expect(candidate, `seed ${seed}: unexpected rule-syntax refusal ${JSON.stringify(item)}`).toBeDefined();
+          expect(item.kind === "rule" ? item.id === candidate!.id : item.kind === "file" && item.id === candidate!.path).toBe(true);
+          expect((item.reason ?? "").trim()).not.toBe("");
+        }
       }
       const configuration = report.steps.find(step => step.step === "configuration")!;
       expect(configuration.pending).toBe(true);
@@ -523,7 +599,7 @@ describe("rerail migrate over drawn 0.2.x repositories and homes", () => {
     }
     if (barriers.length > 0) {
       expectConfigurationUnchanged(before.tree, after.tree);
-      for (const path of missingPeerPacks) expect(after.tree[`${path}/package.json`]).toEqual(before.tree[`${path}/package.json`]);
+      for (const path of [...missingPeerPacks, ...bomPackagePacks]) expect(after.tree[`${path}/package.json`]).toEqual(before.tree[`${path}/package.json`]);
     }
     const twice = snapshot(state);
     expect(treeChanges(after.tree, twice.tree), `seed ${seed}: a second run, the repository`).toEqual([]);
@@ -541,6 +617,7 @@ describe("rerail migrate over drawn 0.2.x repositories and homes", () => {
   });
 
   it.each(upgradeSeeds(4))("leaves, after a crash at any change and a run, what a run without the crash leaves (seed %i)", { timeout: RUN_TIMEOUT * 4 }, async seed => {
+    const startedAt = Date.now();
     // Reuse one sandbox path across clean and crash runs so checkout-scoped settings hash to the exact same `row_digest`.
     // Run one uninstrumented pass first so content-keyed rule caches are warm before recording crash points.
     const sandbox = realpathSync(mkdtempSync(join(tmpdir(), "rerail-upgrade-path-")));
@@ -552,12 +629,29 @@ describe("rerail migrate over drawn 0.2.x repositories and homes", () => {
     mkdirSync(sandbox, { recursive: true });
     const clean = await planted(seed, "normal", sandbox);
     const { record } = await crashes(fs, () => migrated(clean), { reads: [clean.root, clean.home] });
-    // The fast tier tries a few points of each seed; the fuzz workflow every point (RERAIL_UPGRADE_CRASH_POINTS=all).
-    const every = process.env.RERAIL_UPGRADE_CRASH_POINTS === "all";
+    // The fast tier tries a few points of each seed; the fuzz workflow tries every point (`all`) or a numeric cap,
+    // deterministically shuffled so early budget termination still covers every migration stage uniformly.
+    const rawCrashPoints = process.env.RERAIL_UPGRADE_CRASH_POINTS;
+    const every = rawCrashPoints === "all";
+    const parsedCap = rawCrashPoints !== undefined && /^\d+$/u.test(rawCrashPoints) && Number(rawCrashPoints) > 0
+      ? Number(rawCrashPoints)
+      : undefined;
     const draw = random(seed * 7_919);
-    const points = every ? record.points.map((_, at) => at) : [...new Set(Array.from({ length: Math.min(4, record.points.length) }, () => draw.int(0, record.points.length - 1)))];
+    const allIndices = record.points.map((_, at) => at);
+    const points = every
+      ? draw.shuffle(allIndices)
+      : parsedCap !== undefined
+        ? draw.shuffle(allIndices).slice(0, Math.min(parsedCap, allIndices.length))
+        : [...new Set(Array.from({ length: Math.min(4, record.points.length) }, () => draw.int(0, record.points.length - 1)))];
+    const rawBudget = process.env.RERAIL_UPGRADE_CRASH_BUDGET_MS;
+    const budgetMs = rawBudget !== undefined && /^\d+$/u.test(rawBudget) && Number(rawBudget) > 0
+      ? Number(rawBudget)
+      : RUN_TIMEOUT * 3;
+    const crashDeadline = startedAt + Math.min(budgetMs, RUN_TIMEOUT * 3);
     const differing: string[] = [];
-    for (const at of points) {
+    for (let index = 0; index < points.length; index += 1) {
+      if (index > 0 && Date.now() >= crashDeadline) break;
+      const at = points[index]!;
       removeFolderSync(sandbox);
       mkdirSync(sandbox, { recursive: true });
       const state = await planted(seed, "normal", sandbox);

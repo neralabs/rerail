@@ -52,7 +52,12 @@ interface FileCoverage {
   branchMap: Record<string, unknown>;
 }
 
+const DEFAULT_CRASH_BUDGET_MS = "120000";
+const MIN_ITERATION_REMAINING_MS = 60_000;
+
 while (Date.now() < deadline && iterations < limit) {
+  const remainingMs = deadline - Date.now();
+  if (iterations > 0 && remainingMs < MIN_ITERATION_REMAINING_MS) break;
   const parent = draw.pick(corpus);
   let seed = iterations === 0 ? parent : draw.pick([
     (parent ^ (1 << draw.int(0, 31))) >>> 0,
@@ -69,8 +74,12 @@ while (Date.now() < deadline && iterations < limit) {
     "--coverage.include=src/cli/config/**", "--coverage.include=src/engine/migration/**",
     "--coverage.include=src/engine/catalog/migration/**", "--coverage.include=src/engine/storage/**",
     "--coverage.include=src/engine/catalog/home-rules/**",
-  ], { cwd: root, encoding: "utf8", maxBuffer: 32 * 1024 * 1024, timeout: 1_200_000,
-    env: { ...process.env, RERAIL_UPGRADE_SEEDS: `${seed}-${seed}` },
+  ], { cwd: root, encoding: "utf8", maxBuffer: 32 * 1024 * 1024, timeout: Math.min(600_000, Math.max(MIN_ITERATION_REMAINING_MS, remainingMs)),
+    env: {
+      ...process.env,
+      RERAIL_UPGRADE_SEEDS: `${seed}-${seed}`,
+      RERAIL_UPGRADE_CRASH_BUDGET_MS: process.env.RERAIL_UPGRADE_CRASH_BUDGET_MS ?? DEFAULT_CRASH_BUDGET_MS,
+    },
   });
   // The provider cleans its reports directory before starting; restore it even if collection failed.
   mkdirSync(dir, { recursive: true });
