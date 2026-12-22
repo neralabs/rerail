@@ -11,7 +11,7 @@ import {
   type EngineLink,
   type EngineRuntimeConfiguration,
 } from "../runtime/daemon/engine-link.js";
-import { DATABASE_CORRUPT, eventErrorCode, RERAIL_EVENT_MAX_FRAME_BYTES } from "../runtime/daemon/event-wire.js";
+import { DATABASE_CORRUPT, eventErrorCode, RERAIL_EVENT_MAX_FRAME_BYTES } from "../runtime/event-protocol.js";
 import { databaseFailure, DATABASE_RECOVERY_ADVICE } from "../engine/storage/damage/database-damage.js";
 import { leaveUntaken, UntakenFolderFullError } from "../engine/storage/hook-records/untaken-events.js";
 import { scrubValue } from "../engine/secret-scrub.js";
@@ -73,15 +73,6 @@ type ReadLocalStart = (workspace: string, databasePath?: string) => boolean | Pr
 
 async function readHookStart(workspace: string, databasePath?: string): Promise<boolean> {
   return (await loadHookFallback()).isRerailStarted(workspace, databasePath);
-}
-
-export async function recordHookReceipt(
-  endpoint: EngineEndpoint,
-  configuration: EngineRuntimeConfiguration,
-  databasePath: string,
-  receipt: { session: AdapterSession; receiptId: string; ruleIds: string[] },
-): Promise<void> {
-  await (await loadHookFallback()).recordReceipt(engineLink(endpoint), configuration, databasePath, receipt);
 }
 
 /**

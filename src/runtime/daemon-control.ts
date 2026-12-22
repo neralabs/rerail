@@ -24,7 +24,6 @@ import {
 } from "../engine/native/home-daemon-lock.js";
 import { forgetMainInstanceHolder, mainInstanceLockHeld } from "../engine/native/main-instance.js";
 import { ENTRY_POINTS, PACKAGE_ROOT } from "../engine/package-root.js";
-import { compileCacheFolder } from "./daemon/compile-cache.js";
 import { ensureSqlite, type SqliteRepairResult } from "./sqlite-repair.js";
 import { BUSY_DAEMON_WAIT_MS, HOOK_DAEMON_WAIT_MS, PROBE_TIMEOUT_MS, START_TIMEOUT_MS } from "./daemon/daemon-waits.js";
 import { lazyBuiltin, requestDaemon, type DaemonResponse } from "./daemon/http.js";
@@ -549,35 +548,6 @@ const AUTOSTART_CLAIM_RENEW_MS = 1_000;
 const STOP_TIMEOUT_MS = 10_000;
 const KILL_TIMEOUT_MS = 5_000;
 const POLL_INTERVAL_MS = 100;
-
-/**
- * Adaptive polling step for daemon startup waits: 10 ms over the first 300 ms while a healthy daemon boots,
- * ramping up to {@link POLL_INTERVAL_MS} for slow starts so the hook observes readiness without waiting a full tick.
- */
-function startPollDelay(attempt: number): number {
-  if (attempt < 30) return 10;
-  if (attempt < 46) return 25;
-  if (attempt < 52) return 50;
-  return POLL_INTERVAL_MS;
-}
-
-/** Whether `env` holds a non-empty variable named `name` (case-insensitive on Windows). */
-function hasEnvValue(env: NodeJS.ProcessEnv, name: string, platform: NodeJS.Platform): boolean {
-  if (platform !== "win32") return (env[name] ?? "") !== "";
-  const upper = name.toUpperCase();
-  return Object.entries(env).some(([key, value]) => key.toUpperCase() === upper && (value ?? "") !== "");
-}
-
-/**
- * Enables Node's compile cache for launched daemons, in this account's own folder ({@link compileCacheFolder}), unless
- * already configured or explicitly disabled; with no such folder the daemon runs without it. Node owns what it keeps
- * there: it checks each entry against the module's source and Node's version, so an update is compiled afresh.
- */
-function withDaemonCompileCache(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): NodeJS.ProcessEnv {
-  if (hasEnvValue(env, "NODE_COMPILE_CACHE", platform) || hasEnvValue(env, "NODE_DISABLE_COMPILE_CACHE", platform)) return env;
-  const folder = compileCacheFolder();
-  return folder === undefined ? env : { ...env, NODE_COMPILE_CACHE: folder };
-}
 const MAX_MACOS_UNIX_SOCKET_PATH_BYTES = 103;
 
 export interface RunningDaemon {
@@ -1461,12 +1431,11 @@ async function lookupHomeDaemon(
   holderWaits: (home: string, machine: DaemonMachine) => boolean = homeDaemonRuns,
 ): Promise<DaemonLookup> {
   const deadline = Date.now() + START_TIMEOUT_MS;
-  let attempt = 0;
   for (;;) {
     const lookup = await lookupDaemon(home, machine, PROBE_TIMEOUT_MS, readLimitMs);
     if (lookup.status !== "absent" || !holderWaits(home, machine)) return lookup;
     if (Date.now() >= deadline) throw new Error(unrecorded(home, machine.platform));
-    await sleep(startPollDelay(attempt++));
+    await sleep(POLL_INTERVAL_MS);
   }
 }
 
@@ -1599,13 +1568,12 @@ async function answeredLaunch(launched: LaunchedDaemon, records: LaunchRecords, 
  */
 async function answeredOrExited(control: DaemonControl, coming: ComingUp, machine: DaemonMachine): Promise<RunningDaemon | string> {
   if (!coming.launched) control.onWaiting?.(coming.pid);
-  let attempt = 0;
   while (Date.now() < coming.deadline) {
     const exit = coming.daemon.exitReason();
     if (exit !== undefined) return exit;
     const daemon = await answeringDaemon(coming.records.stateFile, coming.daemon.pid, machine.platform);
     if (daemon !== undefined) return daemon;
-    await sleep(startPollDelay(attempt++));
+    await sleep(POLL_INTERVAL_MS);
   }
   throw await unansweredLaunch(coming.daemon, coming.records, machine);
 }
@@ -2195,7 +2163,7 @@ function personStarts(env: NodeJS.ProcessEnv): boolean {
  * `GIT_CONFIG_*` or `GIT_EXEC_PATH` is that session's alone.
  */
 async function daemonEnvironment(home: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Promise<NodeJS.ProcessEnv> {
-  const launched = withDaemonCompileCache({ ...env, RERAIL_HOME: home }, platform);
+  const launched = { ...env, RERAIL_HOME: home };
   if (personStarts(env)) return launched;
   const own = Object.fromEntries(Object.entries(launched).filter(([name]) => !sessionGitVariable(name)));
   const recorded = await recordedPersonPath(home);
@@ -2268,13 +2236,12 @@ interface LaunchRecords {
  */
 async function readyDaemon(launched: LaunchedDaemon, records: LaunchRecords, machine: DaemonMachine): Promise<RunningDaemon | ComingUp> {
   const deadline = Date.now() + START_TIMEOUT_MS;
-  let attempt = 0;
   while (Date.now() < deadline) {
     const daemon = await answeredLaunch(launched, records, machine.platform);
     if (daemon !== undefined) return daemon;
     const { pid } = launched;
     if (pid !== undefined && daemonComingUp(records.home, machine)?.pid === pid) return { status: "coming-up", pid, daemon: launched, launched: true, records, deadline };
-    await sleep(startPollDelay(attempt++));
+    await sleep(POLL_INTERVAL_MS);
   }
   throw await unansweredLaunch(launched, records, machine);
 }

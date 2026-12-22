@@ -90,15 +90,6 @@ export interface RepositoryStatus {
   readonly startedBy: "checkout" | "parent" | "repository";
 }
 
-/**
- * Maps a resolved repository status to the three-way start state shown to callers. It sits beside the state's type so
- * the hooks' start-state reader can use it without loading the repository-start module.
- */
-export function stateOf(status: RepositoryStatus): RepositoryStartState {
-  if (!status.started) return "stopped";
-  return status.setUp ? "started" : "not-set-up";
-}
-
 export const RULE_SOURCE_KINDS = ["pack", "rerail_rule", "library_rule"] as const;
 export type RuleSourceKind = (typeof RULE_SOURCE_KINDS)[number];
 

@@ -30,7 +30,6 @@ import { isBusy } from "../../storage/sqlite-wal.js";
 import { checkoutManifests, checkoutRuleFiles, checkouts } from "../../storage/schema.js";
 import { compareDeterministicStrings, stableJsonText } from "../../stable-json.js";
 import type { CheckoutContext, RepositoryKey, RuleCatalog } from "../repository-model.js";
-import { onClearRecordedMemo } from "../checkouts/checkout-catalog-eviction.js";
 import { runningCoreVersion } from "../rule-catalog.js";
 import {
   checkRepositoryManifest,
@@ -88,7 +87,6 @@ type LastRecordedEntry =
     };
 
 const lastRecorded = new Map<string, LastRecordedEntry>();
-onClearRecordedMemo(clearRecordedMemo);
 checkoutRecords(lastRecorded, key => key.slice(key.indexOf("\0") + 1));
 
 /** Whether the recording memo still holds a catalog for this checkout, without reading its folder. */

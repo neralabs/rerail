@@ -95,7 +95,7 @@ describe("rerail rules export", () => {
       writeFileSync(join(repo, ".rerail", "rules", "other-name.json"), rule("log"));
     }
 
-    expect(await runRulesCommand(["import", dumpPath, ...flags], () => "usage")).toBe(expectedExit);
+    expect(runRulesCommand(["import", dumpPath, ...flags], () => "usage")).toBe(expectedExit);
     expect(stdout).toContain(expectedOutput);
     const inspected = setup === "same-file" ? "cli-shared.json" : "other-name.json";
     expect(JSON.parse(readFileSync(join(repo, ".rerail", "rules", inspected), "utf8")).mode).toBe(expectedMode);
@@ -117,7 +117,7 @@ describe("a Rerail home a person made with mkdir", () => {
     chmodSync(home, 0o755);
     vi.stubEnv("RERAIL_HOME", home);
 
-    expect(await runRulesCommand(action === "export" ? ["export", "--output", join(root, "out.json")] : ["import", dump], () => "usage", io)).toBe(0);
+    expect(runRulesCommand(action === "export" ? ["export", "--output", join(root, "out.json")] : ["import", dump], () => "usage", io)).toBe(0);
 
     expect(statSync(home).mode & 0o777).toBe(0o700);
   });
@@ -138,7 +138,7 @@ describe("rerail rules import", () => {
     expect(runRulesCommand(["export", "--output", dump], () => "usage", io)).toBe(0);
 
     output = "";
-    expect(await runRulesCommand(["import", dump], () => "usage", io)).toBe(0);
+    expect(runRulesCommand(["import", dump], () => "usage", io)).toBe(0);
     expect(output).toMatch(/^Imported 1 rules created by you and 0 repositories from /u);
     expect(output).not.toContain("Log");
 
@@ -206,7 +206,7 @@ describe("rerail rules import", () => {
 
     vi.stubEnv("RERAIL_HOME", join(root, "other-home"));
     stdout = "";
-    expect(await runRulesCommand(["import", dump], () => "usage", io)).toBe(0);
+    expect(runRulesCommand(["import", dump], () => "usage", io)).toBe(0);
 
     stdout = "";
     expect(await runRuleDraftCommand("show", ["local-no-print", "--repo", repo], () => "usage", io)).toBe(0);

@@ -7,7 +7,7 @@ import { accessSync, constants as fsConstants, lstatSync, statSync } from "node:
 import { opendir, readFile, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, join, parse, resolve, sep } from "node:path";
-import { and, eq, getTableColumns, inArray, isNotNull, ne, notInArray, sql } from "drizzle-orm";
+import { and, eq, getTableColumns, inArray, ne, notInArray, sql } from "drizzle-orm";
 import { earlierPhysicalPath, physicalPath, storedPath, storedPathAsync, withinCheckout } from "./checkout-control.js";
 import type { RerailDatabase } from "../storage/database.js";
 import { gitExecutable, GitUnavailableError, runGitAsync } from "../git.js";
@@ -40,7 +40,7 @@ import { configFilesText, includesAnother, remoteConfigFiles } from "./checkouts
 import { checkouts, mergeAssistState, repositories, ruleSettings } from "../storage/schema.js";
 import { nameOnce, storedArray, storedItems, type StoredListLog } from "../storage/stored-list.js";
 import { openRecordWriter, type RecordWriter } from "../storage/record-writes.js";
-import { clearRecordedMemo } from "./checkouts/checkout-catalog-eviction.js";
+import { clearRecordedMemo } from "./repository-rules/recorded-rules.js";
 import { checkoutRecords, releaseCheckouts } from "./checkouts/checkout-removal.js";
 
 type Reader = Pick<RerailDatabase, "select">;
@@ -1262,38 +1262,12 @@ function nearestFirst<Row extends Pick<RecordedCheckout, "rowid">>(containing: R
   return [...containing].sort((left, right) => right.folderLength - left.folderLength || left.row.rowid - right.row.rowid).map(({ row }) => row);
 }
 
-/**
- * SQL predicate keeping every recorded checkout path that can contain `checkoutPath` (canonical ancestors and legacy
- * spellings with `.` segments, repeated separators, relative forms, or non-ASCII case variants on Windows), while
- * rejecting sibling worktrees in SQLite before rows are returned to JavaScript.
- */
-function parentPathFilter(checkoutPath: string, pathSep: string = sep) {
-  const target = resolve(checkoutPath);
-  const targetWithSep = target.endsWith(pathSep) ? target : `${target}${pathSep}`;
-  if (pathSep === "/") {
-    return sql`((substr(${targetWithSep}, 1, length(${checkouts.checkoutPath})) = ${checkouts.checkoutPath} AND (substr(${checkouts.checkoutPath}, -1) = '/' OR substr(${targetWithSep}, length(${checkouts.checkoutPath}) + 1, 1) = '/')) OR substr(${checkouts.checkoutPath}, 1, 1) != '/' OR instr(${checkouts.checkoutPath}, '/.') > 0 OR instr(${checkouts.checkoutPath}, '//') > 0)`;
-  }
-  return sql`((lower(substr(${targetWithSep}, 1, length(${checkouts.checkoutPath}))) = lower(${checkouts.checkoutPath}) AND (substr(${checkouts.checkoutPath}, -1) = '\\' OR substr(${targetWithSep}, length(${checkouts.checkoutPath}) + 1, 1) = '\\')) OR substr(${checkouts.checkoutPath}, 2, 1) != ':' OR instr(${checkouts.checkoutPath}, '/') > 0 OR instr(${checkouts.checkoutPath}, '\\.') > 0 OR instr(${checkouts.checkoutPath}, '\\\\') > 0 OR ${checkouts.checkoutPath} GLOB '*[^ -~]*')`;
-}
-
-/** Containing checkouts of the same repository, optionally restricted to rows with an explicit on/off setting. */
-function queryParentCheckouts(
-  db: Reader,
-  checkout: Pick<CheckoutContext, "checkoutPath" | "repositoryKey">,
-  startedOnly: boolean,
-): RecordedCheckout[] {
-  const predicate = startedOnly
-    ? and(eq(checkouts.repositoryKey, checkout.repositoryKey), ne(checkouts.checkoutPath, checkout.checkoutPath), isNotNull(checkouts.started), parentPathFilter(checkout.checkoutPath))
-    : and(eq(checkouts.repositoryKey, checkout.repositoryKey), ne(checkouts.checkoutPath, checkout.checkoutPath), parentPathFilter(checkout.checkoutPath));
-  const rows = db.select(recordedCheckoutColumns).from(checkouts)
-    .where(predicate).all()
-    .filter(row => withinCheckout(row.checkoutPath, checkout.checkoutPath));
-  return nearestFirst(rows.map(row => ({ row, folderLength: listedFolderKey(row.checkoutPath).length })));
-}
-
 /** The recorded checkouts of the same repository whose folder contains `checkout`, nearest first; never itself. */
 export function parentCheckouts(db: Reader, checkout: Pick<CheckoutContext, "checkoutPath" | "repositoryKey">): RecordedCheckout[] {
-  return queryParentCheckouts(db, checkout, false);
+  const rows = db.select(recordedCheckoutColumns).from(checkouts)
+    .where(and(eq(checkouts.repositoryKey, checkout.repositoryKey), ne(checkouts.checkoutPath, checkout.checkoutPath))).all()
+    .filter(row => withinCheckout(row.checkoutPath, checkout.checkoutPath));
+  return nearestFirst(rows.map(row => ({ row, folderLength: listedFolderKey(row.checkoutPath).length })));
 }
 
 /**
@@ -1305,7 +1279,7 @@ export function checkoutStatus(db: Reader, checkout: CheckoutContext | undefined
   const repository = db.select({ started: repositories.started, configuredAt: repositories.configuredAt })
     .from(repositories).where(eq(repositories.repositoryKey, checkout.repositoryKey)).get();
   const own = ownStarted(db, checkout);
-  return statusOf(repository, own, own === null ? queryParentCheckouts(db, checkout, true) : []);
+  return statusOf(repository, own, own === null ? parentCheckouts(db, checkout) : []);
 }
 
 /**
@@ -1319,7 +1293,7 @@ export function startEverRecorded(db: Reader, checkout: CheckoutContext | undefi
   const repository = db.select({ started: repositories.started, configuredAt: repositories.configuredAt })
     .from(repositories).where(eq(repositories.repositoryKey, checkout.repositoryKey)).get();
   if (repository?.started != null || repository?.configuredAt != null) return true;
-  return ownStarted(db, checkout) !== null || queryParentCheckouts(db, checkout, true).length > 0;
+  return ownStarted(db, checkout) !== null || parentCheckouts(db, checkout).some(row => row.started !== null);
 }
 
 /**
