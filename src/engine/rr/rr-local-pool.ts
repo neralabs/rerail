@@ -216,6 +216,12 @@ export class RrLocalPool {
     }
   }
 
+  /** Whether a live worker checked files with this policy set: it holds the program in memory (`preferredWorker`). */
+  holds(program: Pick<RrLocalRequest, "policies" | "options" | "policyFingerprint">): boolean {
+    const policyKey = policySetKey(program.policies, program.options, program.policyFingerprint);
+    return this.#workers.some(worker => worker.live && worker.checkedPolicies.has(policyKey));
+  }
+
   /** Last warm wall time (ms) recorded for this exact policy set in the pool, if known. */
   measuredWallMs(
     policies: readonly string[],

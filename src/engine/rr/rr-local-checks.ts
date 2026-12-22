@@ -190,7 +190,8 @@ export class RerailLocalChecks {
     const program = groupProgram(this.#host.workspaceRoot, group);
     const home = defaultRerailHome();
     this.#programs.push(useProgram(home, program));
-    await prepareLocalProgram(home, program);
+    const build = prepareLocalProgram(home, program);
+    if (!this.#held(group)) await build;
     // Measure every program for the first hook's wait, stored or not, so a quick pack's first edit is waited for in
     // its own hook. A worker that finds no stored program prepares its own copy, which the edit then runs in.
     for (const { key, rules } of checkGroups(home, group)) {
@@ -254,12 +255,21 @@ export class RerailLocalChecks {
   /**
    * The shared build of `group`'s program (`prepareLocalProgram`: joined where it runs, started where the line is
    * empty), for an edit to wait for. Behind another program's build the edit does not wait, as the daemon prepares one
-   * program at a time: its own build stays in line for later sessions, and its worker prepares a copy now.
+   * program at a time: its own build stays in line for later sessions, and its worker prepares a copy now. Nor where
+   * a worker holds the program (`#held`).
    */
   #shared(home: string, group: readonly RerailRuleEntry[]): Promise<boolean> | undefined {
     const program = groupProgram(this.#host.workspaceRoot, group);
     const build = prepareLocalProgram(home, program);
-    return buildingOther(home, program) ? undefined : build;
+    return buildingOther(home, program) || this.#held(group) ? undefined : build;
+  }
+
+  /**
+   * Whether a worker checked files with `group`'s program, and so holds it in memory: that worker serves the edit, as
+   * main's does, and the stored program is for a process that has none.
+   */
+  #held(group: readonly RerailRuleEntry[]): boolean {
+    return this.#host.pool.holds?.({ ...localProgram(group), policyFingerprint: rrRunPolicyFingerprint(group) }) === true;
   }
 
   async #runGroup(check: LocalCheck, rules: readonly RerailRuleEntry[], programKey: string | null): Promise<RrLocalOutcome> {

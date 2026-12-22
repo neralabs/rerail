@@ -164,6 +164,52 @@ describe("RerailLocalChecks", () => {
     }
   });
 
+  it.each<[string, (local: RerailLocalChecks) => Promise<void>]>([
+    ["an edit's check", local => local.check([{ path: "a.ts", language: "typescript", generatedText: "const x = 1;\n", previousText: "" }], 1, "ai-output", "steer", "session")],
+    ["a session's opening", local => local.warm()],
+  ])("does not wait for the daemon's build of a program a worker holds: %s", async (_name, act) => {
+    vi.mocked(programs.prepareLocalProgram).mockRestore();
+    const root = tempDir("rr-local-held-");
+    const ruleDir = tempDir("rr-local-held-rules-");
+    vi.stubEnv("RERAIL_HOME", tempDir("rr-local-held-home-"));
+    writeFileSync(join(root, "a.ts"), "const x = 1;\n");
+    vi.spyOn(compileChecks, "engineBuild").mockReturnValue("engine");
+    const release = Promise.withResolvers<void>();
+    vi.spyOn(childProcess, "runChild").mockImplementation(async () => {
+      await release.promise;
+      return { status: "failed", message: "held" };
+    });
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const rule = makeRule(ruleDir, "no-bad-ts", ["**/*.ts"], "typescript");
+    // The daemon builds this checkout's program now, and a worker already checked a file with it.
+    const build = programs.prepareLocalProgram(defaultRerailHome(), programs.groupProgram(root, [rule]), {});
+    const ran: (readonly string[])[] = [];
+    const pool = {
+      canDivide: false,
+      holds: () => true,
+      warm: async () => { ran.push([]); },
+      run: async (request: RrLocalRequest) => {
+        ran.push(request.inputFiles);
+        return { status: "completed", files: 1, wallMs: 1, peakRssBytes: 0, failures: [], findings: [] };
+      },
+    } as unknown as RrLocalPool;
+    const local = new RerailLocalChecks({
+      sessionId: "s1", workspaceRoot: root, rules: () => [rule], catalogRevision: () => "v1",
+      audits: { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
+      steerTarget: { sessionId: "s1", delivery: { requestSteer: async () => undefined }, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
+      nestedCheckouts: () => [], pool,
+    });
+    const acted = act(local);
+    try {
+      await vi.waitFor(() => expect(ran).toHaveLength(1));
+    } finally {
+      release.resolve();
+      await Promise.all([acted, build]);
+      local.close();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("is not quick before its first completed check", () => {
     const checks = new RerailLocalChecks({
       sessionId: "s1",

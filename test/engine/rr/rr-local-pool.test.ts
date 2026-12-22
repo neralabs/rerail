@@ -170,6 +170,8 @@ describe("RrLocalPool", () => {
       await warm;
       expect(await pool.run({ ...program, inputFiles: ["second.py"] })).toEqual(OK);
       expect(workers.map(worker => worker.calls.map(call => call.inputFiles))).toEqual([[[]], [["first.py"], ["second.py"]]]);
+      // The worker that checked a file holds the program, so its build is not waited for (`RerailLocalChecks`).
+      expect([pool.holds(program), pool.holds({ ...program, policies: ["/b.rerail"] })]).toEqual([true, false]);
     } finally {
       await pool.release();
     }
