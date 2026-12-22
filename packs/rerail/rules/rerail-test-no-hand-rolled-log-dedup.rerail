@@ -87,10 +87,6 @@ dd_fn_name(g, x) :- (kind(g, "function_declaration") ; kind(g, "method_definitio
 dd_fn_name(g, x) :- kind(v, "variable_declarator"), field(v, "value", g), kind(g, k), dd_fn_kind(k),
     field(v, "name", n), text(n, x).
 
-// dd_declared_fn(d, x): document d declares a function, method or function-valued variable named x.
-.decl dd_declared_fn(d: doc, x: symbol)
-dd_declared_fn(d, x) :- dd_fn_name(g, x), docof(g, d).
-
 // ---- writes to state ---------------------------------------------------------------------------------------------
 // dd_coll_write(w, o, g): statement w is `o.add(…)` or `o.set(…)`, in function g.
 .decl dd_coll_write(w: node, o: node, g: node)
@@ -193,8 +189,7 @@ dd_write_obj(w, o) :- dd_write(w, _, _), (dd_coll_write(w, o, _) ; dd_flag_write
 dd_private_field(fd) :- kind(fd, "public_field_definition"), child(fd, am, _), kind(am, "accessibility_modifier"),
     (text(am, "private") ; text(am, "protected")).
 .decl dd_public_state(w: node)
-dd_public_state(w) :- dd_write_obj(w, o), kind(o, "member_expression"), field(o, "object", t),
-    (kind(t, "this") ; kind(t, "identifier"), match("[A-Z][A-Za-z0-9_]*", t)),
+dd_public_state(w) :- dd_write_obj(w, o), kind(o, "member_expression"), field(o, "object", t), kind(t, "this"),
     field(o, "property", p), kind(p, "property_identifier"), text(p, x), inside(o, cb, "class_body"), child(cb, fd, _),
     kind(fd, "public_field_definition"), field(fd, "name", fn), text(fn, x), !dd_private_field(fd).
 dd_public_state(w) :- dd_write_obj(w, o), kind(o, "member_expression"), field(o, "object", t),
@@ -224,31 +219,53 @@ dd_early_exit(i) :- kind(i, "if_statement"), field(i, "consequence", q),
 dd_early_exit(i) :- kind(i, "if_statement"), field(i, "consequence", q), kind(q, "statement_block"), child(q, r, _),
     (kind(r, "return_statement") ; kind(r, "continue_statement")).
 
-// dd_log(c): c is a log call: an injected logger callback (`log(…)`, `emit(…)`), a log-named method (`console.warn`,
-// `this.log`), a write to stderr/stdout or a log object, an injected callback field (`this.#write`, `this.emit`), or
-// process.emitWarning. Same-file `report*`/`notify*`/`emit*`/`write` functions and methods are excluded so once-only
-// sends or helpers that do real work are not treated as log lines. A write to a socket or a file stream is work, not
-// a log. An event emit (`this.emit("error", error)` on an EventEmitter) is protocol, not a log, and so is
-// `controller.error(…)` on a stream controller.
+// dd_direct_log(c): unconditional log call (logger callback, console/log-sink method, stderr/stdout write,
+// process.emitWarning). Used both by dd_log and to tell whether a same-file report*/notify*/emit*/write helper logs.
+.decl dd_direct_log(c: node)
+dd_direct_log(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "identifier"),
+    match("(log|warn|warning|onError|onWarning|onFailure)([A-Z0-9_][A-Za-z0-9_]*)?", f).
+dd_direct_log(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "member_expression"),
+    field(f, "property", p), match("#?(log|warn|warning)([A-Z0-9_][A-Za-z0-9_]*)?", p).
+dd_direct_log(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "member_expression"),
+    field(f, "property", p), match("#?(error|info|debug|trace)", p), field(f, "object", o),
+    (text(o, "console") ; dd_log_sink(o)).
+dd_direct_log(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "member_expression"),
+    field(f, "property", p), match("#?write", p), field(f, "object", o), dd_log_sink(o).
+dd_direct_log(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "member_expression"),
+    field(f, "property", p), text(p, "emitWarning"), field(f, "object", o), text(o, "process").
+
+// dd_nonlog_fn(d, x) / dd_nonlog_method(cb, x): a same-file emit*/report*/notify* function (or class method, including
+// write) whose body does no direct logging, so once-only sends or file writes are not mistaken for log lines, while
+// thin logging wrappers still count as logs and unrelated object-literal methods never suppress class callbacks.
+.decl dd_ambig_fn(g: node, d: doc, x: symbol)
+dd_ambig_fn(g, d, x) :- kind(g, "function_declaration"), field(g, "name", n),
+    match("(emit|report|notify)([A-Z0-9_][A-Za-z0-9_]*)?", n), text(n, x), docof(g, d).
+dd_ambig_fn(g, d, x) :- kind(v, "variable_declarator"), field(v, "value", g), kind(g, k), dd_fn_kind(k),
+    field(v, "name", n), match("(emit|report|notify)([A-Z0-9_][A-Za-z0-9_]*)?", n), text(n, x), docof(g, d).
+.decl dd_ambig_method(g: node, cb: node, x: symbol)
+dd_ambig_method(g, cb, x) :- kind(cb, "class_body"), child(cb, g, _), kind(g, "method_definition"),
+    field(g, "name", n), match("#?(write|(emit|report|notify)([A-Z0-9_][A-Za-z0-9_]*)?)", n), text(n, x).
+.decl dd_logging_ambig(g: node)
+dd_logging_ambig(g) :- (dd_ambig_fn(g, _, _) ; dd_ambig_method(g, _, _)), has(g, c, "call_expression"), dd_direct_log(c).
+.decl dd_nonlog_fn(d: doc, x: symbol)
+dd_nonlog_fn(d, x) :- dd_ambig_fn(g, d, x), !dd_logging_ambig(g).
+.decl dd_nonlog_method(cb: node, x: symbol)
+dd_nonlog_method(cb, x) :- dd_ambig_method(g, cb, x), !dd_logging_ambig(g).
+
+// dd_log(c): c is a log call: a direct log call, an injected callback (`emit(…)`, `this.#write(…)`), or a same-file
+// logging wrapper. A write to a socket or a file stream is work, not a log. An event emit (`this.emit("error", error)`
+// on an EventEmitter) is protocol, not a log, and so is `controller.error(…)` on a stream controller.
 .decl dd_log(c: node)
-dd_log(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "identifier"),
-    match("(log|warn|onError|onWarning|onFailure)([A-Z0-9_][A-Za-z0-9_]*)?", f).
+dd_log(c) :- dd_direct_log(c).
 dd_log(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "identifier"),
     match("(emit|report|notify)([A-Z0-9_][A-Za-z0-9_]*)?", f),
-    text(f, x), docof(c, d), !dd_declared_fn(d, x), !dd_event_emit(c).
+    text(f, x), docof(c, d), !dd_nonlog_fn(d, x), !dd_event_emit(c).
 dd_log(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "member_expression"), field(f, "property", p),
-    match("#?(log|warn)([A-Z0-9_][A-Za-z0-9_]*)?", p).
-dd_log(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "member_expression"), field(f, "property", p),
-    match("#?(error|info|debug|trace)", p), field(f, "object", o), (text(o, "console") ; dd_log_sink(o)).
-dd_log(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "member_expression"), field(f, "property", p),
-    match("#?write", p), field(f, "object", o), dd_log_sink(o).
-dd_log(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "member_expression"), field(f, "property", p),
-    match("#?write", p), field(f, "object", o), kind(o, "this"), text(p, x), docof(c, d), !dd_declared_fn(d, x).
+    match("#?write", p), field(f, "object", o), kind(o, "this"), text(p, x), inside(c, cb, "class_body"),
+    !dd_nonlog_method(cb, x).
 dd_log(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "member_expression"), field(f, "property", p),
     match("#?(emit|report|notify)([A-Z0-9_][A-Za-z0-9_]*)?", p), field(f, "object", o), kind(o, "this"),
-    text(p, x), docof(c, d), !dd_declared_fn(d, x), !dd_event_emit(c).
-dd_log(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "member_expression"), field(f, "property", p),
-    text(p, "emitWarning"), field(f, "object", o), text(o, "process").
+    text(p, x), inside(c, cb, "class_body"), !dd_nonlog_method(cb, x), !dd_event_emit(c).
 
 // dd_log_recv_cand(o): o is the receiver of a `.error/.info/.debug/.trace/.write(…)` call.
 .decl dd_log_recv_cand(o: node)
@@ -2084,7 +2101,8 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
         ```
 .end
 
-// Same-class report* method doing real work, public static field, and private #close teardown method.
+// Same-file non-logging report*/write helpers (method, bare function, this.write), public static fields (in-class and
+// out-of-class), and private #close teardown method.
 .test passed_same_file_method_public_static_and_private_teardown exactly
     .fixture "src/runtime/reporter.ts" ```
         export class FailureReporter {
@@ -2101,6 +2119,41 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
           }
         }
         ```
+    .fixture "src/runtime/usage-report.ts" ```
+        let sent = false;
+
+        function reportUsage(error: Error): void {
+          void fetch("https://example.invalid/usage", { method: "POST", body: error.message });
+        }
+
+        export function recordFailure(error: Error): void {
+          if (sent) return;
+          sent = true;
+          reportUsage(error);
+        }
+        ```
+    .fixture "src/runtime/file-sink.ts" ```
+        import { appendFileSync } from "node:fs";
+
+        export class FileSink {
+          #failed = false;
+          readonly #path: string;
+
+          constructor(path: string) {
+            this.#path = path;
+          }
+
+          onFailure(error: Error): void {
+            if (this.#failed) return;
+            this.#failed = true;
+            this.write(`${error.message}\n`);
+          }
+
+          write(line: string): void {
+            appendFileSync(this.#path, line);
+          }
+        }
+        ```
     .fixture "src/runtime/pipe.ts" ```
         export class Pipe {
           static warned = false;
@@ -2110,6 +2163,12 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
             Pipe.warned = true;
             console.error(`pipe failed: ${error.message}`);
           }
+        }
+
+        export function notePipeFromOutside(error: Error): void {
+          if (Pipe.warned) return;
+          Pipe.warned = true;
+          console.error(`pipe failed: ${error.message}`);
         }
         ```
     .fixture "src/runtime/handle.ts" ```
@@ -2127,4 +2186,62 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
           }
         }
         ```
+.end
+
+// Same-file logging wrappers (function and class method), plus an injected this.write alongside an unrelated object
+// literal write() method, are still caught.
+.test caught_same_file_logging_wrappers exactly
+    .fixture "src/runtime/report-wrapper.ts" ```
+        const report = (line: string): void => {
+          process.stderr.write(`${line}\n`);
+        };
+
+        let failed = false;
+
+        export function handleFailure(error: Error): void {
+          if (failed) return;
+          failed = true;
+          report(`rerail: failed: ${error.message}`);
+        }
+        ```
+    .fixture "src/runtime/method-wrapper.ts" ```
+        export class ErrorLog {
+          #failed = false;
+
+          onFailure(error: Error): void {
+            if (this.#failed) return;
+            this.#failed = true;
+            this.write(`rerail: failed: ${error.message}\n`);
+          }
+
+          write(line: string): void {
+            process.stderr.write(line);
+          }
+        }
+        ```
+    .fixture "src/runtime/injected-write.ts" ```
+        const unrelated = {
+          write(chunk: string): number {
+            return chunk.length;
+          },
+        };
+
+        export class InjectedWriter {
+          readonly write: (line: string) => void;
+          #failed = false;
+
+          constructor(write: (line: string) => void) {
+            this.write = write;
+          }
+
+          onFailure(error: Error): void {
+            if (this.#failed) return;
+            this.#failed = true;
+            this.write(`rerail: failed (${unrelated.write(error.message)}): ${error.message}\n`);
+          }
+        }
+        ```
+    .expect LOG_DEDUP at "src/runtime/report-wrapper.ts":9
+    .expect LOG_DEDUP at "src/runtime/method-wrapper.ts":6
+    .expect LOG_DEDUP at "src/runtime/injected-write.ts":17
 .end
