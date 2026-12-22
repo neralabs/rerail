@@ -54,6 +54,11 @@ const QUICK_MARGIN_MS = 150;
 /** The lane name the runtime keeps the file-local checks' steers' drops under. */
 const LOCAL_LANE = "rr-local";
 
+/** Content fingerprint of `rules`' files and includes so in-place rule edits invalidate pool warm state and cold budgets. */
+function rrRunPolicyFingerprint(rules: readonly RerailRuleEntry[]): string {
+  return JSON.stringify(rules.map(rule => rule.files.map(file => [file.path, file.sha256])));
+}
+
 /** Whether `rule` is active in at least one folder of the checkout. */
 function isOn(rule: RerailRuleEntry): boolean {
   return rule.placement.some(entry => entry.mode !== null);
@@ -158,6 +163,7 @@ export class RerailLocalChecks {
       root: this.#host.workspaceRoot,
       policies: rrRunPolicies(rules),
       options: rrRunOptions(rules),
+      policyFingerprint: rrRunPolicyFingerprint(rules),
     });
   }
 
@@ -211,6 +217,7 @@ export class RerailLocalChecks {
       root: this.#host.workspaceRoot,
       policies: rrRunPolicies(check.rules),
       options: rrRunOptions(check.rules),
+      policyFingerprint: rrRunPolicyFingerprint(check.rules),
       inputFiles: check.files.map(file => file.edit.path),
       signal: check.controller.signal,
     }, () => this.#queuedEdit(check, attempt));
@@ -234,10 +241,10 @@ export class RerailLocalChecks {
     const active = this.#host.rules().filter(isOn);
     const matching = active.filter(rule => edits.some(edit => takes(rule, edit.path)));
     if (matching.length === 0) return Infinity;
-    const exact = this.#host.pool.measuredWallMs?.(rrRunPolicies(matching), rrRunOptions(matching));
+    const exact = this.#host.pool.measuredWallMs?.(rrRunPolicies(matching), rrRunOptions(matching), rrRunPolicyFingerprint(matching));
     if (exact !== undefined) return exact;
     if (sameLanguageGroups(matching, active)) {
-      const warmed = this.#host.pool.measuredWallMs?.(rrRunPolicies(active), rrRunOptions(active));
+      const warmed = this.#host.pool.measuredWallMs?.(rrRunPolicies(active), rrRunOptions(active), rrRunPolicyFingerprint(active));
       if (warmed !== undefined) return warmed;
     }
     return Infinity;

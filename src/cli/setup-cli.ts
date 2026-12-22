@@ -25,7 +25,9 @@ import { INSTALLED_PACKS_DIR, installedPacksPrefix, loadRuleCatalog, packsWithRu
 import { PACK_COMPILE_CHECKS_FILE } from "../engine/catalog/pack-compile-checks.js";
 import { RR_CHILDREN_FOLDER } from "../engine/rr/rr-child-process.js";
 import { BUDGET_STOPS_FILE } from "../engine/rr/rr-over-budget.js";
-import { CONFIG_INSTALLS_DIR, MACHINE_ID_FILE, REMOTE_CONFIG_FILE, REMOTE_OUTBOX_FILE, REMOTE_TOKENS_FOLDER, SCAN_PACKS_DIR, STATUS_LINES_FOLDER } from "../engine/storage/rerail-home.js";
+import { CONFIG_INSTALLS_DIR, CREATED_RULES_FOLDER, MACHINE_ID_FILE, REMOTE_CONFIG_FILE, REMOTE_OUTBOX_FILE, REMOTE_TOKENS_FOLDER, SCAN_PACKS_DIR, STATUS_LINES_FOLDER } from "../engine/storage/rerail-home.js";
+import { HOME_RULES_CONFLICTS_FOLDER, HOME_RULES_FOLDER, HOME_RULES_REMOVED_FOLDER } from "../engine/catalog/home-rules/home-rules-file.js";
+import { MIGRATE_BACKUPS_FOLDER } from "../engine/migration/upgrade-migration.js";
 import { MAIN_INSTANCE_HOLDER_FILE } from "../engine/native/main-instance.js";
 import { INSTALLED_KERNELS_DIR, installedKernelsPrefix, KERNELS_ASIDE_DIR, KERNELS_STAGING_DIR } from "../engine/native/gpu-kernels.js";
 import { LOCKS_DIR } from "../engine/native/file-lock.js";
@@ -536,6 +538,11 @@ const RERAIL_HOME_ENTRIES: readonly string[] = [
   AUTOSTART_CLAIM_FILE,
   DAEMON_PATH_FILE,
   RULES_DUMP_FILE,
+  CREATED_RULES_FOLDER,
+  HOME_RULES_FOLDER,
+  HOME_RULES_CONFLICTS_FOLDER,
+  HOME_RULES_REMOVED_FOLDER,
+  MIGRATE_BACKUPS_FOLDER,
   PROFILES_DIR,
   ACTIVE_PROFILE_FILE,
   DEVICE_SECRETS_DIR,
