@@ -16,7 +16,7 @@ headless = ["napi-derive/noop"]
 [dependencies]
 napi = { version = "3.0", default-features = false, features = ["napi8", "dyn-symbols"] }
 napi-derive = "3.0"
-indexmap = "=2.14.2"
+indexmap = "=2.15.0"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2.189"

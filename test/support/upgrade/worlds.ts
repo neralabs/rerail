@@ -86,7 +86,7 @@ function drawnPack(random: Random, project: string, prefix: string, seen: Set<st
     const broken = random.chance(0.05) ? mutatedRuleDocument(random, rule) : undefined;
     const file = `rules/${id}.rerail`;
     tree[`${path}/${file}`] = broken?.text ?? rule.text;
-    if (layout === "pack") for (const [at, text] of Object.entries(rule.cases)) tree[`${path}/${at}`] = text;
+    for (const [at, text] of Object.entries(rule.cases)) tree[`${path}/${at}`] = text;
     return { ...rule, on: random.chance(0.85), file, ...(broken === undefined ? {} : { mutation: broken.mutation }) };
   });
   if (layout === "pack") {
