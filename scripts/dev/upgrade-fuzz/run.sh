@@ -57,7 +57,8 @@ run_with_timeout() {
     child.on("exit", (code, signal) => {
       clearTimeout(termTimer);
       if (killTimer) clearTimeout(killTimer);
-      process.exit(timedOut ? 124 : code !== null ? code : 128 + (signal === "SIGTERM" ? 15 : 9));
+      const sigNum = signal ? (require("node:os").constants.signals[signal] ?? 0) : 0;
+      process.exit(timedOut ? 124 : code !== null ? code : 128 + sigNum);
     });
   ' "$limit" "$@"
 }
@@ -80,8 +81,9 @@ while :; do
       echo "seeds $first-$last failed before deadline: $log"
       grep -E "^ FAIL |seed [0-9]+" "$log" | head -20 || true
     else
-      rm -f "$log"
-      echo "stopped seeds $first-$last at budget deadline (${seconds}s)"
+      partial_log="$out/seeds-$first-$last-partial.log"
+      mv "$log" "$partial_log"
+      echo "stopped seeds $first-$last at budget deadline (${seconds}s); partial log: $partial_log"
     fi
     break
   else

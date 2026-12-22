@@ -526,6 +526,9 @@ describe("rerail migrate over drawn 0.2.x repositories and homes", () => {
     const again = await migrated(state);
     const { missingPeerPacks, bomPackagePacks, channelFloor, refusedRules, truncatedRules } = state.blocked;
     const truncatedByPath = new Map(truncatedRules.map(rule => [rule.path, rule]));
+    // `truncated` slices at a random byte offset that can land on a valid prefix (for example, a clause-less policy
+    // or between `.test` blocks), so only cross-run consistency and valid refusal metadata are checked for it here;
+    // deterministic fatal mutations (`no-end`, `nul`, `engine-future`, `bom`) are strictly derived from input facts.
     const firstSyntaxRefused = document.steps.find(step => step.step === "rule-syntax")!.items.filter(item => item.outcome === "refuse");
     const truncatedRefused = firstSyntaxRefused.filter(item => item.from !== undefined && truncatedByPath.has(item.from));
     const barriers = [
@@ -617,7 +620,6 @@ describe("rerail migrate over drawn 0.2.x repositories and homes", () => {
   });
 
   it.each(upgradeSeeds(4))("leaves, after a crash at any change and a run, what a run without the crash leaves (seed %i)", { timeout: RUN_TIMEOUT * 4 }, async seed => {
-    const startedAt = Date.now();
     // Reuse one sandbox path across clean and crash runs so checkout-scoped settings hash to the exact same `row_digest`.
     // Run one uninstrumented pass first so content-keyed rule caches are warm before recording crash points.
     const sandbox = realpathSync(mkdtempSync(join(tmpdir(), "rerail-upgrade-path-")));
@@ -629,28 +631,25 @@ describe("rerail migrate over drawn 0.2.x repositories and homes", () => {
     mkdirSync(sandbox, { recursive: true });
     const clean = await planted(seed, "normal", sandbox);
     const { record } = await crashes(fs, () => migrated(clean), { reads: [clean.root, clean.home] });
-    // The fast tier tries a few points of each seed; the fuzz workflow tries every point (`all`) or a numeric cap,
-    // deterministically shuffled so early budget termination still covers every migration stage uniformly.
-    const rawCrashPoints = process.env.RERAIL_UPGRADE_CRASH_POINTS;
-    const every = rawCrashPoints === "all";
-    const parsedCap = rawCrashPoints !== undefined && /^\d+$/u.test(rawCrashPoints) && Number(rawCrashPoints) > 0
-      ? Number(rawCrashPoints)
-      : undefined;
+    // The fast tier tries a few points of each seed; the fuzz workflow tries every point (`all`), deterministically
+    // shuffled so a run cut short by the budget samples points across all stages, not only the earliest.
+    const every = process.env.RERAIL_UPGRADE_CRASH_POINTS === "all";
     const draw = random(seed * 7_919);
-    const allIndices = record.points.map((_, at) => at);
     const points = every
-      ? draw.shuffle(allIndices)
-      : parsedCap !== undefined
-        ? draw.shuffle(allIndices).slice(0, Math.min(parsedCap, allIndices.length))
-        : [...new Set(Array.from({ length: Math.min(4, record.points.length) }, () => draw.int(0, record.points.length - 1)))];
+      ? draw.shuffle(record.points.map((_, at) => at))
+      : [...new Set(Array.from({ length: Math.min(4, record.points.length) }, () => draw.int(0, record.points.length - 1)))];
     const rawBudget = process.env.RERAIL_UPGRADE_CRASH_BUDGET_MS;
     const budgetMs = rawBudget !== undefined && /^\d+$/u.test(rawBudget) && Number(rawBudget) > 0
       ? Number(rawBudget)
-      : RUN_TIMEOUT * 3;
-    const crashDeadline = startedAt + Math.min(budgetMs, RUN_TIMEOUT * 3);
+      : RUN_TIMEOUT * 2;
+    // Measure the crash-loop budget after warm-up and recording, capped at 2x RUN_TIMEOUT so an in-flight point has
+    // headroom before the 4x RUN_TIMEOUT test timeout.
+    const crashDeadline = Date.now() + Math.min(budgetMs, RUN_TIMEOUT * 2);
     const differing: string[] = [];
+    let tried = 0;
     for (let index = 0; index < points.length; index += 1) {
       if (index > 0 && Date.now() >= crashDeadline) break;
+      tried += 1;
       const at = points[index]!;
       removeFolderSync(sandbox);
       mkdirSync(sandbox, { recursive: true });
@@ -674,7 +673,7 @@ describe("rerail migrate over drawn 0.2.x repositories and homes", () => {
       }
       if (changes.length > 0) differing.push(`crash at ${record.points[at]}, then a run (pending: ${rerun.pending}): ${changes.join("; ").slice(0, 600)}`);
     }
-    expect(differing, `seed ${seed}`).toEqual([]);
+    expect(differing, `seed ${seed} (tried ${tried}/${points.length} crash points)`).toEqual([]);
   });
 });
 
