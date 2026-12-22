@@ -151,6 +151,15 @@ export async function hookEventDaemon(): Promise<DaemonState | undefined> {
   return state;
 }
 
+/**
+ * How a hook names its checkout `folder` to the daemon: `repository`, the folder's real path, and on Windows
+ * `spelling`, the folder as spelt, where the two differ.
+ */
+export function checkoutFields(folder: string, repository: string, platform: NodeJS.Platform = process.platform): { repository: string; spelling?: string } {
+  const spelling = resolve(folder);
+  return platform === "win32" && spelling !== repository ? { repository, spelling } : { repository };
+}
+
 /** Header a Rerail process, and the dashboard page, send the daemon's {@link DaemonState.accessToken} in. */
 export const DAEMON_ACCESS_HEADER = "x-rerail-access";
 /**

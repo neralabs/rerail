@@ -1,8 +1,10 @@
 import type { Agent, ClientRequest } from "node:http";
 import { realpath } from "node:fs/promises";
-import { resolve } from "node:path";
 import type { AdapterDelivery, AdapterEvent } from "../../engine/adapter-contract.js";
-import { DAEMON_ACCESS_HEADER, ENGINE_ANSWER_WAIT_MS, engineEndpointOf, recordedDaemonStatusForEvent, type DaemonState, type EngineEndpoint } from "../daemon-control.js";
+import {
+  checkoutFields, DAEMON_ACCESS_HEADER, ENGINE_ANSWER_WAIT_MS, engineEndpointOf, recordedDaemonStatusForEvent,
+  type DaemonMachine, type DaemonState, type EngineEndpoint,
+} from "../daemon-control.js";
 import { PROBE_TIMEOUT_MS } from "./daemon-waits.js";
 import { nodeHttp } from "./http.js";
 import {
@@ -113,24 +115,22 @@ interface HookRequest extends ReturnType<typeof postEngine> {
 
 /** The checkout travels as in a presentation query, including a mapped drive's spelling. */
 export async function hookHeader(state: Pick<DaemonState, "pid">, workspace: string, platform: NodeJS.Platform = process.platform): Promise<string> {
-  const repository = await realpath(workspace);
-  const fields = new URLSearchParams({ pid: String(state.pid), repository });
-  const spelling = resolve(workspace);
-  if (platform === "win32" && spelling !== repository) fields.set("spelling", spelling);
-  return fields.toString();
+  return new URLSearchParams({ pid: String(state.pid), ...checkoutFields(workspace, await realpath(workspace), platform) }).toString();
 }
 
 /**
  * Send only the headers until the daemon says to proceed (102) or that Rerail is off (204). A timeout or a refusal
  * here can use the ordinary lookup: no event has gone out. Once admitted, only the event's own answer ends the send.
  */
-export async function openHookRequest(state: DaemonState, workspace: string): Promise<HookRequest | false | undefined> {
+export async function openHookRequest(state: DaemonState, workspace: string, machine?: DaemonMachine): Promise<HookRequest | false | undefined> {
   // A failed proof falls back to a local start read, not another proof for the presentation request.
-  if (await recordedDaemonStatusForEvent(state) !== "alive") return undefined;
+  if (await recordedDaemonStatusForEvent(state, machine) !== "alive") return undefined;
   const endpoint = engineEndpointOf(state);
   const { Agent: HttpAgent } = nodeHttp();
   const agent = new HttpAgent({ keepAlive: true });
-  const headers = { [HOOK_START_HEADER]: await hookHeader(state, workspace), [EVENT_ANSWER_HEADER]: String(EVENT_ANSWER_WITH_UNACCEPTED_NOTE) };
+  const headers = {
+    [HOOK_START_HEADER]: await hookHeader(state, workspace, machine?.platform), [EVENT_ANSWER_HEADER]: String(EVENT_ANSWER_WITH_UNACCEPTED_NOTE),
+  };
   const { sent, answer } = postEngine(endpoint, { agent, headers }, EVENTS_PATH);
   const ready = Promise.withResolvers<number>();
   sent.once("information", info => ready.resolve(info.statusCode));

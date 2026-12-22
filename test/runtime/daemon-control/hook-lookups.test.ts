@@ -1,4 +1,6 @@
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { mkdir, mkdtemp, readFile, realpath, rename, symlink, writeFile } from "node:fs/promises";
+import { ClientRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -8,7 +10,7 @@ import {
   recordedDaemonStatusForEvent, runningDaemonEngineEndpoint, type DaemonState,
 } from "../../../src/runtime/daemon-control.js";
 import { HOOK_DAEMON_WAIT_MS } from "../../../src/runtime/daemon/daemon-waits.js";
-import { hookHeader } from "../../../src/runtime/daemon/engine-link.js";
+import { hookHeader, openHookRequest } from "../../../src/runtime/daemon/engine-link.js";
 import { fakeMachine } from "../../support/platform/daemon-machine.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 import { stubDaemonRequest } from "../support/daemon-request.js";
@@ -119,7 +121,28 @@ it("sends a Windows hook's folder as spelt beside its real path", async () => {
   const spelt = join(root, "spelt");
   await mkdir(repository);
   await symlink(repository, spelt, "junction");
-  const fields = (spelling?: string): string => new URLSearchParams({ pid: "7", repository, ...(spelling === undefined ? {} : { spelling }) }).toString();
-  expect(await hookHeader({ pid: 7 }, spelt, "linux")).toBe(fields());
-  expect(await hookHeader({ pid: 7 }, spelt, "win32")).toBe(fields(spelt));
+  const fields = async (platform: NodeJS.Platform) => Object.fromEntries(new URLSearchParams(await hookHeader({ pid: 7 }, spelt, platform)));
+  expect(await fields("linux")).toEqual({ pid: "7", repository });
+  expect(await fields("win32")).toEqual({ pid: "7", repository, spelling: spelt });
+});
+
+it("proves a Windows daemon's pipe before it opens the hook's start check request", async () => {
+  const pipe = "rerail-hook-start-order";
+  const { home, state } = await recordDaemon(`\\\\.\\pipe\\${pipe}`);
+  const steps: string[] = [];
+  const capabilityProof = async () => {
+    steps.push("proof");
+    return "proved" as const;
+  };
+  const opened = (message: unknown): void => {
+    const request = message instanceof Object && "request" in message ? message.request : undefined;
+    if (request instanceof ClientRequest) steps.push(`${request.method} ${request.path}`);
+  };
+  subscribe("http.client.request.created", opened);
+  try {
+    await openHookRequest(state, home, fakeMachine("win32", { kill: () => true, pipes: () => [pipe], capabilityProof }));
+  } finally {
+    unsubscribe("http.client.request.created", opened);
+  }
+  expect(steps).toEqual(["proof", "POST /events"]);
 });
