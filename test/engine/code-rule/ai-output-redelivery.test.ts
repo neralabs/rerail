@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, realpath, rename, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, realpath, rename, writeFile } from "node:fs/promises";
 import type * as FsPromises from "node:fs/promises";
 import type * as TimersPromises from "node:timers/promises";
 import { tmpdir } from "node:os";
@@ -452,6 +452,8 @@ describe("an edit checked again from disk after its check threw", () => {
     } finally {
       vi.restoreAllMocks();
       vi.mocked(realpath).mockReset();
+      vi.mocked(open).mockReset();
+      vi.mocked(lstat).mockReset();
       await enforcer.close();
     }
   }
@@ -460,6 +462,23 @@ describe("an edit checked again from disk after its check threw", () => {
   async function realpathOf(path: string, answer: () => Promise<string>): Promise<void> {
     const actual = await vi.importActual<typeof FsPromises>("node:fs/promises");
     vi.mocked(realpath).mockImplementation(async (asked, options) => String(asked) === path ? await answer() : await actual.realpath(asked, options));
+  }
+
+  /** Runs `change` once, as the check from disk looks at `path` again (`lstat`) after opening it. */
+  async function afterOpening(path: string, change: () => Promise<void>): Promise<void> {
+    const actual = await vi.importActual<typeof FsPromises>("node:fs/promises");
+    let opened = false;
+    vi.mocked(open).mockImplementation(async (asked, flags, mode) => {
+      opened ||= String(asked) === path;
+      return await actual.open(asked, flags, mode);
+    });
+    vi.mocked(lstat).mockImplementation(async (asked, options) => {
+      if (opened && String(asked) === path) {
+        opened = false;
+        await change();
+      }
+      return await actual.lstat(asked, options);
+    });
   }
 
   // Where names ignore case (Windows, and macOS by default) the realpath spells each name as the disk stores it, not as
@@ -485,10 +504,9 @@ describe("an edit checked again from disk after its check threw", () => {
             return;
           }
           const file = join(root, "src", "a.py");
-          await realpathOf(file, async () => {
+          await afterOpening(file, async () => {
             await writeFile(join(root, "src", "b.py"), "a = NEEDLE\n");
             await rename(join(root, "src", "b.py"), file);
-            return file;
           });
         });
         expect(queued).toEqual([]);
