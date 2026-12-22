@@ -860,6 +860,34 @@ describe("rerail install --root", () => {
     expect(text).not.toContain("not Rerail's");
   });
 
+  it.each([
+    ["keeping the data", [], "Kept your data in"],
+    ["removing everything", ["--delete-data"], "Deleted"],
+  ])("counts personal-rule, migration-backup, created-rule and pack-refresh folders as Rerail's, %s", async (_, flags, said) => {
+    const { context, packageRoot } = await fixture();
+    await runInstallCommand(["--root", packageRoot, "--agents", "claude-code"], context);
+    const folders = ["backups", "created-rules", "pack-refresh", "rules", "rules-conflicts", "rules-removed"];
+    for (const folder of folders) {
+      await mkdir(join(context.home, folder), { recursive: true });
+      await writeFile(join(context.home, folder, "entry.json"), "{}\n");
+    }
+    const output = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+
+    expect(await runInstallCommand(["--root", packageRoot, "--remove", ...flags], context)).toBe(0);
+
+    const text = output.mock.calls.join("");
+    expect(text).toContain(`${said} ${context.home}`);
+    expect(text).not.toContain("not Rerail's");
+    if (flags.length > 0) {
+      expect(existsSync(context.home)).toBe(false);
+    } else {
+      for (const folder of folders) {
+        expect(existsSync(join(context.home, folder)), folder).toBe(true);
+        expect(text).toContain(folder);
+      }
+    }
+  });
+
   // Set-up installs the GPU kernels package into the home's own npm prefix (decision 0651); a stopped install leaves its staging prefix beside it.
   it.each([
     ["keeping the data", [], "Kept your data in"],

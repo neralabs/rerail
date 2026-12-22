@@ -1,0 +1,22 @@
+{
+  "caught": [
+    {
+      "path": "src/daemon/poller.ts",
+      "content": "export class Poller {\n  #warned = false;\n\n  tick(error: Error): void {\n    if (this.#warned) return;\n    this.#warned = true;\n    process.stderr.write(`rerail: poll failed: ${error.message}\\n`);\n  }\n}\n"
+    },
+    {
+      "path": "src/runtime/runtime.ts",
+      "content": "export class Runtime {\n  readonly #controlErrors = new Set<string>();\n\n  #controlsUnread(cause: string): void {\n    if (this.#controlErrors.has(cause)) return;\n    this.#controlErrors.add(cause);\n    process.stderr.write(`rerail: could not read controls: ${cause}\\n`);\n  }\n}\n"
+    }
+  ],
+  "passed": [
+    {
+      "path": "src/daemon/poller.ts",
+      "content": "import { nameOnce } from \"../engine/storage/stored-list.js\";\n\nexport class Poller {\n  tick(file: string, error: Error): void {\n    nameOnce(process.stderr, { file, place: \"poll\" }, `rerail: poll failed: ${error.message}\\n`);\n  }\n}\n"
+    },
+    {
+      "path": "src/daemon/conn.ts",
+      "content": "export class Conn {\n  #closed = false;\n\n  close(): void {\n    if (this.#closed) return;\n    this.#closed = true;\n    process.stderr.write(\"rerail: connection closed\\n\");\n  }\n}\n"
+    }
+  ]
+}
