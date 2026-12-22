@@ -104,10 +104,11 @@ it.each(["a folder of its path became a link out of the checkout", "another file
           linkFolder(outside, join(root, "src"));
           return;
         }
+        // Windows refuses to rename a file over one a handle holds open, but Node's handles let the open file move away.
         const file = join(root, "src", "a.py");
         await afterOpening(file, async () => {
-          await writeFile(join(root, "src", "b.py"), "a = NEEDLE\n");
-          await rename(join(root, "src", "b.py"), file);
+          await rename(file, join(root, "src", "opened.py"));
+          await writeFile(file, "a = NEEDLE\n");
         });
       });
       expect(queued).toEqual([]);
