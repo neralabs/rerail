@@ -1,23 +1,27 @@
 /**
  * The `.rerail` part of a repository or touched-files audit, beside the native evaluation, whose findings and failures
- * join the audit's own record. A repository audit runs the checkout's active `.rerail` rules once, over the whole
- * checkout. A touched-files audit runs its file-local rules (`fileLocal`, decision 0795) over the files it was given
- * alone (`sourcePaths`): their findings in a file depend on that file only, so reading the rest of the checkout would
- * add nothing it reports. Its cross-file rules still run over the whole checkout, since a finding in a given file may
- * rest on any other. Each run has the runner's default deadline (`rr-budgets.ts`), not the edit runs' shorter one: no
- * agent waits for a scan, and a large repository's run takes minutes (the Django rules: 251 s over edx-platform on 16
- * threads). Past a budget, only that run's rules fail.
+ * join the audit's own record. A repository audit partitions the checkout's active `.rerail` rules by pack and language
+ * into bounded chunks and runs each chunk sequentially in its own child process, so native arenas and batch state are
+ * reclaimed between chunks. A touched-files audit runs its file-local rules (`fileLocal`, decision 0795) over the files
+ * it was given alone (`sourcePaths`), partitioned the same way, followed by its cross-file rules over the whole
+ * checkout. Each chunk has the runner's default deadline (`rr-budgets.ts`) and turn wait, so total audit wall time
+ * scales with chunk count. Past a run's deadline or memory budget, only that chunk's rules fail; if a chunk does not
+ * get a turn within its wait, it and every remaining chunk fail as waited.
  */
 import type { AuditFailure, RepositoryAuditRuleProvenance } from "../audit/audit.js";
 import { folderContains } from "../catalog/repository-model.js";
 import type { CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
+import { compareDeterministicStrings } from "../stable-json.js";
 import { turnWaitMs } from "./rr-budgets.js";
 import { rrRunOptions, rrRunPolicies, type RrRun, type RrSourceGap } from "./rr-runner.js";
 import { leftRun, PROCESS_SLOTS, type RrRunEnd, type RrRunSlots } from "./rr-run-slots.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { insideAny } from "./rr-rule-scope.js";
 import { rrRunFailures, rrSourceGapFailures, rrStoppedFailures, rrViolations } from "./rr-violations.js";
+
+/** Maximum `.rerail` policy documents carried by one audit child process (a single multi-document rule is never split). */
+export const MAX_AUDIT_PART_DOCUMENTS = 40;
 
 /** What an audit's `.rerail` run adds to the audit. */
 export interface RrAuditResults {
@@ -41,7 +45,7 @@ function isOn(rule: RerailRuleEntry): boolean {
   return rule.placement.some(entry => entry.mode !== null);
 }
 
-/** One run of the audit: some of its rules, over the files it reads (`sourcePaths`; undefined: the whole checkout). */
+/** One run of the audit: a bounded chunk of rules over the files it reads (`sourcePaths`; undefined: the whole checkout). */
 class AuditPart {
   readonly placed: readonly RerailRuleEntry[];
   readonly sourcePaths: readonly string[] | undefined;
@@ -49,7 +53,6 @@ class AuditPart {
   rules: readonly RerailRuleEntry[] = [];
   /** A failure for each rule left out because a file of it changed (`rr-rule-files.ts`). */
   changed: readonly AuditFailure[] = [];
-  outcome: Promise<RrRunEnd> | undefined;
 
   constructor(placed: readonly RerailRuleEntry[], sourcePaths: readonly string[] | undefined) {
     this.placed = placed;
@@ -57,14 +60,67 @@ class AuditPart {
   }
 }
 
+/** Rules sharing one pack and language set before chunking. */
+interface RuleBucket {
+  readonly pack: string;
+  readonly languages: string;
+  readonly rules: RerailRuleEntry[];
+}
+
+/** Distinct languages a rule's documents read, sorted deterministically (`null` as empty). */
+function ruleLanguagesKey(rule: RerailRuleEntry): string {
+  return [...new Set(rule.documents.map(document => document.language ?? ""))].sort(compareDeterministicStrings).join("\0");
+}
+
+/**
+ * Partitions `rules` by pack and language set, sorted deterministically, and splits each bucket into bounded chunks of
+ * at most `maxDocuments` policy documents while keeping each rule atomic and preserving input order within each bucket.
+ */
+function partitionParts(
+  rules: readonly RerailRuleEntry[],
+  sourcePaths: readonly string[] | undefined,
+  maxDocuments: number = MAX_AUDIT_PART_DOCUMENTS,
+): AuditPart[] {
+  const buckets = new Map<string, RuleBucket>();
+  for (const rule of rules) {
+    const pack = rule.provenance.source.packId ?? "";
+    const languages = ruleLanguagesKey(rule);
+    const key = `${pack}\x1f${languages}`;
+    const bucket = buckets.get(key);
+    if (bucket === undefined) buckets.set(key, { pack, languages, rules: [rule] });
+    else bucket.rules.push(rule);
+  }
+  const ordered = [...buckets.values()].sort(
+    (left, right) => compareDeterministicStrings(left.pack, right.pack) || compareDeterministicStrings(left.languages, right.languages),
+  );
+  const parts: AuditPart[] = [];
+  for (const bucket of ordered) {
+    let chunk: RerailRuleEntry[] = [];
+    let documents = 0;
+    for (const rule of bucket.rules) {
+      const count = Math.max(1, rule.documents.length);
+      if (chunk.length > 0 && documents + count > maxDocuments) {
+        parts.push(new AuditPart(chunk, sourcePaths));
+        chunk = [];
+        documents = 0;
+      }
+      chunk.push(rule);
+      documents += count;
+    }
+    if (chunk.length > 0) parts.push(new AuditPart(chunk, sourcePaths));
+  }
+  return parts;
+}
+
 export class RrAuditRun {
   readonly #request: RrAuditRequest;
   /** The rules on somewhere in the checkout: what the audit carries. */
   readonly #placed: readonly RerailRuleEntry[];
-  /** Its runs, each of some of those rules: the file-local ones of a touched-files audit first. */
+  /** Its runs, partitioned by pack and language into bounded chunks: the file-local ones of a touched-files audit first. */
   readonly #parts: readonly AuditPart[];
   readonly #slots: RrRunSlots;
   readonly #controller = new AbortController();
+  #running: Promise<readonly RrRunEnd[]> | undefined;
 
   constructor(request: RrAuditRequest, slots: RrRunSlots = PROCESS_SLOTS) {
     this.#request = request;
@@ -72,11 +128,11 @@ export class RrAuditRun {
     this.#slots = slots;
     const { paths } = request;
     this.#parts = paths === undefined
-      ? [new AuditPart(this.#placed, undefined)]
+      ? partitionParts(this.#placed, undefined)
       : [
-          new AuditPart(this.#placed.filter(rule => rule.fileLocal === true), paths),
-          new AuditPart(this.#placed.filter(rule => rule.fileLocal !== true), undefined),
-        ].filter(part => part.placed.length > 0);
+          ...partitionParts(this.#placed.filter(rule => rule.fileLocal === true), paths),
+          ...partitionParts(this.#placed.filter(rule => rule.fileLocal !== true), undefined),
+        ];
   }
 
   /** Whether the audit carries no `.rerail` rule. */
@@ -90,14 +146,29 @@ export class RrAuditRun {
   }
 
   /**
-   * Asks for each run's turn, once only; a run's child starts with its rules left to run then, and none starts
-   * without. Each waits for its turn no longer than its deadline (`turnWaitMs`, decision 0781).
+   * Starts the audit's parts sequentially through the slot queue, once only; each part's child starts with its rules
+   * left to run when its turn comes, and waits no longer than its deadline (`turnWaitMs`, decision 0781) once the
+   * preceding part ends. If a part's turn does not come within its wait, it and every remaining part settle `waited`.
    */
   start(): void {
+    this.#running ??= this.#runParts();
+  }
+
+  /** Runs each part in order so one child exits and releases its memory before the next starts. */
+  async #runParts(): Promise<readonly RrRunEnd[]> {
+    const outcomes: RrRunEnd[] = [];
     for (const part of this.#parts) {
-      part.outcome ??= this.#slots.run({ signal: this.#controller.signal, waitMs: turnWaitMs(), start: () => this.#run(part) })
+      const outcome = await this.#slots.run({ signal: this.#controller.signal, waitMs: turnWaitMs(), start: () => this.#run(part) })
         .catch((error: unknown): RrRunEnd => ({ status: "failed", message: String(error) }));
+      outcomes.push(outcome);
+      if (leftRun(outcome)) break;
+      if (outcome.status === "waited") {
+        // The pool was busy for a full turn wait: reuse that waited outcome for remaining parts without waiting again.
+        while (outcomes.length < this.#parts.length) outcomes.push(outcome);
+        break;
+      }
     }
+    return outcomes;
   }
 
   /**
@@ -128,15 +199,19 @@ export class RrAuditRun {
    */
   async results(): Promise<RrAuditResults> {
     this.start();
-    const outcomes = await Promise.all(this.#parts.map(part => part.outcome!));
+    const outcomes = await this.#running!;
     const violations: CodeRuleViolation[] = [];
     const failures: AuditFailure[] = [];
     const sourceGaps = new Map<string, RrSourceGap>();
+    let loggedWaited = false;
     for (const [index, part] of this.#parts.entries()) {
       const outcome = outcomes[index]!;
       if (leftRun(outcome)) throw new Error("The .rerail run was stopped: its session closed");
       if (outcome.status === "waited") {
-        process.stderr.write(`rerail: .rerail: ${this.#request.root}: an audit's run waited ${Math.round(outcome.waitedMs / 1000)} s behind ${outcome.behind} .rerail runs, its whole wait of ${outcome.waitMs} ms (its deadline): it was not run\n`);
+        if (!loggedWaited) {
+          loggedWaited = true;
+          process.stderr.write(`rerail: .rerail: ${this.#request.root}: an audit's run waited ${Math.round(outcome.waitedMs / 1000)} s behind ${outcome.behind} .rerail runs, its whole wait of ${outcome.waitMs} ms (its deadline): it was not run\n`);
+        }
         failures.push(...rrStoppedFailures(outcome, part.placed));
       } else if (outcome.status !== "completed") {
         failures.push(...part.changed, ...rrStoppedFailures(outcome, part.rules));
