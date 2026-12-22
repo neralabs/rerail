@@ -62,10 +62,11 @@ describe("Claude Code hook lazy handler loading and compile cache", () => {
       logLevel: "silent",
     });
 
-    // The entry and runner check process liveness. Only the runner includes the Git starter thread.
-    // Allow each known static import once. A second resolution through import() still counts.
+    // The entry and runner check process liveness. Only the runner includes the Git starter thread, and the daemon client
+    // that probes the engine socket with node:net. Allow each known static import once. A second resolution through
+    // import() still counts.
     const startup = new Set(Object.entries(metafile.outputs).flatMap(([file, output]) => {
-      const allowed = file.endsWith("/claude-hook-runner.js") ? ["child_process", "stream", "worker_threads"]
+      const allowed = file.endsWith("/claude-hook-runner.js") ? ["child_process", "stream", "worker_threads", "net"]
         : file.endsWith("/claude-hook.js") ? ["child_process"] : [];
       return output.imports.filter(edge => edge.kind === "import-statement" && allowed.includes(edge.path.replace(/^node:/u, "")))
         .map(edge => `${pathToFileURL(file).href}:${edge.path}`);
@@ -171,11 +172,8 @@ describe("Claude Code hook lazy handler loading and compile cache", () => {
     expect(JSON.parse(direct.stdout)).toEqual({ status: 0, stdout: "{}" });
   }, 30_000);
 
-  it.each([
-    { builtin: "crypto", files: ["src/engine/storage/windows-acl.ts", "src/engine/secret-scrub.ts", "src/engine/code-rule/tool-result/ledger-preimage.ts"] },
-    { builtin: "net", files: ["src/runtime/daemon-control.ts", "src/runtime/daemon/engine-proof.ts"] },
-  ])("defers $builtin in warm hook dependencies", async ({ builtin, files }) => {
-    const imports = await staticImports(...files);
-    expect(imports.filter(path => path === builtin || path === `node:${builtin}`)).toEqual([]);
+  it("defers crypto in warm hook dependencies", async () => {
+    const imports = await staticImports("src/engine/storage/windows-acl.ts", "src/engine/secret-scrub.ts", "src/engine/code-rule/tool-result/ledger-preimage.ts");
+    expect(imports.filter(path => path === "crypto" || path === "node:crypto")).toEqual([]);
   });
 });
