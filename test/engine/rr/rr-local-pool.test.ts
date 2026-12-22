@@ -241,13 +241,26 @@ describe("RrLocalPool", () => {
     expect(pool.measuredWallMs(["/a.rerail"], {})).toBeUndefined();
   });
 
-  it("gives cold policy compiles and checks queued behind them the cold deadline, then uses the warm deadline once compiled", async () => {
+  it("gives cold policy compiles and warm checks queued behind running or queued cold compiles the cold deadline, and invalidates on fingerprint edits", async () => {
     vi.useFakeTimers();
-    const coldGate = Promise.withResolvers<RrRunOutcome>();
+    const gates = new Map<string, PromiseWithResolvers<RrRunOutcome>>();
+    const gate = (key: string): PromiseWithResolvers<RrRunOutcome> => {
+      const created = Promise.withResolvers<RrRunOutcome>();
+      gates.set(key, created);
+      return created;
+    };
     const workers: FakeWorker[] = [];
     const pool = new RrLocalPool(
       () => {
-        const worker = makeWorker(async (_root, _policies, inputFiles) => (inputFiles?.length === 0 ? await coldGate.promise : OK));
+        const worker = makeWorker(async (_root, policies, inputFiles) => {
+          const key = `${policies[0]}:${inputFiles?.join(",") ?? ""}`;
+          const pending = gates.get(key);
+          if (pending !== undefined) {
+            gates.delete(key);
+            return await pending.promise;
+          }
+          return OK;
+        });
         workers.push(worker);
         return worker.session;
       },
@@ -258,17 +271,48 @@ describe("RrLocalPool", () => {
     );
     pool.hold();
     try {
-      const warming = pool.warm({ root: "/repo", policies: ["/py.rerail"], options: {} });
-      const queued = pool.run({ root: "/repo", policies: ["/py.rerail"], options: {}, inputFiles: ["app/checks.py"] });
-      // Past the warm 1 s deadline, the queued check is still waiting behind the cold compile rather than timing out.
+      // 1. Warm set A at fingerprint "v1": cold compile gets 5 s, warm measurement gets 1 s.
+      await pool.warm({ root: "/repo", policies: ["/a.rerail"], options: {}, policyFingerprint: "v1" });
+      expect(pool.measuredWallMs(["/a.rerail"], {}, "v1")).toBe(OK.wallMs);
+
+      // 2. Warm check for compiled A queued behind a running cold compile of B does not time out at the 1 s warm deadline.
+      const coldBGate = gate("/b.rerail:b.py");
+      const coldB = pool.run({ root: "/repo", policies: ["/b.rerail"], options: {}, inputFiles: ["b.py"] });
+      const warmBehindRunningCold = pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, policyFingerprint: "v1", inputFiles: ["a1.ts"] });
       await vi.advanceTimersByTimeAsync(2_000);
-      coldGate.resolve({ ...OK, wallMs: 2_000 });
-      expect(await queued).toEqual(OK);
-      await warming;
+      coldBGate.resolve({ ...OK, wallMs: 2_000 });
+      expect(await coldB).toEqual({ ...OK, wallMs: 2_000 });
+      expect(await warmBehindRunningCold).toEqual(OK);
+
+      // 3. Warm check for compiled A queued behind a *queued* cold compile of C (while worker runs warm A) also gets the cold wait.
+      const warmAGate = gate("/a.rerail:a2.ts");
+      const coldCGate = gate("/c.rerail:c.py");
+      const runningWarmA = pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, policyFingerprint: "v1", inputFiles: ["a2.ts"] });
+      const queuedColdC = pool.run({ root: "/repo", policies: ["/c.rerail"], options: {}, inputFiles: ["c.py"] });
+      const warmBehindQueuedCold = pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, policyFingerprint: "v1", inputFiles: ["a3.ts"] });
+      warmAGate.resolve(OK);
+      await vi.advanceTimersByTimeAsync(2_000);
+      coldCGate.resolve({ ...OK, wallMs: 2_000 });
+      expect(await runningWarmA).toEqual(OK);
+      expect(await queuedColdC).toEqual({ ...OK, wallMs: 2_000 });
+      expect(await warmBehindQueuedCold).toEqual(OK);
+
+      // 4. Editing A's content at the same path changes its fingerprint: invalidates measurement and gets the cold 5 s deadline again.
+      expect(pool.measuredWallMs(["/a.rerail"], {}, "v2")).toBeUndefined();
+      expect(await pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, policyFingerprint: "v2", inputFiles: ["a4.ts"] })).toEqual(OK);
+      expect(await pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, policyFingerprint: "v2", inputFiles: ["a5.ts"] })).toEqual(OK);
+
       expect(workers).toHaveLength(1);
-      expect(workers[0]!.calls.map(call => ({ inputFiles: call.inputFiles, deadlineMs: call.deadlineMs }))).toEqual([
-        { inputFiles: [], deadlineMs: 5_000 },
-        { inputFiles: ["app/checks.py"], deadlineMs: 1_000 },
+      expect(workers[0]!.calls.map(call => ({ policies: call.policies, inputFiles: call.inputFiles, deadlineMs: call.deadlineMs }))).toEqual([
+        { policies: ["/a.rerail"], inputFiles: [], deadlineMs: 5_000 },
+        { policies: ["/a.rerail"], inputFiles: [], deadlineMs: 1_000 },
+        { policies: ["/b.rerail"], inputFiles: ["b.py"], deadlineMs: 5_000 },
+        { policies: ["/a.rerail"], inputFiles: ["a1.ts"], deadlineMs: 1_000 },
+        { policies: ["/a.rerail"], inputFiles: ["a2.ts"], deadlineMs: 1_000 },
+        { policies: ["/c.rerail"], inputFiles: ["c.py"], deadlineMs: 5_000 },
+        { policies: ["/a.rerail"], inputFiles: ["a3.ts"], deadlineMs: 1_000 },
+        { policies: ["/a.rerail"], inputFiles: ["a4.ts"], deadlineMs: 5_000 },
+        { policies: ["/a.rerail"], inputFiles: ["a5.ts"], deadlineMs: 1_000 },
       ]);
     } finally {
       await pool.release();

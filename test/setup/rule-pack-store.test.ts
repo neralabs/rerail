@@ -386,6 +386,14 @@ describe("installPackVersions", { timeout: COMPILING_TIMEOUT_MS }, () => {
     const upgradeStore = { ...copiesStore(freshHome, { "0.1.2": FITS }), coreVersion: "0.3.5" };
     expect(await installPackVersions([typescriptAt("0.1.2")], upgradeStore)).toBeUndefined();
     expect(installedPackRefreshPending(freshHome, "0.3.5")).toBe(true);
+
+    // A failed receipt write is best-effort and never turns a successful install into an error.
+    const blockedHome = temporaryHome();
+    writeFileSync(join(blockedHome, "pack-refresh"), "not-a-directory");
+    const blockedStore = { ...copiesStore(blockedHome, { "0.1.1": FITS }), coreVersion: "0.3.4" };
+    expect(await installPackVersions([typescriptAt("0.1.1")], blockedStore)).toBeUndefined();
+    expect(loadRuleCatalog(blockedHome).packs.get("typescript")?.version).toBe("0.1.1");
+    expect(installedPackRefreshPending(blockedHome, "0.3.4")).toBe(true);
   });
 
   it("installs nothing when every pack named is installed at that version", async () => {

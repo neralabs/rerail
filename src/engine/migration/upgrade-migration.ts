@@ -26,6 +26,9 @@ import { RERAIL_DATABASE_FILE, type RerailDatabase } from "../storage/database.j
 /** The schema id of `rerail migrate --json`'s document. */
 export const MIGRATE_SCHEMA = "rerail.migrate/1";
 
+/** In the Rerail home: backups written before `rerail migrate` changes files or the database. */
+export const MIGRATE_BACKUPS_FOLDER = "backups";
+
 /**
  * The steps, in the order they run. This machine's own first: the rules an earlier Rerail kept in its database become
  * files in the Rerail home (`personal-rules`), which Rerail also does on its own at its first run after an update
@@ -35,9 +38,6 @@ export const MIGRATE_SCHEMA = "rerail.migrate/1";
  * configuration moves into `.rerail/rerail.json` last (`configuration`): it is the one step a release before 0.3.0
  * cannot follow, since it reads packs from `.rerail/packs.json` alone.
  */
-/** In the Rerail home: backups written before `rerail migrate` changes files or the database. */
-export const MIGRATE_BACKUPS_FOLDER = "backups";
-
 export const UPGRADE_STEP_ORDER = ["personal-rules", "custom-rules", "repository-packs", "rule-syntax", "configuration"] as const;
 
 export type UpgradeStepId = (typeof UPGRADE_STEP_ORDER)[number];

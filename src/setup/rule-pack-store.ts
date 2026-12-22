@@ -898,7 +898,11 @@ async function installChecked(
       // Packs freshly installed into an empty store already fit this core: record the receipt so the next command
       // does not re-query npm (or stall offline, #633) trying to refresh packs this core just installed.
       if (before.size === 0 && expected.length > 0) {
-        await recordInstalledPackRefresh(home, store.coreVersion ?? managedCoreVersion(home));
+        try {
+          await recordInstalledPackRefresh(home, store.coreVersion ?? managedCoreVersion(home));
+        } catch {
+          // Best-effort: without the receipt, the next command refreshes again rather than failing an install that succeeded.
+        }
       }
       return { installed: expected, merged: removedMerged };
     }

@@ -21,6 +21,8 @@ export interface RrLocalRequest {
   readonly root: string;
   readonly policies: readonly string[];
   readonly options: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  /** Content fingerprint of the policy files and their includes; distinguishes edited rules at the same paths. */
+  readonly policyFingerprint?: string | undefined;
   readonly inputFiles: readonly string[];
   readonly signal?: AbortSignal | undefined;
 }
@@ -40,8 +42,8 @@ class LocalWorker implements PoolMember {
   busy = false;
   /** Whether the run currently executing on this worker is compiling an uncached policy set cold. */
   cold = false;
-  /** Policy keys this worker has already compiled and kept hot in its `RrSession`. */
-  // not checkout-keyed: policy-set keys (policies + options), shared across checkouts
+  /** Policy-set keys (paths, options, and content fingerprint when supplied) this worker has completed a run for. */
+  // not checkout-keyed: policy-set keys (policies + options + content fingerprint), shared across checkouts
   readonly compiledPolicies = new Set<string>();
 
   constructor(
@@ -86,12 +88,15 @@ interface QueuedLocal {
   readonly cleanup: () => void;
 }
 
-/** Stable key identifying a file-local policy set and its option values. */
+/** Stable key identifying a file-local policy set, its option values, and its content fingerprint when supplied. */
 function policySetKey(
   policies: readonly string[],
   options: Readonly<Record<string, Readonly<Record<string, unknown>>>>,
+  policyFingerprint?: string,
 ): string {
-  return JSON.stringify([policies, options]);
+  return policyFingerprint === undefined
+    ? JSON.stringify([policies, options])
+    : JSON.stringify([policies, options, policyFingerprint]);
 }
 
 /** The pool of 1-thread resident workers for file-local `.rerail` checks. */
@@ -171,8 +176,9 @@ export class RrLocalPool {
   measuredWallMs(
     policies: readonly string[],
     options: Readonly<Record<string, Readonly<Record<string, unknown>>>>,
+    policyFingerprint?: string,
   ): number | undefined {
-    return this.#measured.get(policySetKey(policies, options));
+    return this.#measured.get(policySetKey(policies, options, policyFingerprint));
   }
 
   /**
@@ -183,7 +189,7 @@ export class RrLocalPool {
    */
   warm(request: Omit<RrLocalRequest, "inputFiles" | "signal">): Promise<void> {
     if (request.policies.length === 0) return Promise.resolve();
-    const policyKey = policySetKey(request.policies, request.options);
+    const policyKey = policySetKey(request.policies, request.options, request.policyFingerprint);
     if (this.#measured.has(policyKey)) return Promise.resolve();
     const existing = this.#warming.get(policyKey);
     if (existing !== undefined) return existing.promise;
@@ -233,7 +239,7 @@ export class RrLocalPool {
    */
   run(request: RrLocalRequest): Promise<RrLocalOutcome> {
     if (request.signal?.aborted === true) return Promise.resolve(LEFT_RUN);
-    const policyKey = policySetKey(request.policies, request.options);
+    const policyKey = policySetKey(request.policies, request.options, request.policyFingerprint);
     const acquired = this.#acquireWorker(policyKey);
     if ("failed" in acquired) return Promise.resolve({ status: "failed", message: acquired.failed });
     if (acquired.worker !== undefined) return this.#execute(acquired.worker, request, policyKey);
