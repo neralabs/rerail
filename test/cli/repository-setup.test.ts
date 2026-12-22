@@ -70,7 +70,10 @@ describe("set-up and the repository's own lint config", { timeout: SETUP_TIMEOUT
     expect(asked.text()).not.toContain(TSLINT_COMMENT);
 
     const starts: ReturnType<typeof rulesOf>[] = [];
-    const requested = onPreparationRequest(() => starts.push(rulesOf(setup, [TYPE_DEFINITIONS, TSLINT_COMMENT, TS_COMMENT])));
+    // The pack's own request comes first, before the repository has settings; the checkout's comes after they are written.
+    const requested = onPreparationRequest(folder => {
+      if (folder !== undefined) starts.push(rulesOf(setup, [TYPE_DEFINITIONS, TSLINT_COMMENT, TS_COMMENT]));
+    });
     try {
       await runSetup(agentIo(), request(setup, environment, { answer: "start", repo: setup.repo, packs: TYPESCRIPT }));
       await prepareRequestedPrograms(setup.databasePath);

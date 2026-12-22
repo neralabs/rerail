@@ -312,7 +312,9 @@ describe("a session's .rerail runs of one checkout", () => {
     child.kill = () => child.emit("close", 0, null);
     child.send = message => child.emit("request", message);
     // The worker runs its inputs in series. One cold check fits Stop, but checking every dialect first does not.
+    const asked = Promise.withResolvers<void>();
     child.on("request", (request: RrSessionRequest) => {
+      asked.resolve();
       const answer = (value: unknown) => child.emit("message", { id: request.id, ok: true, value });
       if (!("run" in request)) return answer(false);
       const files = request.run.inputFiles!.length;
@@ -330,6 +332,8 @@ describe("a session's .rerail runs of one checkout", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       void runs.gather([{ path, language: "typescript", previousText: "", generatedText }], 1, "touched-files", "steer", "session");
+      // The shared preparation fails as the engine ends: the edit goes on to its worker, which prepares its own copy.
+      await asked.promise;
       const stop = runs.settleUnwaited();
       await vi.advanceTimersByTimeAsync(15_000);
       expect(delivered).toEqual(ids);

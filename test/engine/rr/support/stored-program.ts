@@ -11,11 +11,11 @@ import { defaultRerailHome } from "../../../../src/engine/storage/rerail-home.js
 export { prepareRequestedPrograms } from "../../../../src/engine/rr/programs/rr-checkout-programs.js";
 export { requestPreparation } from "../../../../src/engine/rr/programs/rr-preparation-requests.js";
 
-/** Calls `seen` as each preparation request lands, before it is left: what a running daemon, which reads it then, prepares. */
-export function onPreparationRequest(seen: () => void): MockInstance<typeof requests.requestPreparation> {
+/** Calls `seen` with each request's checkout as the request lands, before it is left: a running daemon reads it then. */
+export function onPreparationRequest(seen: (folder: string | undefined) => void): MockInstance<typeof requests.requestPreparation> {
   const leave = requests.requestPreparation;
   return vi.spyOn(requests, "requestPreparation").mockImplementation((home, folder) => {
-    seen();
+    seen(folder);
     leave(home, folder);
   });
 }

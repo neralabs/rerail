@@ -28,7 +28,7 @@ export interface LocalProgram {
   readonly files?: readonly RerailRuleFile[] | undefined;
   /** Keep rule boundaries: a rule's documents, options and library inputs must stay together when split. */
   readonly rules?: readonly LocalRule[];
-  /** Who asks for this selection (`programGroup`): a refusal is kept per group, never in the key. */
+  /** Who asks for this selection (`groupName`): a refusal is kept per group, and the group is no part of the key. */
   readonly group?: string | undefined;
 }
 

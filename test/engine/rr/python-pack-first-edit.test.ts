@@ -117,10 +117,20 @@ async function openBeforeEdit(runs: CheckoutRerailRuns, pool: RrLocalPool, root:
   return profiled ? reports() : [];
 }
 
+/** A worker report's decision that it compiled a program rather than read one. */
+const compiled = (line: string): boolean => line === "  - prepared" || line.startsWith("  - prepared,");
+
 // A private preparation can itself be followed by a store read. Check both decisions in every worker report.
 function expectStoredRead(decisions: string[]): void {
-  expect(decisions.filter(line => line === "  - prepared" || line.startsWith("  - prepared,"))).toEqual([]);
+  expect(decisions.filter(compiled)).toEqual([]);
   expect(decisions.some(line => line.startsWith("  - read from the store:"))).toBe(true);
+}
+
+/** How many of the workers' engine runs at `root` (`workers`) compiled a program: each run writes its own report. */
+function compilingRuns(root: string): number {
+  const folder = join(root, "reports");
+  return readdirSync(folder, { recursive: true, encoding: "utf8" }).filter(name => name.endsWith("profile.txt"))
+    .filter(name => readFileSync(join(folder, name), "utf8").split("\n").some(compiled)).length;
 }
 
 function checkout(root: string, catalogs: CheckoutCatalogs, pool: RrLocalPool, opening: boolean, watched = expected) {
@@ -150,7 +160,7 @@ it("waits for the daemon's preparation of the installed pack and reads it on the
   const root = mkdtempSync(join(home, "checkout-"));
   setUpTestRepository(root, { packs: ["python"] });
   const catalogs = new CheckoutCatalogs();
-  const { pool, reports } = workers(root);
+  const { pool } = workers(root);
   const { runs, edit } = checkout(root, catalogs, pool, true);
   const release = Promise.withResolvers<void>();
   const child = childProcess.runChild;
@@ -177,8 +187,8 @@ it("waits for the daemon's preparation of the installed pack and reads it on the
     await Promise.race([asked.promise, first]);
     release.resolve();
     expect(await first).toEqual(expected);
-    const privately = reports().filter(line => line === "  - prepared" || line.startsWith("  - prepared,")).length;
-    expect([shared, privately]).toEqual([1, 0]);
+    // One preparation of the program: the daemon's, which the edit waited for, and none in a worker beside it.
+    expect([shared, compilingRuns(root)]).toEqual([1, 0]);
   } finally {
     release.resolve();
     await Promise.allSettled([preparing, first]);
@@ -326,11 +336,13 @@ it.each(["bad.py", "test_bad.py", "__init__.py", "bad.pyi", "reused.py", "config
           await first.runs.close();
         }
       }
-      if (name === "configured.py" || name === "upgraded.py") await openBeforeEdit(runs, pool, root, reports);
+      let opening: string[] = [];
+      if (name === "configured.py" || name === "upgraded.py") opening = await openBeforeEdit(runs, pool, root, reports);
       else await runs.open();
       const findings = name === "configured.py" ? [...expected, "ruff-c901-complex-structure"].sort() : expected;
       expect(await edit(`app/${name}`, source)).toEqual(name.endsWith(".pyi") ? ["ruff-e722-bare-except", "ruff-pyi010-non-empty-stub-body"] : findings);
-      expectStoredRead(reports());
+      // The opening measures the stored program, so the edit can find it already open in the worker.
+      expectStoredRead([...opening, ...reports()]);
       if (name === "configured.py") {
         const images = join(home, "rr-programs");
         expect(stored().some(([key]) => ["0", "1"].every(side => existsSync(join(images, key, side, "digest"))))).toBe(true);
