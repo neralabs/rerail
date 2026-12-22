@@ -1,13 +1,14 @@
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { leaveUntaken, PACKAGE_ROOT, UNTAKEN_EVENTS_DIR, UNTAKEN_WATCH_MARK } from "../../../src/engine/index.js";
 import {
-  DAEMON_STATE_FILE, daemonLeftEventUntaken, lookupDaemon,
+  DAEMON_STATE_FILE, daemonLeftEventUntaken, hookAddress, lookupDaemon,
   recordedDaemonStatusForEvent, runningDaemonEngineEndpoint, type DaemonState,
 } from "../../../src/runtime/daemon-control.js";
 import { HOOK_DAEMON_WAIT_MS } from "../../../src/runtime/daemon/daemon-waits.js";
+import { hookHeader } from "../../../src/runtime/daemon/engine-link.js";
 import { fakeMachine } from "../../support/platform/daemon-machine.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 import { stubDaemonRequest } from "../support/daemon-request.js";
@@ -85,4 +86,22 @@ it("reads no daemon.json before an untaken event arrives, then finds the event o
   await leaveUntaken(home, state.pid, "{}", Date.now());
   expect(await daemonLeftEventUntaken(machine)).toEqual(state);
   expect(vi.mocked(readFile)).toHaveBeenCalledTimes(1);
+});
+
+it("gives a Windows daemon's record a hook address with no socket file to stat", () => {
+  const record = { url: "http://127.0.0.1:4737/", kernelSocketPath: "\\\\.\\pipe\\rerail-hook-address", pid: process.pid, startedAt: 1, packageRoot: PACKAGE_ROOT };
+  expect(hookAddress(record, "linux")).toBeUndefined();
+  expect(hookAddress(record, "win32")).toHaveLength(64);
+});
+
+it("sends a Windows hook's folder as spelt beside its real path", async () => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "rerail-hook-header-")));
+  homes.push(root);
+  const repository = join(root, "repository");
+  const spelt = join(root, "spelt");
+  await mkdir(repository);
+  await symlink(repository, spelt, "junction");
+  const fields = (spelling?: string): string => new URLSearchParams({ pid: "7", repository, ...(spelling === undefined ? {} : { spelling }) }).toString();
+  expect(await hookHeader({ pid: 7 }, spelt, "linux")).toBe(fields());
+  expect(await hookHeader({ pid: 7 }, spelt, "win32")).toBe(fields(spelt));
 });

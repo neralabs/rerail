@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { createServer as createHttpServer, type Server, ServerResponse } from "node:http";
+import { createServer as createHttpServer, type IncomingMessage, type Server, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -11,7 +11,7 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { type AdapterDelivery, codeRuleSchema, conflictNote, defaultRerailDatabasePath, type RerailEventLoop, sessionStartNote } from "../../../src/engine/index.js";
-import { RerailRuntime, SqliteSessionReader } from "../../../src/runtime/index.js";
+import { DAEMON_ACCESS_HEADER, RerailRuntime, SqliteSessionReader } from "../../../src/runtime/index.js";
 import { claudeHookOutput, handleClaudeEvent } from "../../../src/hosts/claude/claude-hook-adapter.js";
 import { runClaudeHook } from "../../../src/hosts/claude/claude-hook.js";
 import { bindSteerReceipt, type HookInput, type HookOptions } from "../../../src/harness/index.js";
@@ -257,28 +257,37 @@ describe("Claude Code hook with a daemon that misses its health probe", () => {
     }
   }
 
+  /** The daemon's own refusal of the start check as it arrives: 401 without the capability, 400 for a header it cannot read. */
+  const refusedStartCheck = (status: 400 | 401) => (incoming: IncomingMessage): void => {
+    if (incoming.headers["x-rerail-hook-start"] === undefined) return;
+    if (status === 401) delete incoming.headers[DAEMON_ACCESS_HEADER];
+    else incoming.headers["x-rerail-hook-start"] = "";
+  };
+
   it.each([
-    { when: "the daemon record has no hookAddress", older: true, first: "GET /api/presentation" },
-    { when: "the start check times out before the 102", older: false, first: "POST /events" },
-  ])("sends the event once through the ordinary lookup when $when", async ({ older, first }) => {
+    { when: "the daemon record has no hookAddress", daemon: "older", first: "GET /api/presentation", answers: [200] },
+    { when: "the start check gets no 102 in time", daemon: "silent", first: "POST /events", answers: [200] },
+    { when: "the start check gets a 401", daemon: 401, first: "POST /events", answers: [401, 200] },
+    { when: "the start check gets a 400", daemon: 400, first: "POST /events", answers: [400, 200] },
+  ] as const)("sends the event once through the ordinary lookup when $when", async ({ daemon, first, answers }) => {
     const cwd = await temporaryDirectory({ started: false });
     startTestRepository(cwd);
     vi.stubEnv("RERAIL_ENGINE_SOCKET", undefined);
     await startNativeTestDaemon(cwd);
     const processing = vi.spyOn(ServerResponse.prototype, "writeProcessing");
     try {
-      if (older) {
-        await rewriteState(({ hookAddress: _address, ...state }) => state);
-      } else {
+      if (daemon === "older") await rewriteState(({ hookAddress: _address, ...state }) => state);
+      if (daemon === "silent") {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
         processing.mockImplementationOnce(() => {
           vi.advanceTimersByTime(PROBE_MS);
           vi.useRealTimers();
         });
       }
-      const { requests, eventAnswers } = await daemonRequests(() => runClaudeHook({ cwd, session_id: "s", hook_event_name: "SessionStart", source: "startup" }));
+      const refuse = typeof daemon === "number" ? refusedStartCheck(daemon) : undefined;
+      const { requests, eventAnswers } = await daemonRequests(() => runClaudeHook({ cwd, session_id: "s", hook_event_name: "SessionStart", source: "startup" }), refuse);
       expect(requests.filter(read => read !== "POST /proof")).toEqual([first, "GET /healthz", "POST /events"]);
-      expect(eventAnswers).toEqual([200]);
+      expect(eventAnswers).toEqual(answers);
       expect(eventIds().filter(id => id === "s:SessionStart")).toEqual(["s:SessionStart"]);
     } finally {
       vi.useRealTimers();

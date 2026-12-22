@@ -130,9 +130,12 @@ export interface DaemonState {
  * A changed listener pair needs the full lookup, even when another socket replaced the original at the same path.
  * This identifies a record, not its owner. The socket's private directory and the Windows pipe proof protect access.
  */
-export function hookAddress(state: Pick<DaemonState, "url" | "kernelSocketPath" | "pid" | "startedAt" | "packageRoot">): string | undefined {
+export function hookAddress(
+  state: Pick<DaemonState, "url" | "kernelSocketPath" | "pid" | "startedAt" | "packageRoot">, platform: NodeJS.Platform = process.platform,
+): string | undefined {
   try {
-    const socket = process.platform === "win32" ? undefined : statSync(state.kernelSocketPath, { bigint: true });
+    // A Windows pipe has no file to stat.
+    const socket = platform === "win32" ? undefined : statSync(state.kernelSocketPath, { bigint: true });
     const file = socket && `${socket.dev}:${socket.ino}:${socket.ctimeNs}`;
     return createHash("sha256").update(JSON.stringify([state.url, state.kernelSocketPath, file, state.pid, state.startedAt, state.packageRoot])).digest("hex");
   } catch {

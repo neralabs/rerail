@@ -112,11 +112,11 @@ interface HookRequest extends ReturnType<typeof postEngine> {
 }
 
 /** The checkout travels as in a presentation query, including a mapped drive's spelling. */
-async function hookHeader(state: DaemonState, workspace: string): Promise<string> {
+export async function hookHeader(state: Pick<DaemonState, "pid">, workspace: string, platform: NodeJS.Platform = process.platform): Promise<string> {
   const repository = await realpath(workspace);
   const fields = new URLSearchParams({ pid: String(state.pid), repository });
   const spelling = resolve(workspace);
-  if (process.platform === "win32" && spelling !== repository) fields.set("spelling", spelling);
+  if (platform === "win32" && spelling !== repository) fields.set("spelling", spelling);
   return fields.toString();
 }
 

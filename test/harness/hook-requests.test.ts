@@ -83,18 +83,19 @@ it("leaves Codex's waiting patch alone on a 204 without reading the start state 
   expect(await readFile(patches)).toEqual(before);
 });
 
-async function startCheck(pid: number) {
+/** A POST /events to the test daemon; with `pid`, its headers ask the start check first. */
+async function postEvent(pid?: number) {
   const state = await readDaemonState(join(process.env.RERAIL_HOME!, "daemon.json"));
   if (state?.accessToken === undefined) throw new Error("No daemon record");
-  const fields = new URLSearchParams({ pid: String(pid), repository: cwd });
+  const start = pid === undefined ? {} : { "x-rerail-hook-start": new URLSearchParams({ pid: String(pid), repository: cwd }).toString() };
   return request({
     socketPath: state.kernelSocketPath, method: "POST", path: "/events", agent: false,
-    headers: { [DAEMON_ACCESS_HEADER]: state.accessToken, "x-rerail-hook-start": fields.toString() },
+    headers: { [DAEMON_ACCESS_HEADER]: state.accessToken, ...start },
   });
 }
 
 it("refuses a start check for another pid before asking for an event", async () => {
-  const sent = await startCheck(process.pid + 1);
+  const sent = await postEvent(process.pid + 1);
   const statuses: number[] = [];
   sent.on("information", info => statuses.push(info.statusCode));
   const response = Promise.withResolvers<IncomingMessage>();
@@ -105,8 +106,11 @@ it("refuses a start check for another pid before asking for an event", async () 
   expect([...statuses, answer.statusCode]).toEqual([400]);
 });
 
-it("cuts off a partial event 30 seconds after its first byte, not its start check", async () => {
-  const sent = await startCheck(process.pid);
+it.each([
+  { request: "an ordinary event", from: "its headers", pid: undefined, idleMs: 0 },
+  { request: "an event after its start check", from: "its first byte", pid: process.pid, idleMs: 29_000 },
+])("cuts off $request that stops arriving 30 seconds after $from", async ({ pid, idleMs }) => {
+  const sent = await postEvent(pid);
   sent.on("error", () => {}); // The daemon will close the unfinished request.
   const arrived = Promise.withResolvers<IncomingMessage>();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -115,7 +119,7 @@ it("cuts off a partial event 30 seconds after its first byte, not its start chec
       sent.flushHeaders();
       return arrived.promise;
     }, arrived.resolve);
-    vi.advanceTimersByTime(29_000);
+    vi.advanceTimersByTime(idleMs);
     const body = once(incoming, "readable");
     sent.write("{");
     await body;
