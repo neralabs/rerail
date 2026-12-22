@@ -48,7 +48,7 @@ rerail-registry = { path = "../registry" }
 rerail-transducer-base = { path = "../transducer_base", default-features = false }
 # `\\?\` free canonical paths on Windows (std's are verbatim, which `/`-joined text and text comparisons break).
 dunce = "=1.0.5"
-base64 = "=0.22.1"
+base64 = "=0.23.1"
 ed25519-dalek = { version = "=3.0.0", default-features = false }
 ast-grep-core = "=0.51.0"
 ast-grep-language = { version = "=0.51.0", default-features = false }
