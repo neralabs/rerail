@@ -7,16 +7,16 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 
-const version = "18.18.8";
+const version = "19.4.8";
 // Published release digests, pinned with the SDK rather than trusted at download time.
 const digests = {
-  "omp-darwin-arm64": "8de03d5f3ef3b37470cacc12539a547ace0152da562ee74a43099ec963a129eb",
-  "omp-darwin-x64": "b332fab3698384da504c449c5da365d2b631305a8412161a63a1d9dd769ddac2",
-  "omp-linux-arm64": "5e4de8d03d543414115480e03d6d232a43cacf25dcb9df8d8f93a44a8a0e7667",
-  "omp-linux-x64": "bfb7a85cceade6e5580fad59ff87570b4de50039b0428ed30339cf4286bd052f",
-  "omp-linux-musl-arm64": "12da156191c587d902de22320ff4d9be4bce2c280b2c404bf0ec3659dd2b3bd4",
-  "omp-linux-musl-x64": "97597768e02fdbdb7c6163a3e931ddaba3f32780378124545ef2893943011a6b",
-  "omp-windows-x64.exe": "88fe3410b3daefd7435a5915805563f3f9058ad1841de622f40bd4247601072a",
+  "omp-darwin-arm64": "706f3b77302adad31dae1ea86581927aa5e8e89aae45bff6a0306b824d14960f",
+  "omp-darwin-x64": "589c8da41ad2fbb28c943522e66ef6d4c0de5ae57fb9a3fe3e91fe38d85ba391",
+  "omp-linux-arm64": "d128c400158977a65a95f9de48f852ffd85e3d75ad96a3aa42c91acf4b3c0c7d",
+  "omp-linux-x64": "b1e7f6ef160ff8db2795ea34086a4f147909baa7dc57752845edd3a5276b8631",
+  "omp-linux-musl-arm64": "1b882b4a45eea41aa15d40a4188722df1dfd159d810bda0102994402df9849f0",
+  "omp-linux-musl-x64": "e0336b8203ea110a3050302d69aa15cf9a32edf456dc27b54b5f4015236642ee",
+  "omp-windows-x64.exe": "fee4d51814abe5202e044805afa394a76aa06d031936a75c0fe07973e10778a7",
 };
 
 function confinedPath(directory, name) {

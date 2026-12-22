@@ -14,6 +14,8 @@
 //   "{} {}".format(1, *a, 2)      ← F523: argument 2 is unused
 #include "python/pyflakes-format.rerail"
 //   format_call(c, v), brace_auto(v, n), brace_index(v, i), arg_pos(c, i, a)
+#include "python/python-12.rerail"
+//   plain_str rows for the literals of string annotations (Ruff checks F523 inside string annotations)
 
 .violation F523(at: node) code "F523" "`.format` call has unused arguments"
     suppress ruff "F523"

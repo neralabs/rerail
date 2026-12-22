@@ -12,7 +12,7 @@ test-hooks = ["rerail-adapters/test-hooks", "rerail-lang/test-hooks"]
 
 [dependencies]
 ast-grep-core = "=0.51.0"
-indexmap = "=2.14.2"
+indexmap = "=2.15.0"
 serde_json = "1.0"
 rerail-lang = { path = "../lang", default-features = false }
 # The literal trees' ids (`literal::{ID_FLAG, NEXT_TREE, TREE_MASK}`), which Forte's trees share.

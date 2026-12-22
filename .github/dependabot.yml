@@ -80,6 +80,10 @@ updates:
       # the whole-crate ignore suppresses security PRs too, so bump the ruff_* crates together by hand across every
       # native/**/Cargo.toml that pins them.
       - dependency-name: "ruff_*"
+      # tray/src/linux.rs matches ksni's zbus::fdo::Error; ksni 0.3.x still pins zbus ^5, so zbus 6.x splits the
+      # dependency graph and breaks Linux tray builds. Re-enable when ksni upgrades to zbus 6.x.
+      - dependency-name: "zbus"
+        update-types: ["version-update:semver-major"]
     groups:
       # ast-grep-language implements ast-grep-core's traits, so a version of one does not build against another
       # version of the other: they must move together if ast-grep-* is ever un-ignored above.
