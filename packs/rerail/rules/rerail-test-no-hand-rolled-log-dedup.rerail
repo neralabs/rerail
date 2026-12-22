@@ -2144,6 +2144,47 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
           reportUsage(error);
         }
         ```
+    .fixture "src/runtime/sync-report.ts" ```
+        import { appendFileSync } from "node:fs";
+
+        let reported = false;
+
+        function reportAudit(error: Error): void {
+          try {
+            appendFileSync("/tmp/audit.log", `${error.message}\n`);
+          } catch (err) {
+            console.warn("audit append failed", err);
+          }
+        }
+
+        export function recordAudit(error: Error): void {
+          if (reported) return;
+          reported = true;
+          reportAudit(error);
+        }
+        ```
+    .fixture "src/runtime/nested-sink.ts" ```
+        import { appendFileSync } from "node:fs";
+
+        export class OuterHost {
+          makeSink(path: string): { onFailure(error: Error): void } {
+            class InnerSink {
+              #failed = false;
+
+              onFailure(error: Error): void {
+                if (this.#failed) return;
+                this.#failed = true;
+                this.write(`${error.message}\n`);
+              }
+
+              write(line: string): void {
+                appendFileSync(path, line);
+              }
+            }
+            return new InnerSink();
+          }
+        }
+        ```
     .fixture "src/runtime/file-sink.ts" ```
         import { appendFileSync } from "node:fs";
 
