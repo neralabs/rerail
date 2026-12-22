@@ -258,15 +258,6 @@ export class RrLocalPool {
     if (acquired.worker !== undefined) return this.#execute(acquired.worker, request, policyKey);
 
     const isCold = !this.#workers.some(worker => worker.live && worker.compiledPolicies.has(policyKey));
-    let waitMs: number;
-    try {
-      const waitingOnCold = isCold
-        || this.#workers.some(worker => worker.busy && worker.cold)
-        || this.#queue.some(queued => queued.cold);
-      waitMs = waitingOnCold ? this.#coldDeadlineMs() : this.#deadlineMs();
-    } catch (error) {
-      return Promise.resolve({ status: "failed", message: error instanceof Error ? error.message : String(error) });
-    }
     const askedAt = performance.now();
     const { promise, resolve } = Promise.withResolvers<RrLocalOutcome>();
     let settled = false;
@@ -288,6 +279,19 @@ export class RrLocalPool {
     };
     const edit = queuedEdit?.();
     const entry: QueuedLocal = { request, edit, policyKey, cold: isCold, resolve: outcome => { settled = true; resolve(outcome); }, cleanup };
+    // An edit's check can take an older check's turn or a retry's (`#enqueue`): it waits on a cold compile only where
+    // one runs, or waits ahead of that turn.
+    this.#enqueue(entry);
+    let waitMs: number;
+    try {
+      const waitingOnCold = isCold
+        || this.#workers.some(worker => worker.busy && worker.cold)
+        || this.#queue.slice(0, this.#queue.indexOf(entry)).some(queued => queued.cold);
+      waitMs = waitingOnCold ? this.#coldDeadlineMs() : this.#deadlineMs();
+    } catch (error) {
+      finish({ status: "failed", message: error instanceof Error ? error.message : String(error) });
+      return promise;
+    }
     request.signal?.addEventListener("abort", onAbort, { once: true });
     timer = setTimeout(() => {
       const waitedMs = Math.round(performance.now() - askedAt);
@@ -301,7 +305,6 @@ export class RrLocalPool {
       }
     }, waitMs);
     timer.unref();
-    this.#enqueue(entry);
     return promise;
   }
 

@@ -221,6 +221,33 @@ describe("RrLocalPool", () => {
     expect(leave).toHaveBeenCalledTimes(1);
   });
 
+  // The agent writes a.ts again while its older check waits behind a warm run, and a cold compile waits after it.
+  it("waits on a cold compile only ahead of the turn a newer write takes from the older check it replaces", async () => {
+    vi.useFakeTimers();
+    const held = Promise.withResolvers<RrRunOutcome>();
+    const worker = makeWorker((_root, _policies, inputFiles) => (inputFiles?.[0] === "busy.ts" ? held.promise : Promise.resolve(OK)));
+    const pool = new RrLocalPool(() => worker.session, new PoolMemory(), () => 1, () => 1_000, () => 5_000);
+    const request = (policy: string, file: string) => ({ root: "/repo", policies: [policy], options: {}, inputFiles: [file] });
+    const owner = {};
+    const waits: number[] = [];
+    const write = () => pool.run(request("/a.rerail", "a.ts"), () => ({
+      owner, expired: waited => { waits.push(waited.waitMs); return { run: () => undefined, leave: () => undefined }; },
+    }));
+    try {
+      await pool.run(request("/a.rerail", "warm.ts"));
+      const busy = pool.run(request("/a.rerail", "busy.ts"));
+      const older = write();
+      const cold = pool.run(request("/b.rerail", "b.ts"));
+      const newer = write();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(waits).toEqual([1_000]);
+      held.resolve(OK);
+      await Promise.all([busy, older, cold, newer]);
+    } finally {
+      await pool.closeAll();
+    }
+  });
+
   it("stops warming a closed checkout while the other holder finishes warming", async () => {
     const first = Promise.withResolvers<RrRunOutcome>();
     const roots: string[] = [];
