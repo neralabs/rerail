@@ -666,6 +666,34 @@ describe("an audit's .rerail run", () => {
     expect(violations.map(violation => violation.ruleId).sort()).toEqual(["rr-sample-assert", "rr-sample-local"]);
   });
 
+  it("collects and deduplicates per-file sourceGaps across file-local and cross-file audit parts, keeping source-incomplete over source-partial", async () => {
+    const local = { ...rule("rr-sample-local", [{ folder: "", mode: "steer" }]), fileLocal: true };
+    const cross = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
+    const run = new RrAuditRun({ root, rules: [local, cross], paths: ["src"], nestedCheckouts: ["src/vendored"] }, new RrRunSlots(async request => ({
+      status: "completed",
+      findings: [],
+      failures: [],
+      sourceGaps: request.sourcePaths !== undefined
+        ? [
+            { path: "src/shared.py", code: "source-partial", message: "partial" },
+            { path: "src/local-only.py", code: "source-incomplete", message: "did not parse" },
+            { path: "src/vendored/ignored.py", code: "source-incomplete", message: "nested checkout" },
+          ]
+        : [
+            { path: "src/shared.py", code: "source-incomplete", message: "binary" },
+            { path: "tests/other.py", code: "source-incomplete", message: "outside paths" },
+          ],
+      files: 2,
+      wallMs: 1,
+      peakRssBytes: 1,
+    })));
+    const { failures } = await run.results();
+    expect(failures).toEqual([
+      { clauseId: "source", code: "source-incomplete", message: "binary", path: "src/shared.py", stage: "parse" },
+      { clauseId: "source", code: "source-incomplete", message: "did not parse", path: "src/local-only.py", stage: "parse" },
+    ]);
+  });
+
   it("kills its child when stopped while the audit waits for it, and gives the audit no results to record as complete", async () => {
     const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
     let signal: AbortSignal | undefined;

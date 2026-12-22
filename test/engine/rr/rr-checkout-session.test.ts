@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate as settle } from "node:timers/promises";
@@ -397,8 +397,9 @@ describe("a checkout's resident .rerail session", () => {
     expect([shared.budgetStop, shared.overBudget]).toEqual([undefined, false]);
   });
 
-  it("closes its process and starts another, reading cold, where the checkout's folder was replaced at its path", async () => {
+  it("closes its process and starts another, reading cold, where the checkout's folder was replaced at its path by one made while it was moved aside", async () => {
     const root = realpathSync(mkdtempSync(join(tmpdir(), "rr-checkout-replaced-")));
+    const gone = `${root}-gone`;
     const fake = fakeSession();
     let starts = 0;
     const shared = new CheckoutRrSession(root, () => {
@@ -414,9 +415,13 @@ describe("a checkout's resident .rerail session", () => {
       await settle();
       fake.runs[1]!.end(completed([]));
       expect((await kept).before).toBeDefined();
-      // Removed and made again, as a clone deleted and cloned again, or a worktree added in its place.
-      await removeFolder(root);
+      // A folder made while the old one is moved aside cannot take its file number. Made after the old one is removed,
+      // it could take that number and, within one tick of the file clock, its birth too, and then nothing tells it from
+      // the old one. A folder with the old number born later, as a clone removed and cloned again can be on ext4, is
+      // the next case.
+      renameSync(root, gone);
       mkdirSync(root);
+      await removeFolder(gone);
       const checked = shared.check(RULES);
       await settle();
       expect([fake.closed(), starts]).toEqual([true, 2]);
@@ -425,7 +430,36 @@ describe("a checkout's resident .rerail session", () => {
       expect((await checked).before).toBeUndefined();
     } finally {
       await removeFolder(root);
+      await removeFolder(gone);
     }
+  });
+
+  it("closes its process and starts another, reading cold, where a folder with the old one's file number, born later, is at the checkout's path", async () => {
+    // A test gets a removed folder's file number back only where the file system hands it on, and a later birth time
+    // only after a tick of the file clock. So the session reads the folder from the case: the same device and file
+    // number, born 4 ms later.
+    let born = 1_000_000n;
+    const fake = fakeSession();
+    let starts = 0;
+    const shared = new CheckoutRrSession(folder("checkout"), () => {
+      starts += 1;
+      return fake.session;
+    }, new RrRunSlots(), () => ({ dev: 1n, ino: 2n, birthtimeNs: born }));
+    shared.hold();
+    shared.warm(RULES);
+    await settle();
+    fake.runs[0]!.end(completed([]));
+    const kept = shared.check(RULES);
+    await settle();
+    fake.runs[1]!.end(completed([]));
+    expect((await kept).before).toBeDefined();
+    born += 4_000_000n;
+    const checked = shared.check(RULES);
+    await settle();
+    expect([fake.closed(), starts]).toEqual([true, 2]);
+    expect(fake.runs[2]!.deadlineMs).toBe(10 * 60_000);
+    fake.runs[2]!.end(completed([]));
+    expect((await checked).before).toBeUndefined();
   });
 
   it("is lost when its process cannot start", async () => {

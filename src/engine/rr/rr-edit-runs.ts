@@ -15,7 +15,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { type Change, diffLines } from "diff";
-import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder, type AuditResult, type AuditScope, isCoverageGap } from "../audit/audit.js";
+import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder, type AuditResult, type AuditScope, isCoverageGap, isSourceGap } from "../audit/audit.js";
 import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import { editViolations, hasSurvivingGeneratedLines, reportsWholeFile, type ReportBase } from "../code-rule/edit-findings/generated-lines.js";
@@ -27,7 +27,7 @@ import { leftRun, type RrRunEnd, type RrWaited } from "./rr-run-slots.js";
 import { insideAny, takes } from "./rr-rule-scope.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
-import { rrRunFailures, type RrStopped, rrStoppedFailures, rrViolations } from "./rr-violations.js";
+import { rrRunFailures, rrSourceGapFailures, type RrStopped, rrStoppedFailures, rrViolations } from "./rr-violations.js";
 import { stableJsonText } from "../stable-json.js";
 
 /**
@@ -78,8 +78,6 @@ export interface Gathered {
   readonly diskText?: string;
   /** The native retry opens the file itself and projects onto the same bounded read it checks. */
   readonly projectOnRead?: boolean;
-  /** A file-local retry keeps its own turn even when projected onto newer disk text. */
-  alone?: boolean;
 }
 
 /** A run that carries this session's gathered files, made when its turn came. */
@@ -148,15 +146,6 @@ function survivingDisk(root: string, file: Gathered): Gathered | undefined {
   }
 }
 
-/** A kept preimage of one preimage per rule (`rr-local-checks.ts`): another program's change rebases each. */
-export interface PerRuleBase extends ReportBase {
-  readonly rebased: (rebase: (base: ReportBase) => ReportBase) => ReportBase;
-}
-
-function isPerRule(base: ReportBase): base is PerRuleBase {
-  return "rebased" in base;
-}
-
 /** `text`'s lines, each with its line break. */
 function linesOf(text: string): string[] {
   return text.split(/(?<=\n)/u).filter(line => line !== "");
@@ -208,7 +197,6 @@ function withoutSession(base: string | undefined, written: string, disk: string)
  * Where the session's lines are unknown (no text written, or a preimage that could not be read), the text left.
  */
 function projectedBase(base: ReportBase, written: string | undefined, left: string | undefined): ReportBase {
-  if (isPerRule(base)) return base.rebased(each => projectedBase(each, written, left));
   if (left === undefined) return {};
   if (written === undefined || base.previousReadError !== undefined) return { previousText: left };
   return { previousText: withoutSession(base.previousText, written, left) };
@@ -310,7 +298,7 @@ export class OwedAttempt {
   }
 
   /** Records an unrun outcome and schedules a retry unless `reason` is `"stop"` (budget stop). */
-  unrun(failures: AuditFailure[], reason: "waited" | "failed" | "split" | "stop", forget = false): void {
+  unrun(failures: AuditFailure[], reason: "waited" | "failed" | "stop", forget = false): void {
     if (this.#settled) return;
     this.#settled = true;
     const current = this.current();
@@ -470,17 +458,21 @@ function fileKey(file: Gathered): string {
 /** A session's newest write owns all its unreported lines, even across a handoff to a run after edits.
  * File-local and cross-file rules report independently, as do session and repository audits. */
 export class OwedEdits {
+  // not checkout-keyed: files of this record's one checkout; `close` clears them when its session's checks end.
   readonly #latest = new Map<string, number>();
+  // not checkout-keyed: files of this record's one checkout, as in #latest.
   readonly #bases = new Map<string, OwedReport>();
   readonly #recovering = new WeakSet<Gathered>();
   /** Files a reading of the rules released from a hold: their next check runs the rules unchanged by then (`holds`). */
   readonly #released = new WeakSet<Gathered>();
+  // not checkout-keyed: files of this record's one checkout, as in #latest.
   readonly #pending = new Map<string, Pending>();
   /**
    * Per file, its last steer handed to the runtime: the file as checked, the base of the lines it reported, and what
    * checks it again, until a write of the file or an event finds whether the runtime dropped or discarded it (`note`,
    * `#recoverDropped`).
    */
+  // not checkout-keyed: files of this record's one checkout, as in #latest.
   readonly #sent = new Map<string, SentSteer>();
   readonly #root: string;
   readonly #dropped: (path: string, revision: number) => number | undefined;
@@ -692,9 +684,8 @@ export class OwedEdits {
   }
 
   /** A fresh worker can recover a failed check. If it fails too, wait for turn end rather than starting
-   * workers in a loop. A queue wait consumed no worker. Neither retry extends the first attempt's promise.
-   * A split checks one part of a killed batch alone, never the same run at the same budget. */
-  missed(files: readonly Gathered[], reason: "waited" | "failed" | "split", run: Retry): Promise<void> | undefined {
+   * workers in a loop. A queue wait consumed no worker. Neither retry extends the first attempt's promise. */
+  missed(files: readonly Gathered[], reason: "waited" | "failed", run: Retry): Promise<void> | undefined {
     const ready: Gathered[] = [];
     for (const file of this.current(files)) {
       const candidate = file.projectOnRead ? file : this.#retryFile(file, reason);
@@ -710,13 +701,16 @@ export class OwedEdits {
     return ready.length === 0 ? undefined : this.#retry(ready, run);
   }
 
-  #retryFile(file: Gathered, reason: "waited" | "failed" | "split"): Gathered | undefined {
+  #retryFile(file: Gathered, reason: "waited" | "failed"): Gathered | undefined {
     if (reason === "failed" && this.#recovering.has(file)) return undefined;
     if (reason === "waited" && this.#allowDiskProjection) return survivingDisk(this.#root, file);
     return asWritten(this.#root, file) ? file : undefined;
   }
 
-  /** Start synchronously so expired checks can batch. If the launch fails, wait for a boundary. */
+  /**
+   * Starts `run` before this call returns, so an expired file-local check takes the place it kept in the pool's queue
+   * (`rr-local-pool.ts`). If the launch fails, wait for a boundary.
+   */
   async #retry(files: Gathered[], run: Retry): Promise<void> {
     try {
       await run(files);
@@ -1004,9 +998,14 @@ export class RerailEditRuns implements RrRunOwner {
     const nested = this.#host.nestedCheckouts();
     const found = rrViolations(outcome.findings, flight.rules, path => !insideAny(nested, path));
     const report = this.owed.checkoutReport(files, found);
-    const failures = [...flight.changed, ...rrRunFailures(outcome.failures, flight.rules)];
+    const filePaths = new Set(files.map(file => file.edit.path));
+    const failures = [
+      ...flight.changed,
+      ...rrRunFailures(outcome.failures, flight.rules),
+      ...rrSourceGapFailures(outcome.sourceGaps, path => filePaths.has(path)),
+    ];
     flight.attempt.complete(
-      { status: failures.length > 0 ? "failed" : "completed", violations: report.violations, failures },
+      { status: failures.some(item => !isCoverageGap(item) && !isSourceGap(item)) ? "failed" : "completed", violations: report.violations, failures },
       { forget: files.filter(file => !report.steering.includes(file)) },
     );
     if (!this.#closed && report.steering.length > 0) void this.owed.steerCheckout(this.#host.steerTarget, flight.rules, report, this.#retry);

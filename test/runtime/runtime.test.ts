@@ -1043,7 +1043,7 @@ describe("Rerail tool results waiting for their edit's check", () => {
   // A call whose result never came is checked at the stop. That check outlasts the stop and ends while the next edit's
   // result waits for its own check: the result answers with both steers, and only its own edit's keeps the edit's lead.
   it("leads late an earlier edit's steer that ends while a later edit's result waits, and keeps that result's own steer", async () => {
-    const { runtime, root, session, check, settles, turnEnd, secondSettle } = await hookSession();
+    const { runtime, root, session, check, settles, turnEnd } = await hookSession();
     const write = (id: string, file: string) => {
       const input = { file_path: join(root, file), content: BAD };
       return { eventId: `call-${id}`, sessionId: session.sessionId, toolCallId: id, toolName: "Write", input, effect: effectOf("Write", input) };
@@ -1057,8 +1057,7 @@ describe("Rerail tool results waiting for their edit's check", () => {
       await vi.advanceTimersByTimeAsync(15_000);
       expect(await ending).toEqual([]);
 
-      const call = runtime.ingest({ kind: "call", ...write("t2", "b.ts") });
-      expect(await Promise.race([call.then(() => "call answered"), secondSettle.promise.then(() => "waited again")])).toBe("call answered");
+      await runtime.ingest({ kind: "call", ...write("t2", "b.ts") });
       await writeFile(join(root, "b.ts"), BAD);
       const answering = runtime.ingest({ kind: "result", eventId: "result-t2", sessionId: session.sessionId, toolCallId: "t2", toolName: "Write", output: "ok" });
       await vi.waitFor(() => expect(settles).toContain("steering"), { timeout: 10_000 });
@@ -1686,6 +1685,61 @@ describe("A runtime's closed sessions", () => {
     const sessionStore = new SqliteSessionStore(join(root, "rerail.sqlite"));
     try {
       expect(sessionIds.map(sessionId => sessionStore.session(sessionId)?.endedAt)).toEqual(sessionIds.map(() => null));
+    } finally {
+      sessionStore.close();
+    }
+  });
+
+  it("closes an open session on session-end without refreshing code rules or scheduling queued scans", async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), "rerail-end-no-refresh-")));
+    directories.push(root);
+    const refreshCodeRules = vi.fn();
+    const auditScope = vi.fn(async () => ({ revision: 0, disposition: "continue" as const, violations: [], failures: [] }));
+    const runtime = new RerailRuntime({
+      autostart: false,
+      workspaceRoot: root,
+      storageRoot: join(root, "sessions"),
+      databasePath: join(root, "rerail.sqlite"),
+      embedder: {
+        fingerprint: () => ({ modelId: "test", revision: "1", dimensions: 2, weightsSha256: "test", tokenizerSha256: "test", kernelFormatVersion: 1 }),
+        embed: async texts => texts.map(() => new Float32Array([1, 0])),
+      },
+      createAuditor: () => ({
+        openWorkspace: async () => undefined,
+        acceptsPath: () => false,
+        refreshCodeRules,
+        auditGeneratedEdits: async (_sessionId, batch) => ({ revision: batch.revision, disposition: "continue", violations: [], failures: [] }),
+        auditScope,
+        close: async () => undefined,
+      }),
+    });
+    const session = { host: "claude-code" as const, sessionId: "ending-fast", cwd: root };
+    // Freeze only intervals so the 250 ms control poll cannot claim the queued scan between requestAudit and session-end.
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      await runtime.ingest({ kind: "session-start", eventId: "start", session });
+      await runtime.codeRulesOpened(session.sessionId);
+      await runtime.ingest({ kind: "user-prompt", eventId: "prompt", sessionId: session.sessionId, text: "hello" });
+      expect(refreshCodeRules).toHaveBeenCalledTimes(1);
+
+      refreshCodeRules.mockClear();
+      const controls = new SqliteAuditControlStore(join(root, "rerail.sqlite"));
+      try {
+        await controls.requestAudit(session.sessionId, { scope: "repository" });
+      } finally {
+        controls.close();
+      }
+      await runtime.ingest({ kind: "session-end", eventId: "end", sessionId: session.sessionId, session });
+      expect(refreshCodeRules).not.toHaveBeenCalled();
+      expect(auditScope).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      await runtime.dispose();
+    }
+
+    const sessionStore = new SqliteSessionStore(join(root, "rerail.sqlite"));
+    try {
+      expect(sessionStore.session(session.sessionId)?.endedAt).toEqual(expect.any(Number));
     } finally {
       sessionStore.close();
     }

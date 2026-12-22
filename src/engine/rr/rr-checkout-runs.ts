@@ -4,7 +4,7 @@
  * (`rr-edit-runs.ts`), and the `.rerail` part of each audit it was asked for (`rr-audit-run.ts`). The checkout's
  * code-rule enforcer holds one, and tells it of its opening, edits, audits, rule changes and its end.
  */
-import type { AuditMode, AuditOwner, AuditRecorder, AuditRuleProvenance, AuditScope } from "../audit/audit.js";
+import type { AuditFailure, AuditMode, AuditOwner, AuditRecorder, AuditRuleProvenance, AuditScope } from "../audit/audit.js";
 import type { CodeRuleEdit } from "../code-rule/code-rule.js";
 import type { CodeRuleDslCatalog, RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import type { SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
@@ -75,7 +75,6 @@ export class CheckoutRerailRuns {
   readonly #session: CheckoutRrSession;
   readonly #localPool: RrLocalPool;
   readonly #local: RerailLocalChecks;
-  readonly #invalidateRules: () => void;
   readonly #checks: RerailEditChecks;
   readonly #edits: RerailEditRuns;
   readonly #audits = new Map<string, RrAuditRun>();
@@ -91,19 +90,8 @@ export class CheckoutRerailRuns {
   constructor(host: CheckoutRerailHost, localPool: RrLocalPool = LOCAL_POOL) {
     this.#host = host;
     const allRules = (): readonly RerailRuleEntry[] => host.catalog.snapshot().rerailRules;
-    let previous: readonly RerailRuleEntry[] | undefined;
-    this.#invalidateRules = () => { previous = undefined; };
-    let local: readonly RerailRuleEntry[] = [];
-    let cross: readonly RerailRuleEntry[] = [];
-    const read = (): void => {
-      const current = allRules();
-      if (current === previous) return;
-      previous = current;
-      local = current.filter(rule => rule.fileLocal === true);
-      cross = current.filter(rule => rule.fileLocal !== true);
-    };
-    const localRules = (): readonly RerailRuleEntry[] => { read(); return local; };
-    const crossRules = (): readonly RerailRuleEntry[] => { read(); return cross; };
+    const localRules = (): readonly RerailRuleEntry[] => allRules().filter(rule => rule.fileLocal === true);
+    const crossRules = (): readonly RerailRuleEntry[] => allRules().filter(rule => rule.fileLocal !== true);
     const catalogRevision = (): string => host.catalog.status.version;
     this.#localPool = localPool;
     this.#localPool.hold();
@@ -180,17 +168,30 @@ export class CheckoutRerailRuns {
 
     const localTaken = edits.filter(edit => this.#local.takes(edit.path));
     if (localTaken.length > 0) {
-      const split = this.#local.checkSplit(localTaken, revision, scope, mode, owner, waitMs);
-      if (split.waited) waited.push(split.waited);
-      this.#trackLocal(split, owner, mode);
+      // Read before `check` starts, which takes a worker synchronously when one is free.
+      const waitLocal = waitMs !== undefined && this.#localPool.hasCapacity && this.#local.quickWithin(waitMs, localTaken);
+      const localCheck = this.#local.check(localTaken, revision, scope, mode, owner);
+      if (waitLocal) waited.push(localCheck);
+      else this.#leaveUnwaited(localCheck, owner === "session" && mode !== "log");
     }
 
     const crossTaken = edits.filter(edit => this.#edits.takes(edit.path));
-    if (crossTaken.length) {
-      const cross = this.#crossCheck(crossTaken, revision, scope, mode, owner);
-      if (cross) waited.push(cross);
+    if (crossTaken.length > 0) {
+      if (!this.#session.takesChecks) {
+        if (owner === "session") this.#edits.gather(crossTaken, revision, scope, mode);
+      } else {
+        const waitCross = waitMs !== undefined && this.#session.quickWithin(waitMs);
+        const settled = this.#session.ready && owner === "session" && mode !== "log";
+        const checked = this.#checks.check(crossTaken, revision, scope, mode, owner);
+        const crossCheck = owner === "session" ? checked.then(() => this.#tellBudgetStop()) : checked;
+        if (waitCross) waited.push(crossCheck);
+        else this.#leaveUnwaited(crossCheck, settled);
+      }
     }
-    return waited.length ? Promise.all(waited).then(() => undefined) : undefined;
+
+    if (waited.length === 0) return undefined;
+    if (waited.length === 1) return waited[0];
+    return Promise.all(waited).then(() => undefined);
   }
 
   /**
@@ -201,29 +202,6 @@ export class CheckoutRerailRuns {
   writing(paths: readonly string[]): void {
     this.#local.writing(paths);
     for (const path of paths) this.#edits.owed.claim(path);
-  }
-
-  #trackLocal(split: ReturnType<RerailLocalChecks["checkSplit"]>, owner: AuditOwner, mode: AuditMode): void {
-    if (split.waited !== split.all) this.#leaveUnwaited(split.all, owner === "session" && mode !== "log");
-  }
-
-  #crossCheck(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner): Promise<void> | undefined {
-    if (!this.#session.takesChecks) {
-      if (owner === "session") this.#edits.gather(edits, revision, scope, mode);
-      return undefined;
-    }
-    const waitMs = this.#host.editCheckWaitMs;
-    const wait = waitMs !== undefined && this.#session.quickWithin(waitMs);
-    return this.#runCross(edits, revision, scope, mode, owner, wait);
-  }
-
-  #runCross(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner, wait: boolean): Promise<void> | undefined {
-    const settled = this.#session.ready && owner === "session" && mode !== "log";
-    const checked = this.#checks.check(edits, revision, scope, mode, owner);
-    const cross = owner === "session" ? checked.then(() => this.#tellBudgetStop()) : checked;
-    if (wait) return cross;
-    this.#leaveUnwaited(cross, settled);
-    return undefined;
   }
 
   /** `check`, which no boundary waits for, left to end; one a turn's end waits for (`settled`) is kept until it does. */
@@ -252,7 +230,6 @@ export class CheckoutRerailRuns {
    * had changed since the catalog's last one, is checked again, after the warm-up asked for its worker.
    */
   rulesChanged(): void {
-    this.#invalidateRules();
     this.#edits.rulesChanged();
     const changed = this.#warmed !== undefined;
     const warmed = this.#warm();
@@ -333,6 +310,7 @@ export class CheckoutRerailRuns {
     auditId: string | undefined,
     streamed: T,
     appendPage: (pageIndex: number, page: RrAuditResults) => void,
+    prepareFailures?: (failures: readonly AuditFailure[]) => { unbounded: AuditFailure[]; listed: AuditFailure[] },
   ): Promise<T> {
     const run = auditId === undefined ? undefined : this.#audits.get(auditId);
     if (run === undefined) return streamed;
@@ -342,10 +320,11 @@ export class CheckoutRerailRuns {
     } finally {
       this.#audits.delete(auditId!);
     }
-    const failures = [...streamed.failures, ...added.failures];
+    const prepared = prepareFailures?.(added.failures) ?? { unbounded: [...added.failures], listed: [...added.failures] };
+    const failures = [...streamed.failures, ...prepared.unbounded];
     const violationCount = streamed.violationCount + added.violations.length;
     if (!streamed.paged) return { ...streamed, violations: [...streamed.violations, ...added.violations], failures, violationCount };
-    appendPage(streamed.pageCount, added);
+    appendPage(streamed.pageCount, { violations: added.violations, failures: prepared.listed });
     return { ...streamed, failures, violationCount, pageCount: streamed.pageCount + 1 };
   }
   /** The audit ended without its results (it failed): its `.rerail` run is killed. */

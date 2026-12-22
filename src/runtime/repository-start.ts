@@ -4,7 +4,8 @@ import { and, asc, eq, getTableName, inArray, sql } from "drizzle-orm";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { rerailRunsIn, type CheckoutContext, type EffectiveRule, type RepositoryKey, type RepositoryStartState, type RepositoryStatus } from "../engine/catalog/repository-model.js";
 import { idRefusedNotice, readCloneIdAt, repositoryFolderName, repositoryIdentityLocation, type RepositoryIdentityLocation } from "../engine/catalog/repository-identity.js";
-import { isHomeFolder, physicalPath } from "../engine/catalog/checkout-control.js";
+import { gitExecutable, GitUnavailableError } from "../engine/git.js";
+import { isHomeFolder } from "../engine/catalog/checkout-control.js";
 import {
   checkoutAcceptance,
   checkoutStatus,
@@ -12,9 +13,6 @@ import {
   createCheckoutResolver,
   lookupCheckout,
   lookupCheckoutAt,
-  locationNow,
-  placedCheckout,
-  resolverPlaced,
   nestedCheckouts,
   parentCheckouts,
   recordCheckout,
@@ -63,6 +61,53 @@ const START_TABLES = [getTableName(repositories), getTableName(checkouts)];
  */
 function hasStartTables(database: Pick<RerailDatabase, "$client">): boolean {
   return START_TABLES.every(table => holdsTable(database.$client, table));
+}
+
+/** What `rerail status` reads once for a workspace: its Git location, start state, recorded checkout and acceptance. */
+export interface WorkspaceStatusRead {
+  readonly location: RepositoryIdentityLocation;
+  readonly state: RepositoryStartState;
+  readonly checkout: CheckoutContext | undefined;
+  readonly unaccepted: boolean;
+}
+
+/**
+ * {@link workspaceStartState}, the checkout's Git location, recorded checkout context and whether it is unaccepted,
+ * read over a single read-only database open and a single Git lookup.
+ */
+export function readWorkspaceStatus(
+  workspace: string,
+  databasePath = defaultRerailDatabasePath(),
+): WorkspaceStatusRead {
+  const location = repositoryIdentityLocation(workspace);
+  if (!existsSync(databasePath)) {
+    return { location, state: stateOf(STOPPED), checkout: undefined, unaccepted: false };
+  }
+  let gitAvailable = true;
+  try {
+    gitExecutable();
+  } catch (error) {
+    if (error instanceof GitUnavailableError) gitAvailable = false;
+    else throw error;
+  }
+  const database = openRerailDatabase(databasePath, { readonly: true });
+  try {
+    if (!hasStartTables(database) || !gitAvailable) {
+      return { location, state: stateOf(STOPPED), checkout: undefined, unaccepted: false };
+    }
+    const checkout = lookupCheckoutAt(database, location);
+    const state = stateOf(checkoutStatus(database, checkout));
+    const unaccepted = state !== "stopped" && checkout !== undefined && checkoutAcceptance(database, checkout) === "unaccepted";
+    return { location, state, checkout, unaccepted };
+  } finally {
+    database.$client.close();
+  }
+}
+
+/** The status line for a checkout recorded only by its remote that no person has accepted yet. */
+export function unacceptedStatusMessage(name: string): string {
+  return `A coding agent's session recorded ${name} by its remote alone, so Rerail runs none of that repository's rules here `
+    + "until a person runs rerail start here, in a terminal of their own.\n";
 }
 
 /**
@@ -170,8 +215,7 @@ export function unacceptedStatus(workspace: string, name: string, state: Reposit
     return checkout !== undefined && checkoutAcceptance(database, checkout) === "unaccepted";
   });
   if (unaccepted !== true) return undefined;
-  return `A coding agent's session recorded ${name} by its remote alone, so Rerail runs none of that repository's rules here `
-    + "until a person runs rerail start here, in a terminal of their own.\n";
+  return unacceptedStatusMessage(name);
 }
 
 /** The clone id the checkout at `location` was recorded with, as its lookup gives it ({@link CheckoutContext.recordedCloneId}); read-only. */
@@ -319,27 +363,6 @@ export function createWorkspaceStartProbe(databasePath: string, workspace: strin
   };
 }
 
-/** An audit or event write changes data_version but not these rows. Include parents, which can stop a checkout. */
-function startStamp(database: RerailDatabase): (key: string) => string | undefined {
-  const db = database.$client;
-  const version = db.prepare<[], string>("SELECT (SELECT * FROM pragma_data_version) || ':' || total_changes()").pluck();
-  const state = db.prepare<[string], string>(`
-    SELECT json_array(r.started, r.configured_at,
-      (SELECT json_group_array(json_array(c.rowid, c.checkout_path, c.clone_id, c.started, c.accepted, c.main))
-       FROM checkouts c WHERE c.repository_key = r.repository_key))
-    FROM repositories r WHERE r.repository_key = ?`).pluck();
-  let last: { key: string; revision: string; stamp: string } | undefined;
-  return key => {
-    if (db.inTransaction) return undefined;
-    const revision = version.get();
-    if (revision === undefined) return undefined;
-    if (last?.key === key && last.revision === revision) return last.stamp;
-    const stamp = state.get(key);
-    if (stamp !== undefined) last = { key, revision, stamp };
-    return stamp;
-  };
-}
-
 /**
  * The per-event check of a resident runtime. OMP and Pi sessions outlive a stop issued from another
  * session, the CLI or the dashboard. They check the current checkout and its settings on every event.
@@ -349,8 +372,6 @@ export class RepositoryStartWatch {
   readonly #owned: RerailDatabase | undefined;
   readonly #workspace: string;
   readonly #resolveCheckout: (workspace: string) => CheckoutContext | undefined;
-  readonly #stamp: (key: string) => string | undefined;
-  #last: { checkout: CheckoutContext; stamp: string; started: boolean } | undefined;
 
   constructor(databasePath: string, workspace: string, database?: RerailDatabase) {
     this.#workspace = workspace;
@@ -358,14 +379,6 @@ export class RepositoryStartWatch {
     if (database === undefined) this.#owned = reader;
     this.#database = reader;
     this.#resolveCheckout = createCheckoutResolver(reader);
-    this.#stamp = startStamp(reader);
-  }
-
-  /** Only an own row with the same clone still at this path can bypass a new placement lookup. */
-  #samePlace(checkout: CheckoutContext): boolean {
-    const placed = resolverPlaced(this.#resolveCheckout, this.#workspace) ?? locationNow(this.#workspace);
-    if (placed.id.kind !== "id" || placed.id.cloneId !== checkout.cloneId) return false;
-    return placed.location.git === checkout.git && physicalPath(placed.location.workspaceRoot) === checkout.checkoutPath;
   }
 
   /**
@@ -378,16 +391,7 @@ export class RepositoryStartWatch {
   }
 
   started(): boolean {
-    const last = this.#last;
-    if (last && this.#samePlace(last.checkout) && this.#stamp(last.checkout.repositoryKey) === last.stamp) return last.started;
-    this.#last = undefined;
-    const placed = placedCheckout(this.#resolveCheckout, this.#workspace);
-    if (!placed?.ownRow) return checkoutStatus(this.#database, placed?.checkout).started;
-    const { checkout } = placed;
-    const stamp = this.#stamp(checkout.repositoryKey);
-    const started = checkoutStatus(this.#database, checkout).started;
-    if (stamp !== undefined) this.#last = { checkout, stamp, started };
-    return started;
+    return checkoutStatus(this.#database, this.checkout()).started;
   }
 
   close(): void {

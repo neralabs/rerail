@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash } from "./node/crypto.js";
 
 /**
  * Redacts secrets from text Rerail writes to disk: stored session events, session ledgers, steers held for a later

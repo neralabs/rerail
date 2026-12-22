@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "../../engine/node/crypto.js";
 import { readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { loadNativeBinding, type NativeBinding, type NativeNamedPipeServer } from "../../engine/native/native.js";

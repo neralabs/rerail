@@ -37,7 +37,7 @@ import { RepositoryWorktreeWalks } from "../engine/code-rule/worktree-walks.js";
 import { GitIgnoreMatchers } from "../engine/native/git-ignore-matchers.js";
 import {
   buildSteer, type AuditorCloseOptions, type CodeRuleAuditor, type AuditSettings, type CodeRuleViolation, type RuleSteerDelivery,
-  type GeneratedEditFindings, type RepositoryAuditHooks, type SteerMetadata, type SteerSourceOf,
+  type RepositoryAuditHooks, type SteerMetadata, type SteerSourceOf,
 } from "../engine/code-rule/code-rule.js";
 import { quarantinedRulesNote } from "../engine/code-rule/rerail-steer.js";
 import type { AuditSettings as CheckoutAuditSettings } from "../engine/audit/audit-control-schema.js";
@@ -1665,30 +1665,6 @@ function survivingFindings(state: RuntimeSessionState, pending: PendingSteer): N
   return violations.length === 0 ? undefined : { scope, violations, sourceOf: pending.generatedEdit.sourceOf };
 }
 
-/** Keep the first occurrence of each finding and the first source for each rule, in arrival order. */
-function distinctDigestFindings(findings: readonly MissedFinding[]): GeneratedEditFindings {
-  const seen = new Set<string>();
-  const violations: CodeRuleViolation[] = [];
-  const sources = new Map<string, SteerSourceOf>();
-  for (const { violation, sourceOf } of findings) {
-    const key = JSON.stringify([violation.ruleId, violation.message, violation.path, violation.span?.startLine, violation.span?.startColumn]);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    violations.push(violation);
-    if (!sources.has(violation.ruleId)) sources.set(violation.ruleId, sourceOf);
-  }
-  return { violations, sourceOf: ruleId => sources.get(ruleId)?.(ruleId) };
-}
-
-/** Fall back to the session's own agent only when no agent here or in another session claims the change. */
-function steerRecipients(bridge: CodeRuleBridge | undefined, metadata: SteerMetadata | undefined): {
-  agents: readonly (string | undefined)[]; others: readonly string[];
-} {
-  const agents = bridge?.agentsOf(metadata?.scope ?? []) ?? [];
-  const others = bridge !== undefined && metadata !== undefined ? bridge.tiedWith(metadata.scope) : [];
-  return { agents: agents.length === 0 && others.length === 0 ? [undefined] : agents, others };
-}
-
 /** A steer's lane and generated-edit findings, kept on its pending steer. */
 function steerTags(metadata: Pick<SteerMetadata, "lane" | "generatedEdit"> | undefined): Pick<PendingSteer, "lane" | "generatedEdit"> {
   return {
@@ -2090,6 +2066,11 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     state: RuntimeSessionState, event: Exclude<AdapterEvent, { kind: "session-start" }>, yields: boolean, signal: AbortSignal | undefined, waits: EventWaits | undefined,
   ): Promise<void> {
     this.#writeOwedClaim(state);
+    // A session's end is about to tear the session down: do not schedule queued scans or refresh rules.
+    if (event.kind === "session-end") {
+      await this.#ingestEventWork(state, state.codeRuleBridge, event, yields, signal, undefined, waits);
+      return;
+    }
     this.#scheduleAuditRequests(state.descriptor.sessionId);
     // Its conversation rules, the `.rerail` ones that read tool calls among them, wait for their files' readings too.
     await waitingFor(waits, "rules", () => withRuleFilesRead(() => state.ruleSync?.refresh()));
@@ -2772,17 +2753,13 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     }
   }
 
-  /** Take the held findings no newer revision overtook and record each overtaken one as dropped. */
-  #takeCurrentFindings(state: RuntimeSessionState): MissedFinding[] {
-    // An evaluator still opening may yet fail, and what it observed with it.
-    if (!state.codeRuleReady || this.#stopped()) return [];
-    const findings = state.missedFindings.filter(finding => {
+  /** The held findings no newer revision overtook; each overtaken one is recorded as dropped. */
+  #currentFindings(state: RuntimeSessionState): MissedFinding[] {
+    return state.missedFindings.filter(finding => {
       if (this.#isCurrentSteer(state, finding)) return true;
       this.#recordUndelivered(state, finding);
       return false;
     });
-    state.missedFindings = [];
-    return findings;
   }
 
   /**
@@ -2790,13 +2767,25 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
    * each once, in the order they arrived; recorded like any steer. Undefined when there is none.
    */
   async #takeMissedDigest(state: RuntimeSessionState): Promise<AdapterDelivery | undefined> {
-    const findings = this.#takeCurrentFindings(state);
-    if (findings.length === 0) return undefined;
-    const { violations, sourceOf } = distinctDigestFindings(findings);
+    // An evaluator still opening may yet fail, and what it observed with it.
+    if (!state.codeRuleReady || this.#stopped()) return undefined;
+    const findings = this.#currentFindings(state);
+    state.missedFindings = [];
+    const seen = new Set<string>();
+    const violations: CodeRuleViolation[] = [];
+    const sources = new Map<string, SteerSourceOf>();
+    for (const { violation, sourceOf } of findings) {
+      const key = JSON.stringify([violation.ruleId, violation.message, violation.path, violation.span?.startLine, violation.span?.startColumn]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      violations.push(violation);
+      if (!sources.has(violation.ruleId)) sources.set(violation.ruleId, sourceOf);
+    }
+    if (violations.length === 0) return undefined;
     // Its lead says the findings belong to steps the agent has already moved past. Their paths are the session
     // folder's, so a file there that links to a secret is judged as one.
     const sensitive = checkoutPathBoundary(state.checkout.cwd).sensitive;
-    const steer = buildSteer(violations, { kind: "late" }, sourceOf, sensitive, steerShell(state.descriptor.host));
+    const steer = buildSteer(violations, { kind: "late" }, ruleId => sources.get(ruleId)?.(ruleId), sensitive, steerShell(state.descriptor.host));
     const digest: AdapterDelivery = {
       sessionId: state.descriptor.sessionId,
       requested: "steer",
@@ -3116,32 +3105,35 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       });
     // Set when the evaluator failed to open: what it observed while opening belongs to no live evaluator.
     let retired = false;
-    const acceptsSteers = (sessionId: string): boolean => this.#sessions.get(sessionId) === opened && !opened.closed && !retired;
     const steerDelivery: RuleSteerDelivery = {
       requestSteer: async (sessionId, requested, content, metadata) => {
-        if (!acceptsSteers(sessionId)) return "discarded";
-        const bridge = opened.codeRuleBridge;
-        const { agents, others } = steerRecipients(bridge, metadata);
-        const pendingFor = (agentId: string | undefined): PendingSteer => ({
-          delivery: {
-            sessionId,
-            ...(agentId === undefined ? {} : { agentId }),
-            requested,
-            mechanism: ADAPTER_CAPABILITIES[opened.descriptor.host].delivery[requested],
-            content,
-            ruleIds: metadata?.ruleIds ?? [],
-            rules: metadata?.rules ?? [],
-            strategy: "message",
-          },
-          revision: metadata?.revision ?? opened.codeRuleRevision,
-          scope: [...(metadata?.scope ?? [])],
-          ...steerTags(metadata),
-        });
-        let outcome: "queued" | "discarded" = "discarded";
-        for (const agentId of agents) {
-          const placed = await this.#placeSteer(opened, pendingFor(agentId), content, metadata, () => retired);
+        const activeState = this.#sessions.get(sessionId);
+        if (activeState !== opened || activeState.closed || retired) return "discarded";
+        // The steer goes to each agent whose change its audits checked, as its own; to the session's own when the audits
+        // name no agent, nor another session's (an audit of a change only an unheld session claims steers this one not).
+        const bridge = activeState.codeRuleBridge;
+        const agents = bridge?.agentsOf(metadata?.scope ?? []) ?? [];
+        const others = bridge !== undefined && metadata !== undefined ? bridge.tiedWith(metadata.scope) : [];
+        let queued = false;
+        for (const agentId of agents.length === 0 && others.length === 0 ? [undefined] : agents) {
+          const pending: PendingSteer = {
+            delivery: {
+              sessionId,
+              ...(agentId === undefined ? {} : { agentId }),
+              requested,
+              mechanism: ADAPTER_CAPABILITIES[activeState.descriptor.host].delivery[requested],
+              content,
+              ruleIds: metadata?.ruleIds ?? [],
+              rules: metadata?.rules ?? [],
+              strategy: "message",
+            },
+            revision: metadata?.revision ?? activeState.codeRuleRevision,
+            scope: [...(metadata?.scope ?? [])],
+            ...steerTags(metadata),
+          };
+          const placed = await this.#placeSteer(activeState, pending, content, metadata, () => retired);
           if (placed === "discarded") continue;
-          outcome = "queued";
+          queued = true;
           if (typeof placed !== "string" && placed.boundaryDelivery !== undefined) await placed.boundaryDelivery;
         }
         // An audit for other claimants steers each of them: a session a reader holds takes the steer at its own revision,
@@ -3153,13 +3145,14 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
             if (unheld !== undefined) await this.#worktreeWalks.readers.ownerOf(tied)?.({ ...unheld, content, metadata });
           }
         }
-        return outcome;
+        return queued ? "queued" : "discarded";
       },
       requestNote: (sessionId, content) => {
-        if (!acceptsSteers(sessionId) || this.#stopped()) return;
-        if (opened.reportedNotes.has(content)) return;
-        opened.reportedNotes.add(content);
-        opened.pendingSteers.push({ delivery: noteDelivery(opened.descriptor, content), revision: Number.POSITIVE_INFINITY, scope: [], note: "budget-stop" });
+        const activeState = this.#sessions.get(sessionId);
+        if (activeState !== opened || activeState.closed || retired || this.#stopped()) return;
+        if (activeState.reportedNotes.has(content)) return;
+        activeState.reportedNotes.add(content);
+        activeState.pendingSteers.push({ delivery: noteDelivery(activeState.descriptor, content), revision: Number.POSITIVE_INFINITY, scope: [], note: "budget-stop" });
       },
       revised: (sessionId, revision, paths) => {
         const current = this.#sessions.get(sessionId);
@@ -3805,16 +3798,15 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
     // Read or taken before any await: the cap may evict the closed entry while the close below awaits, which gave the
     // session's row the time its close finished rather than its recorded end, and would end a suspended session's row.
     let endedAt = this.#closedSessions.get(sessionId)?.endedAt;
-    if (state !== undefined) {
-      // Taken first: closing empties what the session holds, and the close keeps what it owes before its evaluator goes.
-      const owed = this.#owedAtClose(state);
-      endedAt = this.#markClosed(sessionId, state);
-      // Its checkouts go at once, the evaluator still opening or not: the last to let go of one stops its watch.
-      this.#worktreeWalks.registrations.release(sessionId);
-      await this.#keepOwed(state, owed);
-    }
     let bridge: CodeRuleBridge | undefined;
     try {
+      if (state !== undefined) {
+        // Taken first: closing empties what the session holds, and the close keeps what it owes before its evaluator goes.
+        const owed = this.#owedAtClose(state);
+        endedAt = this.#markClosed(sessionId, state);
+        this.#worktreeWalks.registrations.release(sessionId);
+        await this.#keepOwed(state, owed);
+      }
       // An evaluator still opening is not waited for: it finds the session closed once it has opened and releases itself,
       // ending only its own audits. The session's other audits end now, while this runtime still owns the id.
       if (state?.codeRuleOpening === true) this.#audits.interrupt(sessionId);
@@ -3824,6 +3816,14 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
         await state?.auditRequestWork;
       }
     } finally {
+      if (state !== undefined) {
+        this.#worktreeWalks.registrations.release(sessionId);
+        this.#worktreeWalks.readers.disown(sessionId, state.steerOwner);
+        if (bridge === undefined && state.codeRuleOpening !== true) {
+          bridge = await state.codeRuleWorkspace.catch(() => undefined);
+          bridge?.interrupt();
+        }
+      }
       try {
         try {
           await bridge?.close();
@@ -3836,7 +3836,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
         // The runtime outlives its sessions, and their walks of the other worktrees looked up every folder of each.
         if (this.#sessions.size === 0) this.#owners.forgetFolders();
         // A suspended session's record stays open: its agent may still be at work.
-        if (endedAt !== null) this.#sessionStore.closeSession(sessionId, endedAt);
+        if (endedAt !== null && state?.suspending !== true) this.#sessionStore.closeSession(sessionId, endedAt);
       }
     }
   }

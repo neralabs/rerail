@@ -18,5 +18,5 @@ function osUser(): string | undefined {
 
 /** The person at the checkout: Git's `user.name` there, else the account's user name. Reads Git without blocking. */
 export async function personName(root: string): Promise<string> {
-  return cleanName(await gitReadAsync(root, ["config", "user.name"])) ?? cleanName(osUser()) ?? "person";
+  return cleanName(await gitReadAsync(root, ["config", "user.name"], { question: "read-config" })) ?? cleanName(osUser()) ?? "person";
 }

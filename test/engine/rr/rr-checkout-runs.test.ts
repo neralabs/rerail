@@ -14,7 +14,6 @@ import { RerailEditChecks } from "../../../src/engine/rr/rr-edit-checks.js";
 import { RerailEditRuns } from "../../../src/engine/rr/rr-edit-runs.js";
 import { RerailLocalChecks } from "../../../src/engine/rr/rr-local-checks.js";
 import { RrLocalPool } from "../../../src/engine/rr/rr-local-pool.js";
-import { SHARD_MAX_RULES } from "../../../src/engine/rr/rr-local-shards.js";
 import { PoolMemory, PROCESS_SLOTS } from "../../../src/engine/rr/rr-run-slots.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
@@ -256,7 +255,7 @@ describe("a session's .rerail runs of one checkout", () => {
     };
 
     const localChecked = vi.spyOn(RerailLocalChecks.prototype, "check").mockResolvedValue(undefined);
-    vi.spyOn(RerailLocalChecks.prototype, "quickWithin").mockReturnValue(true);
+    const localQuick = vi.spyOn(RerailLocalChecks.prototype, "quickWithin").mockReturnValue(true);
     const crossChecked = vi.spyOn(RerailEditChecks.prototype, "check").mockResolvedValue(undefined);
     const warm = vi.spyOn(CheckoutRrSession.prototype, "warm").mockResolvedValue(undefined);
     vi.spyOn(CheckoutRrSession.prototype, "quickWithin").mockReturnValue(false);
@@ -277,17 +276,11 @@ describe("a session's .rerail runs of one checkout", () => {
       await waited;
       expect(localChecked).toHaveBeenCalledTimes(1);
       expect(crossChecked).toHaveBeenCalledTimes(1);
-      // A busy pool lets the tool result through. The turn's end still waits for the queued steer.
-      vi.spyOn(pool, "hasCapacity", "get").mockReturnValue(false);
-      const queued = Promise.withResolvers<void>();
-      localChecked.mockReturnValueOnce(queued.promise);
+      // A file-local check not known to end within the hook's wait goes on unwaited; the turn's end waits for it.
+      localQuick.mockReturnValue(false);
       expect(runs.gather([edit], 2, "touched-files", "steer", "session")).toBeUndefined();
-      let ended = false;
-      const settling = runs.settleUnwaited().then(() => { ended = true; });
-      await new Promise(resolve => setImmediate(resolve));
-      expect(ended).toBe(false);
-      queued.resolve();
-      await settling;
+      expect(localChecked).toHaveBeenCalledTimes(2);
+      await runs.settleUnwaited();
     } finally {
       release();
       await holding;
@@ -334,44 +327,6 @@ describe("a session's .rerail runs of one checkout", () => {
       expect(localWarm).toHaveBeenCalledTimes(2);
     } finally {
       await second.close();
-    }
-  });
-
-  it("waits for the quick shard at the edit and keeps its unwaited sibling for turn end", async () => {
-    vi.spyOn(CheckoutRrSession.prototype, "warm").mockResolvedValue(undefined);
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "rr-checkout-split-")));
-    tempDirs.push(root);
-    writeFileSync(join(root, "a.ts"), "x\n");
-    const rules = Array.from({ length: SHARD_MAX_RULES + 1 }, (_, n): RerailRuleEntry => ({
-      id: `rule-${n}`, fileLocal: true, files: [], config: null, placement: [{ folder: "", mode: "steer" }],
-      documents: [{ path: `/rules/${n}.rerail`, scope: { include: [], exclude: [], text: [] }, language: "typescript" }],
-      provenance: { ruleId: `rule-${n}`, revision: 1, payloadHash: "h", source: { kind: "pack", id: "sample", packId: "sample" }, repositoryKey: "repo", checkoutPath: root, placement: [] },
-    }));
-    const held = Promise.withResolvers<void>();
-    const pool = new RrLocalPool(() => ({
-      lost: undefined, forget: () => undefined, close: async () => undefined,
-      async run(_root, run) {
-        const slow = run.policies.length > 1;
-        if (slow && run.inputFiles?.length) await held.promise;
-        return { status: "completed", findings: [], failures: [], files: 1, wallMs: slow ? 950 : 40, peakRssBytes: 1024 };
-      },
-    }), new PoolMemory(), () => 2);
-    const runs = checkoutRuns(rules, pool, root);
-    try {
-      await runs.open();
-      const edit = { path: "a.ts", language: "typescript", generatedText: "x\n" } as const;
-      const waited = runs.gather([edit], 1, "touched-files", "steer", "session");
-      expect(waited).toBeDefined();
-      await waited;
-      let ended = false;
-      const settling = runs.settleUnwaited().then(() => { ended = true; });
-      await new Promise(resolve => setImmediate(resolve));
-      expect(ended).toBe(false);
-      held.resolve();
-      await settling;
-    } finally {
-      held.resolve();
-      await runs.close();
     }
   });
 

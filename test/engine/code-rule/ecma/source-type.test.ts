@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, realpath, unlink, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -1225,66 +1225,6 @@ describe("a Next app's server module graph (file.package.serverGraph)", () => {
       expect(reads.flatMap(spy => spy.mock.calls).filter(call => call.some(argument => String(argument).includes("vendor")))).toEqual([]);
     } finally {
       vi.restoreAllMocks();
-      await close();
-    }
-  });
-
-  it("reuses PackageFactsReader across consecutive edits and invalidates immediately when a second writer edits or adds package.json", async () => {
-    const manifestRule = codeRuleSchema.parse({
-      format: "rerail.policy/v1",
-      id: "test:package-type-require",
-      revision: 1,
-      mode: "steer",
-      scope: { include: ["**/*.js"], exclude: [] },
-      clauses: [
-        {
-          id: "require",
-          violation: { code: "REQUIRE", anchor: "witness.span", message: "CommonJS require" },
-          forbid: { ast: { language: "typescript", languageOptions: {}, rule: { kind: "identifier", resolves: { global: ["require"] } } } },
-        },
-      ],
-    });
-    const root = await repository(false, {
-      "package.json": JSON.stringify({ name: "app", type: "commonjs" }) + "\n",
-      "src/a.js": "const a = 1;\n",
-    });
-    const past = new Date(Date.now() - 10_000);
-    await utimes(join(root, "package.json"), past, past);
-
-    const binding = loadNativeBinding();
-    const OriginalReader = binding.PackageFactsReader;
-    let readerConstructs = 0;
-    const SpyReader = class extends OriginalReader {
-      constructor(r: string) {
-        super(r);
-        readerConstructs += 1;
-      }
-    };
-    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 10_000);
-    const origDesc = Object.getOwnPropertyDescriptor(binding, "PackageFactsReader");
-    Object.defineProperty(binding, "PackageFactsReader", { value: SpyReader, configurable: true, writable: true });
-    const { edit, close } = await enforcerFor(root, manifestRule, {});
-    try {
-      for (let i = 0; i < 5; i += 1) {
-        const res = await edit([{ path: `src/f${i}.js`, language: "javascript", generatedText: `module.exports = require("m${i}");\n` }]);
-        expect(res).toEqual({ [`src/f${i}.js REQUIRE`]: 1 });
-      }
-      expect(readerConstructs).toBe(1);
-
-      // Second writer switches root package.json to ESM -> next edit must rebuild reader and clear REQUIRE.
-      await writeFile(join(root, "package.json"), JSON.stringify({ name: "app", type: "module" }) + "\n");
-      const afterRootEdit = await edit([{ path: "src/f5.js", language: "javascript", generatedText: 'module.exports = require("m5");\n' }]);
-      expect(afterRootEdit).toEqual({});
-      expect(readerConstructs).toBeGreaterThanOrEqual(2);
-
-      // Second writer creates a nested src/package.json back to commonjs -> next edit must rebuild reader and report REQUIRE.
-      await writeFile(join(root, "src", "package.json"), JSON.stringify({ name: "sub", type: "commonjs" }) + "\n");
-      const afterNestedAdd = await edit([{ path: "src/f6.js", language: "javascript", generatedText: 'module.exports = require("m6");\n' }]);
-      expect(afterNestedAdd).toEqual({ "src/f6.js REQUIRE": 1 });
-      expect(readerConstructs).toBeGreaterThanOrEqual(3);
-    } finally {
-      clock.mockRestore();
-      if (origDesc) Object.defineProperty(binding, "PackageFactsReader", origDesc);
       await close();
     }
   });

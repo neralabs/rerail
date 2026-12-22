@@ -33,7 +33,7 @@ import { stableJsonText } from "../engine/stable-json.js";
 import { ENTRY_POINTS, RERAIL_PACKAGE_NAME } from "../engine/package-root.js";
 import { CURRENT_LINK, DAEMON_ACCESS_TOKEN_FILE, defaultRerailHome, STATUS_LINES_FOLDER, VERSIONS_DIR } from "../engine/storage/rerail-home.js";
 import { mainContentStoreDirectory } from "../engine/native/rerail-build.js";
-import { GitUnavailableError, runGit, type GitResult } from "../engine/git.js";
+import { GitUnavailableError, runGit, type GitQuestion, type GitResult } from "../engine/git.js";
 import { locateAnswer } from "../engine/catalog/checkouts/git-locate.js";
 import { spawn } from "../engine/child-process.js";
 import { replaceFile } from "../engine/file-replace.js";
@@ -1514,8 +1514,8 @@ async function claudeLocalDirectory(workspaceDir: string, context: Context): Pro
  * safe.directory.
  */
 async function mainCheckoutRoot(directory: string): Promise<string | undefined> {
-  if (checkoutOutput(directory, ["rev-parse", "--show-toplevel"]) === undefined) return undefined;
-  const listed = checkoutOutput(directory, ["worktree", "list", "--porcelain", "-z"], GIT_UNKNOWN_OPTION);
+  if (checkoutOutput(directory, ["rev-parse", "--show-toplevel"], "locate-checkout") === undefined) return undefined;
+  const listed = checkoutOutput(directory, ["worktree", "list", "--porcelain", "-z"], "list-worktrees", GIT_UNKNOWN_OPTION);
   const first = listed?.split("\0", 1)[0];
   return first?.startsWith("worktree ") ? realpath(first.slice("worktree ".length)).catch(() => undefined) : undefined;
 }
@@ -1530,8 +1530,8 @@ const GIT_UNKNOWN_OPTION = 129;
  * Only Git's own refusal (or `refused`, an exit by which Git declined this question), or no Git program to ask, lets
  * setup choose the workspace instead of the main checkout.
  */
-function checkoutOutput(directory: string, args: readonly string[], refused?: number): string | undefined {
-  const result = installedGitResult(directory, args);
+function checkoutOutput(directory: string, args: readonly string[], question: GitQuestion, refused?: number): string | undefined {
+  const result = installedGitResult(directory, args, question);
   if (result === undefined || (refused !== undefined && result.status === refused)) return undefined;
   const answer = locateAnswer(directory, result);
   if (answer.kind === "no-answer") throw new Error(`git ${args.join(" ")}: ${answer.error.ending}`, { cause: answer.error });
@@ -1539,9 +1539,9 @@ function checkoutOutput(directory: string, args: readonly string[], refused?: nu
 }
 
 /** Git's result for `args`; undefined when no Git program is installed where Rerail looks, so none can name a checkout. */
-function installedGitResult(directory: string, args: readonly string[]): GitResult | undefined {
+function installedGitResult(directory: string, args: readonly string[], question: GitQuestion): GitResult | undefined {
   try {
-    return runGit(directory, args);
+    return runGit(directory, args, { question });
   } catch (error) {
     if (error instanceof GitUnavailableError) return undefined;
     throw error;

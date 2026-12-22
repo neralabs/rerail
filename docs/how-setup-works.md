@@ -598,16 +598,17 @@ as before with no working-tree changes.
   `"This repository needs Rerail <range> (you have <current>)."` — plus `Run rerail update.` when the running version is older
   than `<range>`; an invalid or unreadable manifest reports why. Main checkouts' requirements propagate to linked worktrees
   on older branches (recorded in `checkout_manifests`) while leaving `checkout_rule_files` rows intact.
-- **Breaking rule-format changes (`rerail.policy/v1` → `v2`, planned):** When a future release introduces a breaking rule format,
-  Rerail keeps reading both formats for at least one release and ships an explicit `rerail rules migrate` command (planned). One
-  person runs `rerail rules migrate` in a single checkout of the repository — updating `.rerail/rules/` (preserving rule
-  IDs) and raising `.rerail/rerail.json`'s `"core"` minimum in the same commit — and merges it through normal Git
-  review; teammates and other checkouts pick up the change via `git pull`, never through an automatic rewrite across
-  checkouts.
-- **Personal rules on this computer (`$RERAIL_HOME`, planned):** Unlike team repositories (which `rerail update` never
-  writes), machine-local personal rules are planned to live under `$RERAIL_HOME` using the same `.rerail` folder layout
-  and loader (#1608), with upgrades/migrations running automatically on them once on first run if they have not already
-  been migrated. Until then, personal library rules remain experimental behind `RERAIL_EXPERIMENTAL_PERSONAL_RULES=1`.
+- **Format changes: `rerail migrate`:** After an update, `rerail migrate` shows what this computer's Rerail and the
+  repository need, and `rerail migrate --apply` applies this computer's part, with a backup first
+  ([upgrading](upgrading.md)). A repository's files (its `.rerail/rules/`, its packs, its configuration) move only with
+  `rerail migrate --apply --repository-files`: one person runs it in a single checkout once everyone who scans the
+  repository runs the new release, preserving rule IDs, and merges it through normal Git review; teammates and other
+  checkouts pick up the change via `git pull`, never through an automatic rewrite across checkouts. `rerail update` and
+  `rerail status` say when a migration is pending.
+- **Personal rules on this computer (`$RERAIL_HOME`):** Personal rules live in files in the Rerail home. Existing
+  database-stored rules move there on first use after an upgrade, or with `rerail migrate --apply`, with a backup
+  first; repositories are untouched ([upgrading](upgrading.md)). Personal-rule authoring remains experimental behind
+  `RERAIL_EXPERIMENTAL_PERSONAL_RULES=1`.
 - **Verification across releases:** Release journeys (`journeys/flows/update-and-leave.journey.ts`) verify `rerail update`
   across a rolling window of recent published stable releases plus the oldest supported updater release (`0.2.1`),
   checking that updates never touch repository files and keep rules, history, and worktree steering working.

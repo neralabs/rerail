@@ -1,5 +1,5 @@
 import type { DirectoryAnalysisRegistration } from "../native/analysis-scope.js";
-import { constants, lstatSync, type Dirent, type Stats } from "node:fs";
+import { constants, type Dirent, type Stats } from "node:fs";
 import { openNoFollow } from "../no-follow.js";
 import { lstat, mkdtemp, opendir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -415,59 +415,6 @@ export type SourceFactsCache = {
   serverGraphs: Map<string, Promise<ReadonlySet<string> | null>>;
 };
 
-const MANIFEST_INPUTS = ["package.json", ".npmignore", ".gitignore", "tsconfig.json", "jsconfig.json"];
-
-/** A config can extend another outside the folder tree. In that case always use a fresh reader. */
-function manifestStamp(folder: string, name: string): string | undefined {
-  const info = lstatSync(join(folder, name), { bigint: true, throwIfNoEntry: false });
-  if (!info) return "-";
-  if (!info.isFile() || name.endsWith("config.json")) return undefined;
-  const safeBefore = BigInt(Date.now() - 2_000) * 1_000_000n;
-  if (info.mtimeNs >= safeBefore || info.ctimeNs >= safeBefore) return undefined;
-  return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
-}
-
-function inputStamps(root: string, file: string): string | undefined {
-  const parts: string[] = [];
-  let folder = dirname(resolve(root, file));
-  if (!withinCheckout(root, folder)) return undefined;
-  for (;;) {
-    const dir = lstatSync(folder, { bigint: true, throwIfNoEntry: false });
-    if (!dir?.isDirectory()) return undefined;
-    const inputs = MANIFEST_INPUTS.map(name => manifestStamp(folder, name));
-    if (inputs.includes(undefined)) return undefined;
-    parts.push(`${folder}:${dir.dev}:${dir.ino}:${inputs.join("|")}`);
-    if (folder === root) return JSON.stringify(parts);
-    folder = dirname(folder);
-  }
-}
-
-/** Keep only the last group of folders. Never share an overlay's graph or a walk's path checks across edits. */
-class ManifestReads {
-  #last: { key: string; reader: NativePackageFactsReader } | undefined;
-
-  forEdits(root: string, edits: readonly CodeRuleEdit[]): SourceFactsCache {
-    const key = this.#key(root, edits);
-    if (key === undefined) {
-      this.#last = undefined;
-      return sourceFactsCache();
-    }
-    if (key !== this.#last?.key) this.#last = { key, reader: new (loadNativeBinding().PackageFactsReader)(root) };
-    return { ...sourceFactsCache(), reader: this.#last.reader };
-  }
-
-  #key(root: string, edits: readonly CodeRuleEdit[]): string | undefined {
-    try {
-      if (edits.some(edit => MANIFEST_INPUTS.includes(posix.basename(edit.path)))) return undefined;
-      const inputs = edits.filter(edit => hasGeneratedText(edit) && loadNativeBinding().readsPackageManifests(edit.language));
-      const stamps = inputs.map(edit => inputStamps(root, edit.path));
-      return stamps.length && !stamps.includes(undefined) ? JSON.stringify(stamps) : undefined;
-    } catch {
-      return undefined;
-    }
-  }
-}
-
 export function sourceFactsCache(): SourceFactsCache {
   return { folders: new Map(), serverGraphs: new Map() };
 }
@@ -663,16 +610,32 @@ function withBlindFiles(failures: readonly AuditFailure[], blindFiles: readonly 
     })),
   ];
 }
-/**
- * Whether a failure is something the audit reports and still completes: a coverage gap (`isCoverageGap`), or, in a
- * repository audit, a file read only in part (`isSourceGap`); a touched-files scan of such a file fails.
- */
-function tolerated(item: AuditFailure, scope: AuditScope): boolean {
-  return isCoverageGap(item) || (scope === "repository" && isSourceGap(item));
+/** Key for deduplicating exact file-level source-gap failures across read, JSON, and `.rerail` passes. */
+function fileGapKey(item: AuditFailure): string | undefined {
+  return item.ruleId === undefined && item.clauseId === "source" && item.path !== undefined
+    ? `${item.path}\0${item.code}\0${item.message}`
+    : undefined;
 }
-/** Whether `failures` fail an audit of `scope`: any does but those it tolerates (`tolerated`). */
-function failsAudit(failures: readonly AuditFailure[], scope: AuditScope): boolean {
-  return failures.some((item) => !tolerated(item, scope));
+/** Filters `incoming` to drop exact file-level source-gap duplicates already in `seen`, recording each new key. */
+function dedupFileGaps(seen: Set<string>, incoming: readonly AuditFailure[]): AuditFailure[] {
+  return incoming.filter((item) => {
+    const key = fileGapKey(item);
+    if (key === undefined) return true;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+/**
+ * Whether a failure is something the audit reports and still completes: a coverage gap (`isCoverageGap`), or a file
+ * read only in part (`isSourceGap`).
+ */
+function tolerated(item: AuditFailure): boolean {
+  return isCoverageGap(item) || isSourceGap(item);
+}
+/** Whether `failures` fail an audit: any does but those it tolerates (`tolerated`). */
+function failsAudit(failures: readonly AuditFailure[]): boolean {
+  return failures.some((item) => !tolerated(item));
 }
 /**
  * Whether a failure is always listed: a blind file's, and a scan-level one (the walk stopped at a guardrail, or the
@@ -682,17 +645,17 @@ function alwaysListed(item: AuditFailure): boolean {
   return item.blind !== undefined || item.stage === "scan";
 }
 /**
- * A cap on the failure list of one audit of `scope`, over the lists it is given in turn (the failures before
+ * A cap on the failure list of one audit, over the lists it is given in turn (the failures before
  * evaluation, then each result page): it keeps every failure `alwaysListed` keeps, the first failure of each rule that
  * ran out of work and of each rule the file's work stopped (so the list names every such rule and the summary counts
  * it), at most `limit` failures that fail the audit and at most `limit` it tolerates (`tolerated`), so gaps never crowd
  * out what failed it. Each list is ordered with those that fail the audit first, then the tolerated ones.
  */
-function auditFailureCap(scope: AuditScope, limit = AUDIT_MAX_FAILURES): (failures: readonly AuditFailure[]) => AuditFailure[] {
+function auditFailureCap(limit = AUDIT_MAX_FAILURES): (failures: readonly AuditFailure[]) => AuditFailure[] {
   let failing = limit;
   let gaps = limit;
   const counted = new Set<string>();
-  const gap = (item: AuditFailure) => tolerated(item, scope);
+  const gap = (item: AuditFailure) => tolerated(item);
   const firstOfRule = (item: AuditFailure) => {
     const kind = isOutOfWork(item) ? "own" : isFileWorkStopped(item) ? "file" : undefined;
     if (kind === undefined || item.ruleId === undefined || counted.has(`${kind}:${item.ruleId}`)) return false;
@@ -785,7 +748,6 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   #gitIgnoreOpenAgainAt = 0;
   /** The ignore-read errors this lane has logged: each distinct one once, however many paths ask. */
   readonly #gitIgnoreReported = new Set<string>();
-  readonly #manifestReads = new ManifestReads();
   #scope: AuditScope;
   #mode: AuditMode;
   #workspace: PreparedWorkspace | undefined;
@@ -837,6 +799,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * adoption): carried across workspace replacements so replaying them with the new facts on disk never hides them
    * from the replacement check.
    */
+  // not checkout-keyed: workspace paths as in #unreported.
   readonly #unreportedRepackaged = new Set<string>();
   #spoolDirectory: string | undefined;
   #spoolSequence = 0;
@@ -847,6 +810,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   /** The edit being checked, while one is. */
   #checking: StoredEdit | undefined;
   /** Only #finishEdit removes an attempt. A revision cannot publish while any of its edits still owes a result. */
+  // not checkout-keyed: the edits this enforcer is checking, each removed when its check ends.
   readonly #unfinished = new Map<StoredEdit, string>();
   /** Told as the pump ends a check, or ends: what a wait for the edits that may steer wakes on (`settleGeneratedEdits`). */
   readonly #checkEnds = new Set<() => void>();
@@ -2388,7 +2352,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   #failScopeAudit(run: ScopeAuditRun, error: unknown): void {
     const all = [...run.failures, failure("scan", "adapter-error", errorMessage(error), undefined, "scan")];
     if (run.scope === "repository") this.#logRepositoryAudit("failed", run.startedAt, 0, 0, 0, 0, all.length);
-    const listed = auditFailureCap(run.scope)(all);
+    const listed = auditFailureCap()(all);
     this.#finishAudit(run.auditId, "failed", [], listed, all.length - listed.length);
     this.#rerail?.abandonAudit(run.auditId);
   }
@@ -2438,7 +2402,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       failures.push(...chunk.failures.map((item) => failure("source", item.code, item.message, item.path, "read")));
       const evaluation = chunk.evaluation;
       if (evaluation !== null && auditId !== undefined)
-        this.#recordProgress(auditId, "repository", evaluation.violations, [...failures, ...evaluation.failures]);
+        this.#recordProgress(auditId, evaluation.violations, [...failures, ...evaluation.failures]);
       if (chunk.overBudget) {
         failures.push(auditBudgetFailure("Repository scan exceeded its 100,000-file or 512 MiB source budget"));
         return { sourcePaths: [], stopped: true, files };
@@ -2499,18 +2463,17 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       sourcePaths.push(file.path);
       bytes += Buffer.byteLength(file.source);
       if (files.length >= AUDIT_BATCH_FILES || bytes >= AUDIT_CHUNK_BYTES) {
-        await this.#flushAuditBatch(workspace, scope, auditId, failures, files);
+        await this.#flushAuditBatch(workspace, auditId, failures, files);
         files = [];
         bytes = 0;
       }
     }
-    if (files.length > 0) await this.#flushAuditBatch(workspace, scope, auditId, failures, files);
+    if (files.length > 0) await this.#flushAuditBatch(workspace, auditId, failures, files);
     return { sourcePaths, stopped: budget.stopped, files: sourcePaths.length };
   }
 
   async #flushAuditBatch(
     workspace: NativeCodeRuleDslWorkspace,
-    scope: AuditScope,
     auditId: string | undefined,
     failures: readonly AuditFailure[],
     files: WorkspaceFile[],
@@ -2518,13 +2481,13 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     await this.#waitForEvaluationIdle();
     if (this.#closing) return;
     const result = await this.#applyRequest(workspace, { files, removed: [], deferGlobal: true });
-    if (auditId !== undefined) this.#recordProgress(auditId, scope, result.violations, [...failures, ...result.failures]);
+    if (auditId !== undefined) this.#recordProgress(auditId, result.violations, [...failures, ...result.failures]);
     await yieldToHost();
   }
 
   /** Records a running audit's results so far, its failures capped as its finished list is (`auditFailureCap`). */
-  #recordProgress(auditId: string, scope: AuditScope, violations: CodeRuleViolation[], failures: readonly AuditFailure[]): void {
-    const listed = auditFailureCap(scope)(failures);
+  #recordProgress(auditId: string, violations: CodeRuleViolation[], failures: readonly AuditFailure[]): void {
+    const listed = auditFailureCap()(failures);
     this.#record(() =>
       this.#audits.progress(auditId, { violations, failures: listed, unlistedFailureCount: failures.length - listed.length }),
     );
@@ -2534,7 +2497,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     const { workspace, auditId, revision, scope, mode, sourcePaths, failures, generatedEdit } = completion;
     if (!(await this.#completeScopeAuditRequest(completion))) return;
     const resultPagesStartedAt = performance.now();
-    const streamed = await this.#withRerailResults(auditId, await this.#resultPages(workspace, scope, auditId, mode === "log" && !generatedEdit, failures));
+    const streamed = await this.#withRerailResults(auditId, await this.#resultPages(workspace, auditId, mode === "log" && !generatedEdit, failures));
     const resultPagesMilliseconds = performance.now() - resultPagesStartedAt;
     const { result, allFailures, unboundedFailures, status } = await this.#recordScopeAuditResult(completion, streamed);
     this.#answerScopeAudit(revision, mode, result, allFailures);
@@ -2551,10 +2514,27 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   }
 
   /** `streamed` with the audit's `.rerail` run's results once that run has ended; a paged audit gets them as a page more. */
-  async #withRerailResults<T extends StreamedAuditResults>(auditId: string | undefined, streamed: T): Promise<T> {
+  async #withRerailResults<
+    T extends StreamedAuditResults & {
+      cap: (failures: readonly AuditFailure[]) => AuditFailure[];
+      seenFileGaps: Set<string>;
+      listedFailureCount: number;
+    },
+  >(auditId: string | undefined, streamed: T): Promise<T> {
     if (this.#rerail === undefined) return streamed;
-    return await this.#rerail.withAuditResults(auditId, streamed, (pageIndex, page) =>
-      this.#record(() => this.#audits.appendResultPage?.(auditId!, pageIndex, page)));
+    let listedFailureCount = streamed.listedFailureCount;
+    const merged = await this.#rerail.withAuditResults(
+      auditId,
+      streamed,
+      (pageIndex, page) => this.#record(() => this.#audits.appendResultPage?.(auditId!, pageIndex, page)),
+      (addedFailures) => {
+        const unbounded = dedupFileGaps(streamed.seenFileGaps, addedFailures);
+        const listed = streamed.paged ? streamed.cap(unbounded) : unbounded;
+        if (streamed.paged) listedFailureCount += listed.length;
+        return { unbounded, listed };
+      },
+    );
+    return { ...merged, listedFailureCount };
   }
 
   /** Applies a scope audit's last request and keeps its index for reuse; false when the evaluator closes meanwhile. */
@@ -2577,24 +2557,25 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
 
   /** A scope audit's result from its pages, recorded as the audit's end, with its analysis scope where it completed. */
   async #recordScopeAuditResult(
-    { workspace, auditId, scope, failures, stopped }: ScopeAuditCompletion,
-    streamed: Pick<Evaluation, "violations" | "failures"> & { paged: boolean },
+    { workspace, auditId, failures, stopped }: ScopeAuditCompletion,
+    streamed: Pick<Evaluation, "violations" | "failures"> & { paged: boolean; listedFailureCount: number },
   ) {
-    // Gaps are listed but do not fail the audit; files read only in part are gaps of a repository audit alone.
+    // Coverage gaps and per-file source gaps are listed and do not fail the audit.
     const result: Evaluation = {
-      status: failsAudit(streamed.failures, scope) ? "failed" : "completed",
+      status: failsAudit(streamed.failures) ? "failed" : "completed",
       violations: streamed.violations,
       failures: streamed.failures,
       metrics: { files: 0, visitedNodes: 0, witnesses: streamed.violations.length },
     };
     const unboundedFailures = [
       ...failures,
-      ...result.failures.map((item) => ({ ...item, stage: "evaluate" as const })),
+      ...result.failures.map((item) => ({ ...item, stage: item.stage ?? ("evaluate" as const) })),
     ];
-    const allFailures = auditFailureCap(scope)(unboundedFailures);
-    // The paged list is capped by the same rule over the same failures, so it leaves out as many.
-    const unlisted = unboundedFailures.length - allFailures.length;
-    const status: AuditResult["status"] = failsAudit(unboundedFailures, scope) ? "failed" : "completed";
+    const allFailures = auditFailureCap()(unboundedFailures);
+    const unlisted = streamed.paged
+      ? unboundedFailures.length - streamed.listedFailureCount
+      : unboundedFailures.length - allFailures.length;
+    const status: AuditResult["status"] = failsAudit(unboundedFailures) ? "failed" : "completed";
     if (status === "completed" && !stopped && this.#analysisStore !== undefined)
       await workspace.retainAnalysisScopeAsync().catch((error: unknown) => {
         const message = errorMessage(error);
@@ -2785,11 +2766,19 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    */
   async #resultPages(
     workspace: NativeCodeRuleDslWorkspace,
-    scope: AuditScope,
     auditId: string | undefined,
     allowPersistentPaging: boolean,
     precedingFailures: readonly AuditFailure[],
-  ): Promise<Pick<Evaluation, "violations" | "failures"> & { paged: boolean; pageCount: number; violationCount: number }> {
+  ): Promise<
+    Pick<Evaluation, "violations" | "failures"> & {
+      paged: boolean;
+      pageCount: number;
+      violationCount: number;
+      cap: (failures: readonly AuditFailure[]) => AuditFailure[];
+      seenFileGaps: Set<string>;
+      listedFailureCount: number;
+    }
+  > {
     const paged =
       allowPersistentPaging &&
       auditId !== undefined &&
@@ -2800,9 +2789,15 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     const failures: AuditFailure[] = [];
     // A paged audit keeps no violations in memory; the count is all the timing line needs.
     let violationCount = 0;
-    // One cap across the preceding failures and every page (`auditFailureCap`).
-    const cap = auditFailureCap(scope);
+    // One cap and file-gap dedup set across the preceding failures, native pages, and `.rerail` page.
+    const cap = auditFailureCap();
+    const seenFileGaps = new Set<string>();
+    for (const item of precedingFailures) {
+      const key = fileGapKey(item);
+      if (key !== undefined) seenFileGaps.add(key);
+    }
     const preceding = cap(precedingFailures);
+    let listedFailureCount = preceding.length;
     let cursor = 0;
     let pageIndex = 0;
     if (paged && precedingFailures.length > 0) {
@@ -2817,9 +2812,13 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     while (true) {
       const page = resultPageSchema.parse(JSON.parse(await workspace.resultPageAsync(cursor, RESULT_PAGE_BYTES, this.#analysisStore !== undefined)));
       violationCount += page.violations.length;
-      const pageFailures = withBlindFiles(page.failures, page.blindFiles).map((item) => ({ ...item, stage: "evaluate" as const }));
+      const pageFailures = dedupFileGaps(
+        seenFileGaps,
+        withBlindFiles(page.failures, page.blindFiles).map((item) => ({ ...item, stage: "evaluate" as const })),
+      );
       if (paged) {
         const listed = cap(pageFailures);
+        listedFailureCount += listed.length;
         this.#record(() =>
           this.#audits.appendResultPage?.(auditId!, pageIndex, {
             violations: page.violations,
@@ -2831,7 +2830,9 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       }
       failures.push(...pageFailures);
       pageIndex += 1;
-      if (page.done) return { violations: violations, failures, paged, pageCount: pageIndex, violationCount };
+      if (page.done) {
+        return { violations, failures, paged, pageCount: pageIndex, violationCount, cap, seenFileGaps, listedFailureCount };
+      }
       if (page.cursor <= cursor) throw new Error("Native result stream did not advance");
       cursor = page.cursor;
       await yieldToHost();
@@ -2860,7 +2861,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     pass?: SourceFactsCache,
   ): Promise<{ evaluation: Evaluation; repackaged: CodeRuleEdit[] }> {
     const serverGraph = workspace.readsServerGraph();
-    const cache = pass ?? this.#manifestReads.forEdits(this.#workspaceRoot, [edit]);
+    const cache = pass ?? sourceFactsCache();
     const overlay = pass === undefined ? overlayOf(edit) : undefined;
     // An edit that deletes its source, or has no generated text, sends no file of its own and waits for no facts.
     const own: WorkspaceFile[] = hasGeneratedText(edit)
@@ -2887,8 +2888,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * removed, and the applied sources an edit gives other facts (`#recheckedFolder`), each once, none of `edits` again.
    */
   async #applyTogether({ workspace, packages }: PreparedWorkspace, edits: readonly CodeRuleEdit[]): Promise<AppliedTogether> {
-    const cache = this.#manifestReads.forEdits(this.#workspaceRoot, edits);
-    const context = { packages, cache, serverGraph: workspace.readsServerGraph(), sent: new Set(edits.map(edit => edit.path)) };
+    const context = { packages, cache: sourceFactsCache(), serverGraph: workspace.readsServerGraph(), sent: new Set(edits.map(edit => edit.path)) };
     const files: WorkspaceFile[] = [];
     const repackaged = new Map<string, CodeRuleEdit[]>();
     for (const edit of edits) {
@@ -3076,8 +3076,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    */
   #recordApplied(workspace: NativeCodeRuleDslWorkspace, request: ApplyRequest, parsed: WorkspaceResult): Evaluation {
     const failures = withBlindFiles(parsed.evaluation.failures, parsed.blindFiles);
-    // An apply is no repository audit: a file read in part fails it (`#finishScopeAudit` decides a repository audit's).
-    const applied: Evaluation = { ...parsed.evaluation, status: failsAudit(failures, "touched-files") ? "failed" : "completed", failures };
+    const applied: Evaluation = { ...parsed.evaluation, status: failsAudit(failures) ? "failed" : "completed", failures };
     if (request.deferGlobal || parsed.replacedPaths == null) {
       if (!request.deferGlobal) this.#workspaceEvaluations.set(workspace, applied);
       return applied;

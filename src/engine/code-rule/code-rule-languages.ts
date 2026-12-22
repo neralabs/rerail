@@ -51,43 +51,6 @@ export const CODE_RULE_DIALECTS = Object.fromEntries(
   ),
 ) as Readonly<Record<CodeRuleDialectLabel, CodeRuleDialect>>;
 
-/** Lowercases ASCII A-Z without touching non-ASCII letters or allocating when already lowercase. */
-function asciiLowerBasename(path: string): string {
-  const slash = path.lastIndexOf("/");
-  const base = slash < 0 ? path : path.slice(slash + 1);
-  for (let i = 0; i < base.length; i += 1) {
-    const code = base.charCodeAt(i);
-    if (code >= 65 && code <= 90) return base.slice(0, i) + lowerAscii(base.slice(i));
-  }
-  return base;
-}
-
-function lowerAscii(base: string): string {
-  let out = "";
-  for (let i = 0; i < base.length; i += 1) {
-    const code = base.charCodeAt(i);
-    out += code >= 65 && code <= 90 ? String.fromCharCode(code + 32) : base[i]!;
-  }
-  return out;
-}
-
-const dotPrefixedMaps = new WeakMap<ReadonlyMap<string, unknown>, boolean>();
-
-function isDotPrefixed(languages: ReadonlyMap<string, unknown>): boolean {
-  let cached = dotPrefixedMaps.get(languages);
-  if (cached === undefined) {
-    cached = true;
-    for (const key of languages.keys()) {
-      if (!key.startsWith(".")) {
-        cached = false;
-        break;
-      }
-    }
-    dotPrefixedMaps.set(languages, cached);
-  }
-  return cached;
-}
-
 /**
  * The language `languages` maps a path's basename to: its longest listed suffix (`.blade.php` before `.php`),
  * keys lowercase with their dot and the basename lowercased in ASCII only. The basename must be longer than the
@@ -95,26 +58,10 @@ function isDotPrefixed(languages: ReadonlyMap<string, unknown>): boolean {
  * (`WorkspaceIndexTask::source_language`) applies the same rule to the same map.
  */
 export function languageOfPath<T>(languages: ReadonlyMap<string, T>, path: string): T | undefined {
-  const name = asciiLowerBasename(path);
-  if (isDotPrefixed(languages)) return dotSuffix(languages, name);
-  return longestSuffix(languages, name);
-}
-
-function dotSuffix<T>(languages: ReadonlyMap<string, T>, name: string): T | undefined {
-  // A dotfile cannot be its own extension. Check the longest suffix first.
-  let dot = name.indexOf(".", 1);
-  while (dot !== -1) {
-    const match = languages.get(name.slice(dot));
-    if (match !== undefined) return match;
-    dot = name.indexOf(".", dot + 1);
-  }
-  return undefined;
-}
-
-function longestSuffix<T>(languages: ReadonlyMap<string, T>, name: string): T | undefined {
+  const name = path.slice(path.lastIndexOf("/") + 1).replace(/[A-Z]+/g, upper => upper.toLowerCase());
   let found: { suffix: string; language: T } | undefined;
   for (const [suffix, language] of languages) {
-    if (name.length > suffix.length && name.endsWith(suffix) && suffix.length > (found?.suffix.length ?? -1)) {
+    if (name.length > suffix.length && name.endsWith(suffix) && (found === undefined || suffix.length > found.suffix.length)) {
       found = { suffix, language };
     }
   }

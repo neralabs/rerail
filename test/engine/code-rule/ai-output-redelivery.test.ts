@@ -196,8 +196,8 @@ it.each(["queued", "evaluating", "failing its check", "waiting for the batch", "
   },
 );
 
-// The tie moves x and replaces y. The other evaluator reports e and t. This one owes only x
-// unless the runtime drops both steers, even if the writer's retry has already queued.
+// The tie moves x and replaces y. The other evaluator reports e and t. This one owes only x, even if the writer's
+// retry has already queued, unless a steer at the tie's revision drops.
 it.each([
   { next: "turn end before a write", retry: true, through: 1, expected: [[2, [2]], [3, [4]]] },
   { next: "a write after hearing the tie", retry: false, through: 1, expected: [[3, [2, 4]]] },

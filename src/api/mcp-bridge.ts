@@ -9,14 +9,16 @@ import {
   readDaemonState,
   recordedDaemonStatus,
   type DaemonEndpoint,
+  type DaemonFetch,
   type DaemonMachine,
   type DaemonState,
 } from "../runtime/daemon-control.js";
+import type { DaemonResponse } from "../runtime/daemon/http.js";
 import { checkoutRealpath } from "../engine/catalog/checkout-control.js";
 import { CALLER_CWD_HEADER } from "../engine/catalog/repository-model.js";
 import { defaultRerailHome } from "../engine/storage/rerail-home.js";
 
-export type RerailMcpBridgeFetch = (endpoint: URL, init: RequestInit) => Promise<Response>;
+export type RerailMcpBridgeFetch = DaemonFetch;
 
 export interface RerailMcpBridgeOptions {
   /** The folder the coding agent runs in; defaults to the process cwd. */
@@ -248,7 +250,7 @@ async function post(
   callerHeaders: Readonly<Record<string, string>>,
   fetchImpl: RerailMcpBridgeFetch | undefined,
   bound: CallBound,
-): Promise<Response> {
+): Promise<DaemonResponse> {
   const endpoint = await daemon.endpoint(bound);
   bound.sent();
   try {
@@ -268,7 +270,7 @@ async function post(
 }
 
 /** The line the daemon's `response` with `body` answers the call with; undefined when the server sent no body. */
-function answerLine(response: Response, body: string): string | undefined {
+function answerLine(response: DaemonResponse, body: string): string | undefined {
   if (response.ok) return body === "" ? undefined : body;
   // A refusal is not an MCP answer: the client gets a JSON-RPC error that says what to do, not the daemon's body.
   if (response.status === 401) throw new Error(DAEMON_REFUSED);

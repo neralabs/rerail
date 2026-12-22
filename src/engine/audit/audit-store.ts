@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { and, count, desc, eq, getTableColumns, getTableName, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import type { SQLiteColumn } from "drizzle-orm/sqlite-core";
 import { z } from "zod";
-import { LazyReadonlyRerailDatabase, openRerailDatabase, type RerailDatabase } from "../storage/database.js";
+import { LazyReadonlyRerailDatabase, openRerailDatabase, type OpenReader, type RerailDatabase } from "../storage/database.js";
 import { decodeCursor, encodeCursor } from "../storage/page-cursor.js";
 import { flushRecordWrites, openRecordWriter, type RecordWriter } from "../storage/record-writes.js";
 import { holdsTable } from "../storage/table-probe.js";
@@ -1533,11 +1533,15 @@ export class SqliteAuditReader implements AuditReader {
   readonly #log: AuditSource["log"];
 
   /** `log`: where the line that names an audit whose stored lists do not read goes (`sayUnreadable`). */
-  constructor(path: string, { repositoryId, log = process.stderr }: { repositoryId?: string | readonly string[]; log?: AuditSource["log"] } = {}) {
+  constructor(path: string, { repositoryId, log = process.stderr, opener }: {
+    repositoryId?: string | readonly string[];
+    log?: AuditSource["log"];
+    opener?: OpenReader;
+  } = {}) {
     this.path = path;
     this.#repositoryId = repositoryId;
     this.#log = log;
-    this.#database = new LazyReadonlyRerailDatabase(path);
+    this.#database = new LazyReadonlyRerailDatabase(path, opener);
   }
 
   get(auditId: string): AuditRecord | undefined {

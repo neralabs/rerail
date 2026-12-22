@@ -74,13 +74,24 @@ export function answerArgs(step: SetupStep): string[] {
   return [...option.next.args];
 }
 
-/** The first set-up run: npx downloads and installs core, then set-up prints its first question. */
-function runNpxSetup(sandbox: Sandbox, options: { version: string; agents?: string[] }): Promise<WatchedRun> {
+/** Installs with npm globally in the sandbox home when asked, otherwise npx; set-up prints its first question. */
+async function runSetup(sandbox: Sandbox, options: { version: string; agents?: string[]; global?: boolean }): Promise<WatchedRun> {
   const agents = options.agents === undefined ? [] : ["--agents", options.agents.join(",")];
+  const args = ["setup", "--json", "--port", String(sandbox.ports.first), ...agents];
+  const env = withoutAutostart(sandbox.env("person"));
+  if (options.global === true) {
+    const prefix = join(sandbox.home, "npm-global");
+    const installed = await runProgram(process.platform === "win32" ? "npm.cmd" : "npm",
+      ["install", "--global", "--prefix", prefix, `${CORE_PACKAGE}@${options.version}`],
+      { cwd: sandbox.repo, env, timeoutMs: INSTALL_TIMEOUT_MS, shell: process.platform === "win32" });
+    if (installed.status !== 0) throw new Error(`global installation failed:\n${installed.stdout}\n${installed.stderr}`);
+    const cli = join(prefix, ...(process.platform === "win32" ? [] : ["lib"]), "node_modules", "@neralabs", "rerail", "dist", "cli", "cli.js");
+    return runProgram(process.execPath, [cli, ...args], { cwd: sandbox.repo, env, timeoutMs: INSTALL_TIMEOUT_MS });
+  }
   const npx = process.platform === "win32" ? "npx.cmd" : "npx";
-  return runProgram(npx, ["--yes", `${CORE_PACKAGE}@${options.version}`, "setup", "--json", "--port", String(sandbox.ports.first), ...agents], {
+  return runProgram(npx, ["--yes", `${CORE_PACKAGE}@${options.version}`, ...args], {
     cwd: sandbox.repo,
-    env: withoutAutostart(sandbox.env("person")),
+    env,
     timeoutMs: INSTALL_TIMEOUT_MS,
     // Node starts a .cmd file only through a shell; the arguments hold no character cmd.exe reads.
     shell: process.platform === "win32",
@@ -140,10 +151,11 @@ async function answerSetup(sandbox: Sandbox, first: WatchedRun, label: string, c
  * Runs `npx @neralabs/rerail@<version> setup --json --port <ports.first> [--agents …]` in the sandbox's repository as a
  * person, answers each question with the installed launcher, as the step's options say, and checks the candidate is
  * what is installed and running ({@link assertCandidateInstalled}). Each step's JSON is kept under `<root>/artifacts`.
+ * `global` instead installs with `npm install --global` under the sandbox home and runs that installed CLI.
  * Answers what set-up showed; `progress`, when given, is filled in as set-up goes.
  */
-export async function setUpRerail(sandbox: Sandbox, options: { version: string; agents?: string[]; progress?: SetupProgress }): Promise<SetupScreens> {
-  const first = await runNpxSetup(sandbox, options);
+export async function setUpRerail(sandbox: Sandbox, options: { version: string; agents?: string[]; progress?: SetupProgress; global?: boolean }): Promise<SetupScreens> {
+  const first = await runSetup(sandbox, options);
   if (options.progress !== undefined) Object.assign(options.progress, { firstRunElapsedMs: first.elapsedMs, firstRunStderr: first.stderrLines });
   const screens = await answerSetup(sandbox, first, "setup", sandbox.repo, options.progress);
   await assertCandidateInstalled(sandbox, options.version);

@@ -25,46 +25,18 @@ import {
  * every code rule. Undefined outside every folder, and where that folder turns the rule off.
  */
 export function modeAt(placement: CodeRulePlacement, path: string): RuleMode | undefined {
-  if (placement.length === 1 && placement[0]!.folder === "") return placement[0]!.mode ?? undefined;
-  let bestLength = -1;
-  let bestMode: RuleMode | undefined;
-  for (const entry of placement) {
-    if (entry.folder.length > bestLength && folderContains(entry.folder, path)) {
-      bestLength = entry.folder.length;
-      bestMode = entry.mode ?? undefined;
-    }
-  }
-  return bestMode;
-}
-
-const COMPILED_GLOBS = new Map<string, RegExp | "invalid">();
-const MAX_CACHED_GLOBS = 4096;
-
-function globListKey(globs: readonly string[]): string {
-  let key = "";
-  for (const glob of globs) key += `${glob.length}:${glob}`;
-  return key;
-}
-
-function cachedGlob(globs: readonly string[]): RegExp | "invalid" {
-  const key = globListKey(globs);
-  const hit = COMPILED_GLOBS.get(key);
-  if (hit !== undefined) return hit;
-  let compiled: RegExp | "invalid";
-  try {
-    compiled = globPattern(globs);
-  } catch {
-    compiled = "invalid";
-  }
-  if (COMPILED_GLOBS.size >= MAX_CACHED_GLOBS) COMPILED_GLOBS.clear();
-  COMPILED_GLOBS.set(key, compiled);
-  return compiled;
+  const holding = placement.filter(entry => folderContains(entry.folder, path));
+  const deepest = holding.sort((left, right) => right.folder.length - left.folder.length)[0];
+  return deepest?.mode ?? undefined;
 }
 
 /** Whether one of `globs` matches `path`; undefined where a glob does not read here (the engine read it, so the caller runs the rule rather than skip it). */
 function matchesAny(globs: readonly string[], path: string): boolean | undefined {
-  const compiled = cachedGlob(globs);
-  return compiled === "invalid" ? undefined : compiled.test(path);
+  try {
+    return globPattern(globs).test(path);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -77,16 +49,12 @@ function ofLanguage(language: string | null, path: string): boolean {
   return dialect !== undefined && codeRuleLanguageDialects(language).includes(dialect);
 }
 
-function isHiddenBasename(path: string): boolean {
-  return path.charCodeAt(path.lastIndexOf("/") + 1) === 46;
-}
-
 /**
  * Whether a `.scope text` glob of `text` reads `path` as text. The engine reads no hidden file (`.draft.html`) as text
  * (`corpus::scoped`), so a write of one starts no run.
  */
 function readsAsText(text: readonly string[], path: string): boolean {
-  if (text.length === 0 || isHiddenBasename(path)) return false;
+  if (text.length === 0 || path.slice(path.lastIndexOf("/") + 1).startsWith(".")) return false;
   return matchesAny(text, path) !== false;
 }
 
@@ -100,77 +68,14 @@ function readsAsFile(document: Pick<RerailRunDocument, "scope" | "language">, pa
  * matches (any, when it has none), none of its `exclude` globs does, and it reads the file ({@link readsAsFile}).
  */
 export function inRuleScope(document: Pick<RerailRunDocument, "scope" | "language">, path: string): boolean {
-  if (!readsAsFile(document, path)) return false;
   const { include, exclude } = document.scope;
   const included = include.length === 0 || (matchesAny(include, path) ?? true);
-  return included && (exclude.length === 0 || matchesAny(exclude, path) !== true);
+  return included && readsAsFile(document, path) && matchesAny(exclude, path) !== true;
 }
 
 /** Whether a write of `path` is one for `rule` to judge: its placement turns it on there and one of its documents takes the file. */
 export function takes(rule: RerailRuleEntry, path: string): boolean {
   return modeAt(rule.placement, path) !== undefined && rule.documents.some(document => inRuleScope(document, path));
-}
-
-interface CompiledScopeMatcher {
-  readonly placement: CodeRulePlacement;
-  readonly include: RegExp | null;
-  readonly exclude: RegExp | null;
-  readonly text: RegExp | "invalid" | null;
-}
-
-function matchesPlacementAndGlobs(matcher: CompiledScopeMatcher, path: string): boolean {
-  if (modeAt(matcher.placement, path) === undefined) return false;
-  if (matcher.include !== null && !matcher.include.test(path)) return false;
-  if (matcher.exclude !== null && matcher.exclude.test(path)) return false;
-  return true;
-}
-
-function knownLanguage(language: string | null): language is CodeRuleAstLanguage {
-  return language !== null && isCodeRuleAstLanguage(language);
-}
-
-function restriction(globs: readonly string[]): RegExp | null {
-  if (!globs.length) return null;
-  const pattern = cachedGlob(globs);
-  return pattern === "invalid" ? null : pattern;
-}
-
-/** Share identical scopes and ask for a file's dialect once, even for a pack of hundreds of rules. */
-export function compileRuleTakes(rules: readonly RerailRuleEntry[]): (path: string) => boolean {
-  const byDialect = new Map<CodeRuleDialectLabel, CompiledScopeMatcher[]>();
-  const any: CompiledScopeMatcher[] = [];
-  const text: CompiledScopeMatcher[] = [];
-  const seen = new Set<string>();
-  function add(placement: CodeRulePlacement, { language, scope }: RerailRunDocument): void {
-    const key = JSON.stringify([placement, language, scope]);
-    if (seen.has(key)) return;
-    seen.add(key);
-    const matcher = {
-      placement, include: restriction(scope.include), exclude: restriction(scope.exclude),
-      text: scope.text.length ? cachedGlob(scope.text) : null,
-    };
-    if (!knownLanguage(language)) {
-      any.push(matcher);
-      return;
-    }
-    for (const dialect of codeRuleLanguageDialects(language)) append(dialect, matcher);
-    if (matcher.text !== null) text.push(matcher);
-  }
-  function append(dialect: CodeRuleDialectLabel, matcher: CompiledScopeMatcher): void {
-    const list = byDialect.get(dialect);
-    if (list === undefined) byDialect.set(dialect, [matcher]);
-    else list.push(matcher);
-  }
-  for (const rule of rules) {
-    if (rule.placement.some(entry => entry.mode !== null)) rule.documents.forEach(doc => add(rule.placement, doc));
-  }
-  return path => {
-    const matches = (matcher: CompiledScopeMatcher): boolean => matchesPlacementAndGlobs(matcher, path);
-    if (any.some(matches)) return true;
-    const dialect = codeRuleDialectForPath(path);
-    if (dialect !== undefined && byDialect.get(dialect)?.some(matches)) return true;
-    return !isHiddenBasename(path) && text.some(m => (m.text === "invalid" || m.text?.test(path)) && matches(m));
-  };
 }
 
 /**
