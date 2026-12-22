@@ -15,7 +15,7 @@ import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit
 import { asWritten, reportScope, type Gathered } from "./rr-edit-runs.js";
 import type { RrLocalOutcome, RrLocalPool } from "./rr-local-pool.js";
 import { defaultRerailHome } from "../storage/rerail-home.js";
-import { checkGroups, groupProgram, localGroups, localProgram, prepareLocalProgram, useProgram } from "./programs/rr-pack-program.js";
+import { buildingOther, checkGroups, groupProgram, localGroups, localProgram, prepareLocalProgram, useProgram } from "./programs/rr-pack-program.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { insideAny, takes } from "./rr-rule-scope.js";
@@ -223,8 +223,8 @@ export class RerailLocalChecks {
   }
 
   /**
-   * Each program waits for its shared preparation (`prepareLocalProgram`: joined where one runs, started where none
-   * does) before a worker opens it under the file's deadline. A program it could not store, the worker prepares itself.
+   * Each program's shared build is asked for, and waited for where it is the one running (`#shared`), before a worker
+   * opens the program under the file's deadline. A program not stored by then, the worker prepares itself.
    */
   async #checkPrepared(written: readonly Gathered[], owner: AuditOwner, active: readonly RerailRuleEntry[], matching: readonly RerailRuleEntry[]): Promise<void> {
     const groups = localGroups(active, matching);
@@ -238,11 +238,22 @@ export class RerailLocalChecks {
     if (check.rules.length === 0) return this.#finish(check, { status: "failed", violations: [], failures: check.changed });
     const home = defaultRerailHome();
     const programs = groups.map(group => group.filter(rule => valid.has(rule)));
-    await Promise.all(programs.map(group => prepareLocalProgram(home, groupProgram(this.#host.workspaceRoot, group))));
+    await Promise.all(programs.map(group => this.#shared(home, group)));
     const ready = programs.flatMap(group => checkGroups(home, group, this.#host.pool.canDivide))
       .filter(({ rules }) => rules.some(rule => selected.has(rule.id)));
     const outcomes = await Promise.all(ready.map(({ rules, key }) => this.#runGroup(check, rules, key)));
     await this.#settle(check, combined(check, ready.map(part => part.rules), outcomes));
+  }
+
+  /**
+   * The shared build of `group`'s program (`prepareLocalProgram`: joined where it runs, started where the line is
+   * empty), for an edit to wait for. Behind another program's build the edit does not wait, as the daemon prepares one
+   * program at a time: its own build stays in line for later sessions, and its worker prepares a copy now.
+   */
+  #shared(home: string, group: readonly RerailRuleEntry[]): Promise<boolean> | undefined {
+    const program = groupProgram(this.#host.workspaceRoot, group);
+    const build = prepareLocalProgram(home, program);
+    return buildingOther(home, program) ? undefined : build;
   }
 
   async #runGroup(check: LocalCheck, rules: readonly RerailRuleEntry[], programKey: string | null): Promise<RrLocalOutcome> {

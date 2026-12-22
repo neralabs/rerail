@@ -217,6 +217,15 @@ export async function prepareLocalProgram(home: string, program: LocalProgram, c
   return result;
 }
 
+/**
+ * Whether the build the home's line runs now is of another program than `program`: each build waits for those asked
+ * before it, so the line's first is the one that runs. An edit does not wait behind it; its own build stays in line.
+ */
+export function buildingOther(home: string, program: LocalProgram): boolean {
+  const first = preparing.get(home)?.keys().next().value;
+  return first !== undefined && first !== programKey(program);
+}
+
 /** Another process holds the home's preparation lock: no failure of this program. */
 class PreparingElsewhere extends Error {}
 

@@ -7,7 +7,10 @@ import type { CodeRuleEdit, RuleSteerDelivery, SteerMetadata } from "../../../sr
 import type { RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import type { ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
 import { QUICK_MARGIN_MS, RerailLocalChecks } from "../../../src/engine/rr/rr-local-checks.js";
+import * as compileChecks from "../../../src/engine/catalog/pack-compile-checks.js";
 import * as programs from "../../../src/engine/rr/programs/rr-pack-program.js";
+import * as childProcess from "../../../src/engine/rr/rr-child-process.js";
+import { defaultRerailHome } from "../../../src/engine/storage/rerail-home.js";
 import { RrLocalPool, type RrLocalOutcome, type RrLocalRequest } from "../../../src/engine/rr/rr-local-pool.js";
 import { PoolMemory } from "../../../src/engine/rr/rr-run-slots.js";
 import { ruleFileSha256 } from "../../../src/engine/rr/rr-rule-reads.js";
@@ -123,6 +126,42 @@ describe("RerailLocalChecks", () => {
     // Before its first check nothing says a check is quick; after one of 18 ms, a 1 s wait may wait for the next.
     expect(checks.quickWithin(10_000)).toBe(true);
     expect(checks.quickWithin(100)).toBe(false);
+  });
+
+  it("checks an edit at once while the daemon prepares another program, its own program left in line", async () => {
+    vi.mocked(programs.prepareLocalProgram).mockRestore();
+    const root = tempDir("rr-local-line-");
+    const ruleDir = tempDir("rr-local-line-rules-");
+    vi.stubEnv("RERAIL_HOME", tempDir("rr-local-line-home-"));
+    writeFileSync(join(root, "a.ts"), "const x = 1;\n");
+    vi.spyOn(compileChecks, "engineBuild").mockReturnValue("engine");
+    const release = Promise.withResolvers<void>();
+    vi.spyOn(childProcess, "runChild").mockImplementation(async () => {
+      await release.promise;
+      return { status: "failed", message: "held" };
+    });
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    // The daemon prepares another pack's defaults, one build at a time.
+    const other = programs.prepareLocalProgram(defaultRerailHome(), { policies: [join(ruleDir, "other.rerail")], options: {}, files: [] }, { pack: "other" });
+    const ran: string[][] = [];
+    const pool = { canDivide: false, run: async (request: RrLocalRequest) => {
+      ran.push([...request.inputFiles]);
+      return { status: "completed", files: 1, wallMs: 1, peakRssBytes: 0, failures: [], findings: [] };
+    } } as unknown as RrLocalPool;
+    const local = new RerailLocalChecks({
+      sessionId: "s1", workspaceRoot: root, rules: () => [makeRule(ruleDir, "no-bad-ts", ["**/*.ts"], "typescript")], catalogRevision: () => "v1",
+      audits: { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
+      steerTarget: { sessionId: "s1", delivery: { requestSteer: async () => undefined }, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
+      nestedCheckouts: () => [], pool,
+    });
+    const checked = local.check([{ path: "a.ts", language: "typescript", generatedText: "const x = 1;\n", previousText: "" }], 1, "ai-output", "steer", "session");
+    try {
+      await vi.waitFor(() => expect(ran).toEqual([["a.ts"]]));
+    } finally {
+      release.resolve();
+      await Promise.all([checked, other]);
+      vi.unstubAllEnvs();
+    }
   });
 
   it("is not quick before its first completed check", () => {
