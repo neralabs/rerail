@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import semver from "semver";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { loadRuleCatalog, RERAIL_PACK_CORE_FLOOR } from "../../src/engine/index.js";
+import { installedPackRefreshPending, loadRuleCatalog, RERAIL_PACK_CORE_FLOOR } from "../../src/engine/index.js";
 import { CommandTimeoutError, KILL_GRACE_MS, type NpmRunner, type Progress } from "../../src/runtime/index.js";
 import {
   addPackSpecs,
@@ -366,12 +366,26 @@ describe("installPackVersions", { timeout: COMPILING_TIMEOUT_MS }, () => {
 
   it("removes a pack it installed that is left out, when none was installed before", async () => {
     const home = temporaryHome();
-    const store = copiesStore(home, { "9.0.0": ">=9.0.0" });
+    const store = { ...copiesStore(home, { "9.0.0": ">=9.0.0" }), coreVersion: "0.3.4" };
 
     expect(await installPackVersions([typescriptAt("9.0.0")], store)).toMatch(/cannot be used/u);
 
     expect(store.removes).toEqual([["@neralabs/rerail-pack-typescript"]]);
     expect(loadRuleCatalog(home).packs.has("typescript")).toBe(false);
+    expect(existsSync(join(home, "pack-refresh", "0.3.4.json"))).toBe(false);
+  });
+
+  it("records a pack-refresh receipt when populating an empty pack store, but not when pre-existing packs were already installed", async () => {
+    const freshHome = temporaryHome();
+    const freshStore = { ...copiesStore(freshHome, { "0.1.1": FITS }), coreVersion: "0.3.4" };
+    expect(await installPackVersions([typescriptAt("0.1.1")], freshStore)).toBeUndefined();
+    expect(installedPackRefreshPending(freshHome, "0.3.4")).toBe(false);
+    expect(installedPackRefreshPending(freshHome, "0.3.5")).toBe(true);
+
+    // Adding another pack on a newer core without refreshing pre-existing packs keeps the refresh pending.
+    const upgradeStore = { ...copiesStore(freshHome, { "0.1.2": FITS }), coreVersion: "0.3.5" };
+    expect(await installPackVersions([typescriptAt("0.1.2")], upgradeStore)).toBeUndefined();
+    expect(installedPackRefreshPending(freshHome, "0.3.5")).toBe(true);
   });
 
   it("installs nothing when every pack named is installed at that version", async () => {

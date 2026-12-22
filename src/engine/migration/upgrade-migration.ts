@@ -35,6 +35,9 @@ export const MIGRATE_SCHEMA = "rerail.migrate/1";
  * configuration moves into `.rerail/rerail.json` last (`configuration`): it is the one step a release before 0.3.0
  * cannot follow, since it reads packs from `.rerail/packs.json` alone.
  */
+/** In the Rerail home: backups written before `rerail migrate` changes files or the database. */
+export const MIGRATE_BACKUPS_FOLDER = "backups";
+
 export const UPGRADE_STEP_ORDER = ["personal-rules", "custom-rules", "repository-packs", "rule-syntax", "configuration"] as const;
 
 export type UpgradeStepId = (typeof UPGRADE_STEP_ORDER)[number];
@@ -558,7 +561,7 @@ export class MigrationBackup {
   private ensureFolder(): string {
     if (this.folder === undefined) {
       const stamp = new Date().toISOString().replace(/[:.]/gu, "-");
-      const folder = join(this.home, "backups", `migrate-${stamp}-${process.pid}-${randomUUID()}`);
+      const folder = join(this.home, MIGRATE_BACKUPS_FOLDER, `migrate-${stamp}-${process.pid}-${randomUUID()}`);
       mkdirSync(join(folder, "files"), { recursive: true, mode: 0o700 });
       this.folder = folder;
     }

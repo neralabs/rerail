@@ -656,7 +656,7 @@ async function updateTo(sandbox: Sandbox, candidate: CandidateSet, name: string)
   keepRecord(sandbox, `${name}-update`, { status: updated.status, stdout: updated.stdout, stderr: updated.stderr });
   expect(updated.status, `${updated.stdout}\n${updated.stderr}`).toBe(0);
   expect(repositoryFiles(sandbox), "rerail update writes nothing in the repository").toEqual(treeBefore);
-  const session = scriptedSession(personsAgent(sandbox), "claude-code", `${name}-after-update`);
+  const session = scriptedSession(personsAgent(sandbox), "claude-code", `${name}-after-update-start`);
   await session.start();
   await session.stop();
   await assertCandidateInstalled(sandbox, candidate.core);

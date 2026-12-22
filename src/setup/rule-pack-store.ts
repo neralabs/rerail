@@ -51,6 +51,7 @@ import { defaultRerailHome, UPDATE_STATE_FILE } from "../engine/storage/rerail-h
 import { checkRegistry, CommandTimeoutError, isRegistryUnusable, outsideAnyProject, prefixInstallNpm, runNpm, unreachableRegistryReason, type NpmRunner } from "../runtime/npm.js";
 import { formatDuration, NO_PROGRESS, type Progress } from "../runtime/progress.js";
 import { withPacksLock } from "./packs-lock.js";
+import { recordInstalledPackRefresh } from "./installed-pack-refresh.js";
 
 /** The dist-tag a pack is fetched under when core's update channel has no version of it: where every release publishes. */
 export const PACK_FALLBACK_TAG = "next";
@@ -892,7 +893,15 @@ async function installChecked(
       ...stopped.filter(pack => !merged.some(entry => entry.packageName === pack.packageName))
         .map(pack => whyPackInstallFailed(catalog, pack.packageName, `${pack.packageName ?? pack.id} would stop loading`)),
     ];
-    if (problems.length === 0) return { installed: expected, merged: await removeMerged(store, merged) };
+    if (problems.length === 0) {
+      const removedMerged = await removeMerged(store, merged);
+      // Packs freshly installed into an empty store already fit this core: record the receipt so the next command
+      // does not re-query npm (or stall offline, #633) trying to refresh packs this core just installed.
+      if (before.size === 0 && expected.length > 0) {
+        await recordInstalledPackRefresh(home, store.coreVersion ?? managedCoreVersion(home));
+      }
+      return { installed: expected, merged: removedMerged };
+    }
     return { problem: `${joinReasons(problems)} ${await restorePrefix(store, before)}` };
   });
 }

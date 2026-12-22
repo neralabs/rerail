@@ -13,13 +13,13 @@ const OK: RrRunOutcome = { status: "completed", findings: [], failures: [], file
 
 interface FakeWorker {
   readonly session: ResidentRrSession;
-  readonly calls: { root: string; policies: readonly string[]; inputFiles: readonly string[] | undefined }[];
+  readonly calls: { root: string; policies: readonly string[]; inputFiles: readonly string[] | undefined; deadlineMs: number }[];
   closed: boolean;
   forgotten: string[];
   setLost(why: string): void;
 }
 
-function makeWorker(onRun: (root: string, policies: readonly string[], inputFiles: readonly string[] | undefined) => Promise<RrRunOutcome>): FakeWorker {
+function makeWorker(onRun: (root: string, policies: readonly string[], inputFiles: readonly string[] | undefined, deadlineMs: number) => Promise<RrRunOutcome>): FakeWorker {
   let lost: string | undefined;
   const calls: FakeWorker["calls"] = [];
   const forgotten: string[] = [];
@@ -34,9 +34,9 @@ function makeWorker(onRun: (root: string, policies: readonly string[], inputFile
       get lost() {
         return lost;
       },
-      async run(root, run) {
-        calls.push({ root, policies: run.policies, inputFiles: run.inputFiles });
-        return await onRun(root, run.policies, run.inputFiles);
+      async run(root, run, deadlineMs) {
+        calls.push({ root, policies: run.policies, inputFiles: run.inputFiles, deadlineMs });
+        return await onRun(root, run.policies, run.inputFiles, deadlineMs);
       },
       forget(root) {
         forgotten.push(root);
@@ -239,5 +239,39 @@ describe("RrLocalPool", () => {
       await pool.release();
     }
     expect(pool.measuredWallMs(["/a.rerail"], {})).toBeUndefined();
+  });
+
+  it("gives cold policy compiles and checks queued behind them the cold deadline, then uses the warm deadline once compiled", async () => {
+    vi.useFakeTimers();
+    const coldGate = Promise.withResolvers<RrRunOutcome>();
+    const workers: FakeWorker[] = [];
+    const pool = new RrLocalPool(
+      () => {
+        const worker = makeWorker(async (_root, _policies, inputFiles) => (inputFiles?.length === 0 ? await coldGate.promise : OK));
+        workers.push(worker);
+        return worker.session;
+      },
+      new PoolMemory(),
+      () => 1,
+      () => 1_000,
+      () => 5_000,
+    );
+    pool.hold();
+    try {
+      const warming = pool.warm({ root: "/repo", policies: ["/py.rerail"], options: {} });
+      const queued = pool.run({ root: "/repo", policies: ["/py.rerail"], options: {}, inputFiles: ["app/checks.py"] });
+      // Past the warm 1 s deadline, the queued check is still waiting behind the cold compile rather than timing out.
+      await vi.advanceTimersByTimeAsync(2_000);
+      coldGate.resolve({ ...OK, wallMs: 2_000 });
+      expect(await queued).toEqual(OK);
+      await warming;
+      expect(workers).toHaveLength(1);
+      expect(workers[0]!.calls.map(call => ({ inputFiles: call.inputFiles, deadlineMs: call.deadlineMs }))).toEqual([
+        { inputFiles: [], deadlineMs: 5_000 },
+        { inputFiles: ["app/checks.py"], deadlineMs: 1_000 },
+      ]);
+    } finally {
+      await pool.release();
+    }
   });
 });
