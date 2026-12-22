@@ -386,6 +386,7 @@ impl SegmentWriter {
         super::prepare_cache_directory(&self.dir).map_err(StoreError::io("make folder", &self.dir))?;
         let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let file = self.dir.join(format!("w-{}-{n}.seg", std::process::id()));
+        // The lease reports a failure as text that names the file, not as an `io::Error`, so it stays `Invalid`.
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         let open = Open::Mapped(rerail_accel::gpu::shared::lease_deferrable_host(kind::JOURNAL, bytes, &file).map_err(StoreError::Invalid)?);
         #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
@@ -566,5 +567,23 @@ mod tests {
         for value in 0..32u64 {
             assert_eq!(segments.entry(value as usize).bytes(), value.to_le_bytes());
         }
+    }
+
+    /// A segment that cannot take its number's name fails naming both its file and that name.
+    #[test]
+    fn a_segment_that_cannot_be_named_names_both_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("private");
+        rerail_blocks::mapped::make_folder(&dir).unwrap();
+        let mut writer = SegmentWriter::new(&dir, 1, ALIGN);
+        writer.put(1, 1, &[0; 32], |out| out.copy_from_slice(&[7])).unwrap();
+        let mut segments = writer.seal();
+        segments.write_back(rerail_blocks::block::Flush::None).unwrap();
+        // A folder that does not exist: the move fails at once on every system, with nothing retried.
+        let gone = tmp.path().join("gone");
+        let (file, dest) = (segments.files().remove(0), segment_path(&gone, 1));
+        let error = segments.name(&gone, &[1]).unwrap_err();
+        let cause = std::fs::rename(&file, &dest).unwrap_err();
+        assert_eq!(error.to_string(), format!("content store I/O error: name {} as {}: {cause}", file.display(), dest.display()));
     }
 }

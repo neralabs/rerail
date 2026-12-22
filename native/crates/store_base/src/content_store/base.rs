@@ -261,7 +261,8 @@ impl From<rusqlite::Error> for StoreError {
 }
 
 impl StoreError {
-    /// The error of `operation` on `path`, for `map_err`: the OS error kept whole, the path copied only on failure.
+    /// The error of `operation` on `path`, for `map_err`: the OS error kept whole, and `path` copied only when the call
+    /// fails (a path a caller joins only to pass here is still built on success).
     pub fn io<'a>(operation: &'static str, path: &'a std::path::Path) -> impl Fn(std::io::Error) -> Self + Copy + 'a {
         move |error| Self::File { operation: operation.to_owned(), path: path.to_owned(), error }
     }

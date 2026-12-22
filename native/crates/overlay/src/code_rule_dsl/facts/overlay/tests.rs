@@ -66,6 +66,14 @@ fn a_spill_folder_that_cannot_be_made_is_named() {
     assert_eq!(error.to_string(), format!("content store I/O error: make folder {}: {made}", spill.display()));
 }
 
+/// A spilled layer whose file the writer removed after a reader saw the layer reads as no layer: SQLite holds its rows.
+#[test]
+fn a_spilled_layer_removed_under_a_reader_is_no_layer() {
+    let (store, spill) = store("removed");
+    let overlay = Overlay::new(store, limits(spill.clone(), usize::MAX, usize::MAX, usize::MAX, false)).unwrap();
+    assert!(matches!(overlay.shared.load(Resident::Spilled(spill.join("removed"))), Ok(None)));
+}
+
 #[test]
 fn a_full_top_freezes_spills_and_merges_into_sqlite() {
     let (store, spill) = store("spill");
