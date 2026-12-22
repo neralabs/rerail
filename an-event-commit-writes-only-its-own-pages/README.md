@@ -1,6 +1,6 @@
 # Recording an event writes less to disk
 
-For [pull request #1855](https://github.com/neralabs/rerail/pull/1855), head 076a3f232035. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/an-event-commit-writes-only-its-own-pages`, not opened yet, head 5a7ec703dba9. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For [pull request #1855](https://github.com/neralabs/rerail/pull/1855), head 076
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 461 lines in 17 files: 142 ship, 319 are tests and text | Person approves. REVIEW.md requires approval for database and CLI changes. | Nothing. #1744 has Git merge conflicts in two shared files. | 3 |
+| 365 lines in 17 files: 152 ship, 213 are tests and text | Person approves. REVIEW.md requires approval for database and CLI changes. | Nothing. #1744 has Git merge conflicts in two shared files. | 3 |
 
 ## 2. Intent, and the gap
 
@@ -35,7 +35,7 @@ On 19 December 2026 a count of the pages written per hook event showed the same 
 1. **Read first**, 5 min: `database.ts`: check the generation twice. Can two builds share a file without replacing each other's index?
 2. 8 min: `schema.ts`, `schema-sql.generated.ts`, `session-store.ts`, `repository-start.ts`, `feedback-cli.ts`, `rule-evidence.ts`, `event-payload.ts`, `scrub-cli.ts`.
 
-**Then skim**, 3 min: Check the two competing writers, the kind-filter check, page owners, coverage plans and copy fidelity. The reference describes the recovery message.
+**Then skim**, 3 min: Check the two competing writers, the kind reads' plans, page owners and copy fidelity. The reference describes the recovery message and when payload_v8 is null.
 
 ## 4. Risk against verification
 
@@ -63,22 +63,22 @@ The 400 single-event commits saved 516 page writes. The kind index accounts for 
 
 #1744 has Git merge conflicts with this change in `scrub-cli.ts` and `session-store.ts`. Keep its audit history changes and this change's `binaryCopy`, `eventsOfKind` and recovery counter.
 
-**Trial merges and shared files.** At d4efb21cb7d4 main and #1768 merge cleanly. #1718 has a Git merge conflict in `repository-start.ts` as it does with main alone. #1717 moves the steer receipt's writer into `steer-receipt-write.ts`, which stores a binary copy of every receipt: whichever lands second makes that writer call `binaryCopy`. #1590, #1673 and #1692 have Git merge conflicts only in files this change does not touch. A new read of an indexed kind, such as `steering-delivered`, that skips `eventsOfKind` fails the kind-filter check.
+**Trial merges and shared files.** At 5a7ec703dba9 main 0108da61d6d7 and #1768 merge cleanly. #1718 has Git merge conflicts with main in two files this change does not touch. #1717 has the same 27 conflicts with main and with this change. It moves the steer receipt's writer into `steer-receipt-write.ts`, which stores a binary copy of every receipt: whichever lands second makes that writer call `binaryCopy`. #1590, #1673 and #1692 have Git merge conflicts only in files this change does not touch.
 
 </details>
 
 <details><summary><b>8. What is not covered</b>: 3 not verified, 4 limits that stay</summary>
 
-1. **Linux x64** The whole CI passed on our fork at d4efb21cb7d4, the Rust tests aside. At this head all six changed test files passed 30 runs in a row on Linux and Windows.
-2. **Windows** Every unit shard passed on our fork at d4efb21cb7d4.
-3. **macOS** It did not run.
+1. **Linux x64** At 5a7ec703dba9 the whole CI passed on our fork, Rust tests included, and the six test files passed 30 runs of 30.
+2. **Windows** At 5a7ec703dba9 every unit shard passed on our fork, and the six test files passed 30 runs of 30 beside their CI neighbours.
+3. **macOS** One job of the Rust engine asks for it; no runner took it.
 
 **Limits that stay**
 
 - SQLite still updates `sqlite_sequence`. The remote outbox relies on event numbers never repeating after reset.
 - Upgrading does not clear copies from existing rows.
 - In a 200,000-event session with no prompt, rule evidence's prompt lookback takes 19 ms against 0.04 ms on main, and the support bundle's per-kind counts 64 ms against 7.9 ms.
-- The first writer holds the lock to rebuild the index. It took 117 ms at 103 MB and 1,616 ms at 2 GB. Equal and newer generations need no rebuild.
+- The first writer holds the lock to rebuild the index: 7.3 to 20.4 s at 12 GB. Hooks keep their events; a second writer of this build stops after 5 s; main's short-lived writers drop their records.
 
 </details>
 
@@ -95,11 +95,12 @@ The description separates the measurements at this head from the earlier ones it
 | Linux x64 | Store writes through the shared connection, main 75812009b9be and this change | After 3,000 warm events, 400 single-event commits wrote 2,461 and 1,945 pages. The table fell from 532 to 467, the kind index from 468 to 32, page one from 74 to 59. Duplicate keys stayed at 498, session order at 489 and sqlite_sequence at 400. |
 | Linux x64 | Upgrade of files main and the older base wrote | Each reached the generation-one index in one writable open with main's new table present and every row by kind unchanged. A second open changed nothing. |
 | Linux x64 | Main's build on a file this change upgraded, 076a3f232035 | Read-only, then writable: one partial kind index kept, schema version unchanged, the HUD's coverage and steer count and the session's gaps the same as before the upgrade. It recorded three events; this change's build then kept the index and read what main's build read after them. |
-| Linux x64 | Kind-filter check and fingerprint at d4efb21cb7d4 | Five rewrites the old check refused and eight older harmless edits pass. Thirteen bare filters each fail at their own line, three of which the old check passed. A changed condition and changed columns at generation one fail the new fingerprint. |
-| Linux x64 | First writable open at 103 MB and 2 GB, b95919dbcfc9 | Rebuilding wrote 2,060,032 and 42,621,432 log bytes. A second open after a checkpoint wrote none. Load was 13.18 on 16 cores. |
+| Linux x64 | Kind reads' plans and short check, 125796e5134e | Both test files passed every case in three runs: session-store.test.ts in 5,130 ms, event-kind-reads.test.mjs in 42 ms (medians). Each of the 14 store reads, switched alone to main's filter, and eventsOfKind without the index's condition fail the plan case at its assertion; main's filter in feedback-cli.ts or repository-start.ts, and in nine of the ten Drizzle store reads, fails the short check; without the parentheses only the NOT case fails. |
+| Linux x64 | Other writers during the rebuild of a 12 GB file main wrote, 5a7ec703dba9 | This build's rerail feedback held the lock 15.2 s. Main's running daemon answered 80 tool-call hooks in 0.14 to 0.24 s and kept every event. A second rerail feedback exited 1 after 5.6 s. A writer of this build failed after 5.9 s; a short-lived writer of main's build dropped its 2 records. During the daemon's own 7.3 s rebuild, 34 hooks answered in under 0.4 s, events kept. |
+| Linux x64 | Callers' test files and page count, 125796e5134e | The test files of feedback-cli.ts, repository-start.ts and the store's other readers, six files: 139 cases passed, 7 skipped, none failed. Through the shared connection, 400 single-event commits wrote 4.8625 pages each, the same owners as at bd60a62b44fb; no row held a binary copy. |
+| Linux x64 | Generation fingerprint at d4efb21cb7d4 | A changed condition and changed columns at generation one fail the fingerprint at its assertion. |
 | Linux x64 | Reversals at b95919dbcfc9 | Seven focused cases passed. Each of 15 reversals failed its own case. Three edits that preserve behavior passed. The generated schema matched the source. |
-| Linux x64 | Six sessions at 100 MB and 2 GB | Pages per hook event fell from 7.44 and 7.40 on main to 5.63 and 5.57 at a7445b7f3bb9. This predates the index check and scrub changes. |
 
-**Sources.** The diff at 076a3f232035 against main 75812009b9be; 076a3f232035 changes only a release note and two comments over d4efb21cb7d4, where the runs named without a commit ran. The upgrade timings and reversals at b95919dbcfc9 use the same product code. The hook figures come from a7445b7f3bb9.
+**Sources.** The diff at 5a7ec703dba9 against main 0108da61d6d7, whose merge base 2c6e74e9041c it merges into 125796e5134e; main's side changed none of the 17 files. 125796e5134e changes the kind reads' tests, eventsOfKind's parentheses, comments and texts over 076a3f232035, which changes a release note and two comments over d4efb21cb7d4, where the runs named without a commit ran. The reversals at b95919dbcfc9 use the same product code but for the parentheses.
 
 </details>
