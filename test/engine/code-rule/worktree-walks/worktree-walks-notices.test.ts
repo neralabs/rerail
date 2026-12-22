@@ -402,6 +402,9 @@ describe("a walk of the other worktrees with change notices", () => {
       watch.lose(worktrees[2]!);
       stats.length = 0;
       await watching.bridge.finish("shell-1");
+      // Settle the command's walk before the turn asks for another: a slow preceding walk paces the next (`nextWalkAt`)
+      // by its own duration even with `gapMs: 0`, so without settling, the two asks coalesce into one walk.
+      await watching.bridge.settleWorktreeWalk();
       await turn(watching);
       expect(statsUnder(main, worktrees[1]!, worktrees[2]!)).toEqual([0, 0, 3]);
       await watching.bridge.begin("shell-2", effectOf("shell", { command: "./run.sh" }), { command: "./run.sh" }, undefined, worktrees[1]!);
@@ -409,6 +412,7 @@ describe("a walk of the other worktrees with change notices", () => {
       watch.end(worktrees[1]!);
       stats.length = 0;
       await watching.bridge.finish("shell-2");
+      await watching.bridge.settleWorktreeWalk();
       await turn(watching);
       // An ended watch has `w2` read whole (three looks), with a look at its folder first to tell another folder there
       // (`folderAt`), on every walk until it is watched again: the command's end's and the turn's. The other worktrees
