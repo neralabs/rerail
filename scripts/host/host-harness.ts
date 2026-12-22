@@ -187,6 +187,28 @@ export async function jsonlFiles(directory: string): Promise<string[]> {
   return files.flat();
 }
 
+async function isSessionTranscript(path: string): Promise<boolean> {
+  const text = await readFile(path, "utf8").catch(() => "");
+  const first = text.split("\n").find((line) => line.trim() !== "");
+  if (first === undefined) return false;
+  try {
+    const entry: unknown = JSON.parse(first);
+    return entry !== null && typeof entry === "object" && "type" in entry && entry.type === "session";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Session transcript `.jsonl` files below `directory` (files starting with a `type: "session"` header).
+ * Skips non-transcript JSONL sidecars OMP 19+ writes inside a session's artifacts folder (such as `changes.jsonl`).
+ */
+export async function sessionTranscriptFiles(directory: string): Promise<string[]> {
+  const files = await jsonlFiles(directory);
+  const matched = await Promise.all(files.map(isSessionTranscript));
+  return files.filter((_, index) => matched[index]);
+}
+
 /** The Seatbelt profile `host` runs under: writes only inside `sandbox`. */
 export async function sandboxProfile(sandbox: string, host: RerailHost): Promise<string> {
   const path = join(sandbox, "rerail.sb");
