@@ -361,7 +361,7 @@ fn an_unreadable_atom_block_names_its_path() {
     drop(ContentStore::open(&path).unwrap());
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch("INSERT INTO atom_blocks(seq, name, first, upto, tag, bytes) VALUES (1, 'd1.blk', 1, 2, 1, 0)").unwrap();
-    // The store finds its blocks beside the database's path as SQLite resolved it (links followed), so the case does.
+    // The store finds its blocks beside the path SQLite gives for the database, so the case takes that path too.
     let dir = super::super::atoms::stored::atoms_dir(std::path::Path::new(db.path().unwrap()));
     super::super::atoms::stored::private_dir(&dir).unwrap();
     let error = super::super::atoms::stored::every_stored(&db).unwrap_err();
