@@ -354,6 +354,20 @@ fn the_stores_atoms_are_mapped_not_read() {
     assert_eq!(store.intern_atoms(&["word-7", "new"]).unwrap(), [ids[7], 100_001]);
 }
 
+/// A block the store's rows name that cannot be read: the report names the block's file.
+#[test]
+fn an_unreadable_atom_block_names_its_path() {
+    let path = path("missing");
+    drop(ContentStore::open(&path).unwrap());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("INSERT INTO atom_blocks VALUES (1, 'd1.blk', 1, 2, 1, 0)").unwrap();
+    let dir = super::super::atoms::stored::atoms_dir(&path);
+    super::super::atoms::stored::private_dir(&dir).unwrap();
+    let error = super::super::atoms::stored::every_stored(&db).unwrap_err();
+    let missing = std::io::Error::from_raw_os_error(2);
+    assert_eq!(error.to_string(), format!("corrupt content store: atoms blocks: open {}: {missing}", dir.join("d1.blk").display()));
+}
+
 /// A-R4: atoms appended in a transaction that rolled back are not the store's. A new process reads none of them and
 /// gives their ids out again; this process stores them with its next write.
 #[test]

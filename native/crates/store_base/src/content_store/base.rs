@@ -211,7 +211,10 @@ pub struct GitTree {
 #[derive(Debug)]
 pub enum StoreError {
     Database(rusqlite::Error),
+    /// An I/O error that names no file: the conversion (`From`) of callers outside the content store.
     Io(std::io::Error),
+    /// An I/O error of the content store: what it was doing (`operation`) and to which `path` (`StoreError::io`).
+    File { operation: String, path: std::path::PathBuf, error: std::io::Error },
     Invalid(String),
     Corrupt(String),
     /// Another writer holds the store. A write's attempts are retried until the write deadline
@@ -232,6 +235,7 @@ impl fmt::Display for StoreError {
         match self {
             Self::Database(error) => write!(formatter, "content store database error: {error}"),
             Self::Io(error) => write!(formatter, "content store I/O error: {error}"),
+            Self::File { operation, path, error } => write!(formatter, "content store I/O error: {operation} {}: {error}", path.display()),
             Self::Invalid(message) => write!(formatter, "invalid content store input: {message}"),
             Self::Corrupt(message) => write!(formatter, "corrupt content store: {message}"),
             Self::Busy => formatter.write_str("content store writer is busy"),
@@ -262,6 +266,18 @@ impl From<rusqlite::Error> for StoreError {
 impl From<std::io::Error> for StoreError {
     fn from(error: std::io::Error) -> Self {
         Self::Io(error)
+    }
+}
+
+impl StoreError {
+    /// The error of `operation` on `path`, for `map_err`: the OS error kept whole, the path copied only on failure.
+    pub fn io<'a>(operation: &'static str, path: &'a std::path::Path) -> impl Fn(std::io::Error) -> Self + Copy + 'a {
+        move |error| Self::File { operation: operation.to_owned(), path: path.to_owned(), error }
+    }
+
+    /// The error of naming the file at `from` as `to`.
+    pub fn naming(from: &std::path::Path, to: &std::path::Path, error: std::io::Error) -> Self {
+        Self::File { operation: format!("name {} as", from.display()), path: to.to_owned(), error }
     }
 }
 

@@ -67,8 +67,13 @@ pub fn atoms_dir(database: &Path) -> PathBuf {
     PathBuf::from(dir)
 }
 
-fn io(error: std::io::Error) -> StoreError {
-    StoreError::Corrupt(format!("atoms blocks: {error}"))
+fn io<'a>(operation: &'static str, path: &'a Path) -> impl Fn(std::io::Error) -> StoreError + Copy + 'a {
+    move |error| StoreError::Corrupt(format!("atoms blocks: {operation} {}: {error}", path.display()))
+}
+
+/// The error of naming the block made at `made` as `dest`.
+fn renaming(made: &Path, dest: &Path, error: std::io::Error) -> StoreError {
+    StoreError::Corrupt(format!("atoms blocks: name {} as {}: {error}", made.display(), dest.display()))
 }
 
 /// A block this process knows of: its number, file name, first id and tag.
@@ -153,10 +158,10 @@ impl Stored {
             }
             let bound = self.known.get(i + 1).map_or(upto, |next| next.first.min(upto));
             match self.views.iter_mut().find(|(seq, _)| *seq == k.seq) {
-                Some((_, v)) => v.extend(bound).map_err(io)?,
+                Some((_, v)) => v.extend(bound).map_err(io("read", &dir.join(&k.name)))?,
                 None => {
                     let path = dir.join(&k.name);
-                    let v = checked(AtomsV::open(&path, bound, crate::hash_str).map_err(io)?, AtomsV::tag, k.tag, &path)?;
+                    let v = checked(AtomsV::open(&path, bound, crate::hash_str).map_err(io("open", &path))?, AtomsV::tag, k.tag, &path)?;
                     let at = self.views.partition_point(|(_, w)| w.first() < v.first());
                     self.views.insert(at, (k.seq, v));
                 }
@@ -179,10 +184,10 @@ impl Stored {
         for (i, r) in rows.iter().enumerate() {
             let bound = rows.get(i + 1).map_or(r.upto, |next| next.first.min(r.upto));
             match self.views.iter_mut().find(|(seq, _)| *seq == r.seq) {
-                Some((_, v)) => v.set_end(bound).map_err(io)?,
+                Some((_, v)) => v.set_end(bound).map_err(io("read", &dir.join(&r.name)))?,
                 None => {
                     let path = dir.join(&r.name);
-                    let v = checked(AtomsV::open(&path, bound, crate::hash_str).map_err(io)?, AtomsV::tag, r.tag, &path)?;
+                    let v = checked(AtomsV::open(&path, bound, crate::hash_str).map_err(io("open", &path))?, AtomsV::tag, r.tag, &path)?;
                     let at = self.views.partition_point(|(_, w)| w.first() < v.first());
                     self.views.insert(at, (r.seq, v));
                 }
@@ -269,14 +274,14 @@ impl Stored {
         // The open block, taken up from its committed end; another process's crashed appends past it are taken back.
         let open = rows.last().filter(|r| r.upto == end);
         match (open, self.writer.as_mut()) {
-            (Some(r), Some((seq, w))) if *seq == r.seq && w.first() == r.first && w.tag() == r.tag && !w.frozen() => w.resume(r.upto).map_err(io)?,
+            (Some(r), Some((seq, w))) if *seq == r.seq && w.first() == r.first && w.tag() == r.tag && !w.frozen() => w.resume(r.upto).map_err(io("reopen", &dir.join(&r.name)))?,
             (Some(r), _) => {
                 let path = dir.join(&r.name);
                 self.writer = match AtomsW::reopen(&path, r.upto, rerail_store_base::content_store::flush_of(connection)) {
                     Ok(w) => Some((r.seq, checked(w, AtomsW::tag, r.tag, &path)?)),
                     // Frozen (rolled up into): the next block is started.
                     Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => None,
-                    Err(e) => return Err(io(e)),
+                    Err(e) => return Err(io("reopen", &path)(e)),
                 };
             }
             (None, _) => self.writer = None,
@@ -301,18 +306,18 @@ impl Stored {
                     None => (first_cap(), first_bytes()),
                 };
                 let bytes = bytes.max(s.len() as u64 * 2);
-                private_dir(&dir).map_err(io)?;
+                private_dir(&dir).map_err(io("make folder", &dir))?;
                 let name = format!("d{next_seq}.blk");
                 let tag = new_tag();
                 // Made under a name of its own, then renamed into place: a file left at the name (a rolled-back
                 // transaction's, a deleted store's) may be mapped by a process still reading it, and is never
                 // truncated under it.
                 let made = dir.join(format!("{name}.{tag:016x}.new"));
-                let w = AtomsW::create(&made, id, tag, cap, bytes, rerail_store_base::content_store::flush_of(connection)).map_err(io)?;
+                let w = AtomsW::create(&made, id, tag, cap, bytes, rerail_store_base::content_store::flush_of(connection)).map_err(io("create", &made))?;
                 let dest = dir.join(&name);
                 clear_readonly(&dest);
-                rerail_store_base::content_store::private_files::retry_held_file_io(|| std::fs::rename(&made, &dest)).map_err(io)?;
-                sync_dir(&dir, rerail_store_base::content_store::flush_of(connection)).map_err(io)?;
+                rerail_store_base::content_store::private_files::retry_held_file_io(|| std::fs::rename(&made, &dest)).map_err(|e| renaming(&made, &dest, e))?;
+                sync_dir(&dir, rerail_store_base::content_store::flush_of(connection)).map_err(io("sync", &dir))?;
                 connection
                     .prepare_cached("INSERT INTO main.atom_blocks(seq, name, first, upto, tag, bytes) VALUES (?1, ?2, ?3, ?3, ?4, ?5)")?
                     .execute(rusqlite::params![next_seq, name, i64::from(id), tag as i64, rerail_store_base::content_store::segments::file_bytes(&dir.join(&name)) as i64])?;
@@ -351,18 +356,18 @@ impl Stored {
         let seq = rows.iter().map(|r| r.seq).max().unwrap_or(0) + 1;
         let (name, tag) = (format!("b{seq}.blk"), new_tag());
         let made = dir.join(format!("{name}.{tag:016x}.new"));
-        let mut w = AtomsW::create(&made, 1, tag, (end - 1).max(1), bytes.max(1), rerail_store_base::content_store::flush_of(connection)).map_err(io)?;
+        let mut w = AtomsW::create(&made, 1, tag, (end - 1).max(1), bytes.max(1), rerail_store_base::content_store::flush_of(connection)).map_err(io("create", &made))?;
         for id in 1..end {
             let (s, h) = (all.str(id).expect("read above"), all.hash(id).expect("read above"));
             if w.append(s, h) != Some(id) {
                 return Err(StoreError::Corrupt(format!("a roll-up's base refused atom {id}")));
             }
         }
-        w.freeze().map_err(io)?;
+        w.freeze().map_err(io("freeze", &made))?;
         let dest = dir.join(&name);
         clear_readonly(&dest);
-        rerail_store_base::content_store::private_files::retry_held_file_io(|| std::fs::rename(&made, &dest)).map_err(io)?;
-        sync_dir(&dir, rerail_store_base::content_store::flush_of(connection)).map_err(io)?;
+        rerail_store_base::content_store::private_files::retry_held_file_io(|| std::fs::rename(&made, &dest)).map_err(|e| renaming(&made, &dest, e))?;
+        sync_dir(&dir, rerail_store_base::content_store::flush_of(connection)).map_err(io("sync", &dir))?;
         connection.prepare_cached("DELETE FROM main.atom_blocks")?.execute([])?;
         connection
             .prepare_cached("INSERT INTO main.atom_blocks(seq, name, first, upto, tag, bytes) VALUES (?1, ?2, 1, ?3, ?4, ?5)")?
@@ -380,7 +385,7 @@ impl Stored {
     /// A block's appends written back (on the disk with `Flush::Synced`, decision 0481), then its row's end moved to
     /// them, in the transaction, and the bytes its file (at `path`) takes now: an open block's grow as it fills.
     fn seal(connection: &Connection, seq: i64, w: &AtomsW, path: &Path) -> StoreResult<()> {
-        w.sync().map_err(io)?;
+        w.sync().map_err(io("sync", path))?;
         connection
             .prepare_cached("UPDATE main.atom_blocks SET upto = ?1, bytes = ?2 WHERE seq = ?3")?
             .execute(rusqlite::params![i64::from(w.end()), rerail_store_base::content_store::segments::file_bytes(path) as i64, seq])?;
@@ -495,9 +500,9 @@ pub fn freeze_blocks(database: &Path) -> StoreResult<()> {
     for r in rows(&connection)? {
         let path = dir.join(&r.name);
         match AtomsW::reopen(&path, r.upto, rerail_store_base::content_store::flush_of(&connection)) {
-            Ok(w) => checked(w, AtomsW::tag, r.tag, &path)?.freeze().map_err(io)?,
+            Ok(w) => checked(w, AtomsW::tag, r.tag, &path)?.freeze().map_err(io("freeze", &path))?,
             Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {}
-            Err(e) => return Err(io(e)),
+            Err(e) => return Err(io("reopen", &path)(e)),
         }
     }
     Ok(())

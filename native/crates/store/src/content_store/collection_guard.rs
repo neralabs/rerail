@@ -2,6 +2,8 @@
 //! Collectors try an exclusive lease. Handles release their locks on normal return, errors, or process exit.
 use super::{ContentStore, StoreResult};
 #[cfg(not(target_family = "wasm"))]
+use super::StoreError;
+#[cfg(not(target_family = "wasm"))]
 use std::fs::{File, OpenOptions};
 
 /// A handle's shared lease: the lock file, opened once, and how many leases hold it. A lock belongs to the open
@@ -74,7 +76,7 @@ impl ContentStore {
                     if state.0.is_none() {
                         state.0 = Some(self.collection_lock_file()?);
                     }
-                    state.0.as_ref().expect("opened").lock_shared()?;
+                    state.0.as_ref().expect("opened").lock_shared().map_err(StoreError::io("hold the collection lock of", &self.database_path))?;
                 }
                 state.1 += 1;
             }
@@ -94,7 +96,7 @@ impl ContentStore {
             match file.try_lock() {
                 Ok(()) => Ok(Some(CollectionLease { held: Held::Own(file) })),
                 Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-                Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+                Err(std::fs::TryLockError::Error(e)) => Err(StoreError::io("take the collection lock of", &self.database_path)(e)),
             }
         }
         #[cfg(target_family = "wasm")]
@@ -106,7 +108,7 @@ impl ContentStore {
     #[cfg(not(target_family = "wasm"))]
     pub(super) fn pin_collection_lock(&mut self) -> StoreResult<()> {
         let file = self.collection_lock_file()?;
-        let original = same_file::Handle::from_file(file)?;
+        let original = same_file::Handle::from_file(file).map_err(StoreError::io("identify the collection lock of", &self.database_path))?;
         // A replacement between database verification and opening the lock cannot identify this store.
         let db = rusqlite::Connection::open_with_flags(&self.database_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         self.check_scope_store(&db)?;
@@ -119,7 +121,7 @@ impl ContentStore {
     #[cfg(not(target_family = "wasm"))]
     fn collection_lock_file(&self) -> StoreResult<File> {
         // Resolve aliases so separate handles and processes protect the same database.
-        let mut path = dunce::canonicalize(&self.database_path)?.into_os_string();
+        let mut path = dunce::canonicalize(&self.database_path).map_err(StoreError::io("resolve", &self.database_path))?.into_os_string();
         path.push(".collection.lock");
         let mut options = OpenOptions::new();
         options.read(true).write(true).create(self.lease.original.is_none()).truncate(false);
@@ -128,9 +130,10 @@ impl ContentStore {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let file = options.open(path)?;
+        let path = std::path::PathBuf::from(path);
+        let file = options.open(&path).map_err(StoreError::io("open", &path))?;
         if let Some(original) = &self.lease.original
-            && same_file::Handle::from_file(file.try_clone()?)? != *original
+            && same_file::Handle::from_file(file.try_clone().map_err(StoreError::io("open again", &path))?).map_err(StoreError::io("identify", &path))? != *original
         {
             return Err(super::StoreError::Invalid(format!("analysis store collection lock changed at {}", self.database_path.display())));
         }

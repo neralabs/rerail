@@ -483,9 +483,8 @@ impl KeptStage {
 /// A file of `space`'s directory naming `keys` gone, read after a queued wave's staged file (`PendingWave`): never
 /// linked into the chain, swept as a staged file is once no run stages in the space.
 fn gone_file(store: &Path, space: &[u8; 32], keys: &[(String, [u8; 32], i64)], flush: rerail_blocks::block::Flush) -> StoreResult<StagedFile> {
-    let io = |e: std::io::Error| StoreError::Io(e);
     let dir = space_dir(store, space);
-    private_dir(&dir).map_err(io)?;
+    private_dir(&dir).map_err(StoreError::io("make folder", &dir))?;
     let tag = loop {
         let t = new_tag();
         if t != 0 {
@@ -494,13 +493,14 @@ fn gone_file(store: &Path, space: &[u8; 32], keys: &[(String, [u8; 32], i64)], f
     };
     let name = format!("{STAGED_PREFIX}{tag:016x}.blk");
     let path = dir.join(&name);
-    let held = staging_lock(&dir, true).map_err(io)?;
-    held.lock_shared().map_err(io)?;
-    let mut w = KeptW::create(&path, tag, 1 << 20).map_err(io)?;
+    let lock = dir.join(STAGING_LOCK);
+    let held = staging_lock(&dir, true).map_err(StoreError::io("open", &lock))?;
+    held.lock_shared().map_err(StoreError::io("lock", &lock))?;
+    let mut w = KeptW::create(&path, tag, 1 << 20).map_err(StoreError::io("create", &path))?;
     for (rel, ident, part) in keys {
         w.gone(FactKey { rel, ident, part: *part });
     }
-    w.finish(flush).map_err(io)?;
+    w.finish(flush).map_err(StoreError::io("write", &path))?;
     Ok(StagedFile { space: *space, name, tag, bytes: 0, _held: std::sync::Arc::new(held) })
 }
 
@@ -574,10 +574,9 @@ impl PendingKept {
 /// `puts` (all `stages`) of `space` written to a new file of the space's directory, named by its tag alone: its
 /// chain row, and so its place in the chain, is the commit's.
 fn stage_space(store: &Path, space: &[u8; 32], puts: &[KeptPut], flush: rerail_blocks::block::Flush) -> StoreResult<StagedFile> {
-    let io = |e: std::io::Error| StoreError::Io(e);
     let _span = rerail_prof::code_rule_dsl::logic::profile::span(|| "kept facts: a gather's rows staged".into());
     let dir = space_dir(store, space);
-    private_dir(&dir).map_err(io)?;
+    private_dir(&dir).map_err(StoreError::io("make folder", &dir))?;
     let tag = loop {
         let t = new_tag();
         if t != 0 {
@@ -586,21 +585,22 @@ fn stage_space(store: &Path, space: &[u8; 32], puts: &[KeptPut], flush: rerail_b
     };
     let name = format!("{STAGED_PREFIX}{tag:016x}.blk");
     let path = dir.join(&name);
-    let held = staging_lock(&dir, true).map_err(io)?;
-    held.lock_shared().map_err(io)?;
+    let lock = dir.join(STAGING_LOCK);
+    let held = staging_lock(&dir, true).map_err(StoreError::io("open", &lock))?;
+    held.lock_shared().map_err(StoreError::io("lock", &lock))?;
     let reserve = puts.iter().map(|p| room_of(&p.what)).sum::<usize>() + (64 << 20);
-    let mut w = KeptW::create(&path, tag, reserve).map_err(io)?;
+    let mut w = KeptW::create(&path, tag, reserve).map_err(StoreError::io("create", &path))?;
     // The puts' scratch pages kept from one put to the next (`scratch::holding`), given back once after the last.
     rerail_blocks::scratch::holding(|| {
         puts.iter().try_for_each(|p| {
             let reads: Vec<(&str, u64)> = p.reads.iter().map(|(r, d)| (r.as_str(), *d)).collect();
             let meta = Meta { key: p.key(), digest: p.digest, reads: &reads, types: &p.types };
-            put_rows(&mut w, meta, p, None)
+            put_rows(&mut w, meta, p, None, &path)
         })
     })?;
-    place_small(&mut w)?;
-    w.finish(flush).map_err(io)?;
-    sync_dir(&dir, flush).map_err(io)?;
+    place_small(&mut w, &path)?;
+    w.finish(flush).map_err(StoreError::io("write", &path))?;
+    sync_dir(&dir, flush).map_err(StoreError::io("sync", &dir))?;
     let bytes = super::segments::file_bytes(&path);
     Ok(StagedFile { space: *space, name, tag, bytes, _held: std::sync::Arc::new(held) })
 }
@@ -877,7 +877,7 @@ fn rows_of<'a>(what: &'a KeptWhat) -> (PutRows<'a>, Option<std::borrow::Cow<'a, 
 /// are read through `map` (a forked process's ids to the store's, `Mapped`). Nothing is gathered into columns or the
 /// writer's scratch first: that was a second copy of every kept row, at eight bytes a value (blocks are never copied,
 /// decision 0353).
-fn put_rows(w: &mut KeptW, meta: Meta, p: &KeptPut, map: Option<MapIds>) -> StoreResult<()> {
+fn put_rows(w: &mut KeptW, meta: Meta, p: &KeptPut, map: Option<MapIds>, path: &Path) -> StoreResult<()> {
     // A relation's rows in the order their writers recorded (`laid_of`), else sorted on one column (decision 0678
     // step 8); picked rows in their own order (`KeptPicked::order`).
     // A relation of its own's live rows are a set (its dead bits cover the duplicates it dropped): none compared to
@@ -903,7 +903,7 @@ fn put_rows(w: &mut KeptW, meta: Meta, p: &KeptPut, map: Option<MapIds>) -> Stor
     // `RERAIL_KEPT_PUT_TRACE`: each put's relation, its values and the time its rows took to pack and write.
     let traced = rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_KEPT_PUT_TRACE").is_some()).then(std::time::Instant::now);
     let (rows_in, arity) = (rows.n() as u64, rows.arity() as u32);
-    let put = w.put_rows(meta, rows, levels.as_deref(), given, laid.as_ref()).map_err(StoreError::Io)?;
+    let put = w.put_rows(meta, rows, levels.as_deref(), given, laid.as_ref()).map_err(StoreError::io("write", path))?;
     if let Some((path, kind, sealed, sealed_bytes, chunks, shape)) = spike {
         use std::io::Write;
         let [dec, r, d, pl, place] = put.ticks;
@@ -936,13 +936,13 @@ fn put_rows(w: &mut KeptW, meta: Meta, p: &KeptPut, map: Option<MapIds>) -> Stor
 /// `w`'s small puts (`kept::BATCH_ROWS`) packed together, as its finish would, and recorded in the profile as one
 /// write of no rows (`rerail_prof::kept_writes`, "small puts packed together"): their puts recorded their rows, and
 /// their plan and placing are this.
-fn place_small(w: &mut KeptW) -> StoreResult<()> {
+fn place_small(w: &mut KeptW, path: &Path) -> StoreResult<()> {
     let recorded = rerail_prof::kept_writes::on();
     let clock = recorded && rerail_prof::kept_writes::thread_clock();
     let account = clock.then(|| std::sync::Arc::new(rerail_prof::kept_writes::Account::default()));
     let span = account.clone().map(rerail_prof::kept_writes::open);
     let k0 = if recorded { rerail_prof::kept_writes::ticks() } else { 0 };
-    let bytes = w.place_small().map_err(StoreError::Io)?;
+    let bytes = w.place_small().map_err(StoreError::io("write", path))?;
     if recorded && bytes > 0 {
         let whole = rerail_prof::kept_writes::ticks() - k0;
         drop(span);
@@ -1136,9 +1136,8 @@ fn write_chain(store: &Path, t: &Connection, space: &[u8; 32], puts: Vec<KeptPut
             Ok(p)
         })
         .collect::<StoreResult<Vec<_>>>()?;
-    let io = |e: std::io::Error| StoreError::Io(e);
     let dir = space_dir(store, space);
-    private_dir(&dir).map_err(io)?;
+    private_dir(&dir).map_err(StoreError::io("make folder", &dir))?;
     let opened = rerail_prof::code_rule_dsl::logic::profile::span(|| "kept facts: the space's files opened".into());
     let rows = chain_rows(t, space)?;
     // By the committed chain only: a later write of the space in the same transaction reads the rows an earlier one
@@ -1213,12 +1212,12 @@ fn write_chain(store: &Path, t: &Connection, space: &[u8; 32], puts: Vec<KeptPut
     let seq = rows.last().map_or(1, |r| r.0 + 1);
     let name = format!("c{seq}-{tag:016x}.blk");
     let making = dir.join(format!("{name}.new"));
-    let mut w = KeptW::create(&making, tag, reserve).map_err(io)?;
+    let mut w = KeptW::create(&making, tag, reserve).map_err(StoreError::io("create", &making))?;
     let carrying = rerail_prof::code_rule_dsl::logic::profile::span(|| "kept facts: the merged files' entries carried".into());
     // What the merged files held: rows copied whole; a gone or reads-only entry kept while an older file holds the key.
     for (key, n) in &carried {
         match n {
-            Newest::Kept(k) => w.copy(k, None).map_err(io)?,
+            Newest::Kept(k) => w.copy(k, None).map_err(StoreError::io("write", &making))?,
             Newest::Gone => {
                 if older.get(key).is_some() {
                     w.gone(*key);
@@ -1241,7 +1240,7 @@ fn write_chain(store: &Path, t: &Connection, space: &[u8; 32], puts: Vec<KeptPut
         let meta = Meta { key: p.key(), digest: p.digest, reads: &reads, types: &p.types };
         match &p.what {
             KeptWhat::Rows(_) | KeptWhat::Picked(_) => {
-                put_rows(&mut w, meta, p, map)?;
+                put_rows(&mut w, meta, p, map, &making)?;
             }
             KeptWhat::Documents { .. } => unreachable!("a documents' table is resolved first (above)"),
             KeptWhat::Reads => {
@@ -1250,7 +1249,7 @@ fn write_chain(store: &Path, t: &Connection, space: &[u8; 32], puts: Vec<KeptPut
                     // none; a digest of 0 left every retagged relation unbound, ep2's k1 deriving 877 strata again).
                     let meta = Meta { types: k.types, digest: k.digest, ..meta };
                     // Rows in a merged file are copied with the new reads; rows in an older one stay there.
-                    if merged.files.iter().any(|f| f.holds(k.rows)) { w.copy(&k, Some(meta)).map_err(io)? } else { w.same(meta) }
+                    if merged.files.iter().any(|f| f.holds(k.rows)) { w.copy(&k, Some(meta)).map_err(StoreError::io("write", &making))? } else { w.same(meta) }
                 }
             }
             KeptWhat::Gone => {
@@ -1262,16 +1261,16 @@ fn write_chain(store: &Path, t: &Connection, space: &[u8; 32], puts: Vec<KeptPut
     }
     Ok(())
     })?;
-    place_small(&mut w)?;
+    place_small(&mut w, &making)?;
     drop(putting);
     let finishing = rerail_prof::code_rule_dsl::logic::profile::span(|| "kept facts: the block finished and synced".into());
     // Written back as the store's flush mode says (decision 0481): by default the OS writes it at its own pace.
     let flush = crate::content_store::flush_of(t);
-    w.finish(flush).map_err(io)?;
+    w.finish(flush).map_err(StoreError::io("write", &making))?;
     let dest = dir.join(&name);
     clear_readonly(&dest);
-    rerail_store_base::content_store::private_files::retry_held_file_io(|| std::fs::rename(&making, &dest)).map_err(io)?;
-    sync_dir(&dir, flush).map_err(io)?;
+    rerail_store_base::content_store::private_files::retry_held_file_io(|| std::fs::rename(&making, &dest)).map_err(|e| StoreError::naming(&making, &dest, e))?;
+    sync_dir(&dir, flush).map_err(StoreError::io("sync", &dir))?;
     drop(finishing);
     if from < rows.len() {
         t.prepare_cached("DELETE FROM main.facts_chain WHERE space = ?1 AND seq >= ?2")?.execute(rusqlite::params![&space[..], rows[from].0])?;

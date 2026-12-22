@@ -1,0 +1,1 @@
+When Rerail's store meets a file system error, the message now says what the store was doing and to which file or folder, after the words it starts with today, as in `content store I/O error: make folder <path>: <the system's message>`. A failed read of an atoms block names the block's file the same way.
