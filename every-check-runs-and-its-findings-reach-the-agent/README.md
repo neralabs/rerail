@@ -1,107 +1,91 @@
-# Rule checks: retry missed edits and return quick warnings with the edit
+# Rule checks: retry missed edits and recover dropped warnings
 
-For the pull request of branch `JeanFrancoisGagne/every-check-runs-and-its-findings-reach-the-agent`, not opened yet, head b5c6a0af9946. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/every-check-runs-and-its-findings-reach-the-agent`, not opened yet, head 6960124af454. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
-**Should Rerail retry missed edits and return quick warnings before the whole pack finishes?**
+**Should Rerail check an edit again, without another write, when its check did not run or its warning was dropped?**
 
-1. An edit can produce a warning after a missed check without another write.
+1. The agent hears a missed check's warning without writing the file again.
 
-**We recommend:** retry missed edits and return quick warnings before slower checks finish.
+**We recommend:** check it again and deliver each finding once.
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 11,199 lines in 48 files: 4,006 ship, 2,950 run in every test run, 4,243 are tests and text | Maintainer review. A person approves changes to when Rerail steers. | Review and CI. Check the same turn on Windows too. | 3 |
+| 5,238 lines in 27 files: 2,511 ship, 2,727 are tests and text | Maintainer review. A person approves changes to when Rerail steers. | Review and CI. Check the same turn on Windows too. | 3 |
 
 ## 2. Intent, and the gap
 
 | Change | Intended | Found | Now |
 |---|---|---|---|
 | A. Missed edits | Report late findings _(Reference)_ | No warning in 12 hooks _(Linux hook replay)_ | Closes the gap, changes answer 1. |
-| B. Turn end | Steer at turn end _(Runtime tests)_ | Stop missed app.js _(Pack test)_ | Closes the gap. |
-| C. Worker count | Serve concurrent edits _(Reference)_ | Two workers on eight cores _(Worker defaults)_ | Closes the gap. |
+| B. Tie | Writer hears its lines _(Issue #1820)_ | Line 1 lost after a tie _(Native test)_ | Closes the gap. |
 
-A file-local check expired in the queue. A native exception also lost an edit.
+A file-local check expired in the queue. A native exception and a tie between two sessions also lost a warning.
 
 <details><summary>Sources at main, and causes</summary>
 
 | Change | Where main states the intent | The cause, and what was measured |
 |---|---|---|
 | A. Missed edits | `docs/reference.md` describes late findings but does not promise to retry a check that never ran. | The pool removed an expired request. A native failure released its edit. |
-| B. Turn end | `runtime.test.ts` waits for an edit's check that ends 12 seconds into the turn-end wait. | The short wait expired before the finding arrived. |
-| C. Worker count | `docs/reference.md` on main sets aside a quarter of the cores, at most four. | A small pool queued checks even when more cores were available. |
+| B. Tie | #1820: after a tie, B heard only line 3 in all three runs on Linux x64. | The tie's adoption replaced the writer's saved text with the text the other session saw. |
 
 </details>
 
 ## 3. Where to look
 
-<img src="map.png" width="544" alt="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, Retry missed edits, medium risk, 1,624 lines; B, Keep current findings, medium risk, 1,194 lines; C, Share file-local workers, medium risk, 4,138 lines. Read first: rr-edit-runs.ts, code-rule-enforcer.ts, runtime.ts. To skim: 4,044 lines of tests and 199 lines of retries, worker sharing, waits and simulator instructions..">
+<img src="map.png" width="544" alt="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, Retry missed edits, medium risk, 1,422 lines; B, Deliver dropped warnings, medium risk, 1,089 lines. Read first: rr-edit-runs.ts, rr-local-pool.ts, code-rule-enforcer.ts. To skim: 2,592 lines of tests and 135 lines of design record, reference retries and release note..">
 
-1. **Read first**, 5 min: `rr-edit-runs.ts`: `OwedEdits`. Can a log audit take a warning that still needs to reach the agent?
-2. **Read first**, 5 min: `code-rule-enforcer.ts`: native attempts. Can a moved line warn without a new write? What if the prior edit cannot be read?
-3. **Read first**, 4 min: `runtime.ts`: dropped warnings. What happens when only one file changes?
-4. 8 min: rr-local-checks.ts, rr-edit-checks.ts, rr-checkout-runs.ts, rr-local-shards.ts, rr-rule-scope.ts.
-5. 7 min: steer-publication.ts, code-rule.ts, generated-lines.ts, code-rule-languages.ts, repository-start.ts.
-6. 8 min: rr-local-pool.ts, rr-budgets.ts, rr-rule-reads.ts.
-7. 10 min: breaks.mjs, daemon.mjs, field.mjs, report.mjs, rng.mjs, run.mjs, sessions.mjs, steers.mjs.
+1. **Read first**, 6 min: `rr-edit-runs.ts`: `OwedEdits` and `OwedAttempt`. Can any exit leave an owed edit without a retry or a final result?
+2. **Read first**, 4 min: `rr-local-pool.ts`: the kept turn. Does an expired edit's retry run at its own turn, and never after the pool closes?
+3. **Read first**, 6 min: `code-rule-enforcer.ts`: native attempts and the tie. Can a moved line warn without a new write? Does the writer hear each line once after a tie?
+4. 4 min: `runtime.ts`: drops kept per check kind.
+5. 6 min: rr-local-checks.ts, rr-edit-checks.ts, rr-checkout-runs.ts.
+6. 4 min: steer-publication.ts, generated-lines.ts, code-rule.ts.
 
-**Then skim**, 1 min: Read the design record on missed edits and the release note.
+**Then skim**, 1 min: Read the design record on missed checks and the release note.
 
 ## 4. Risk against verification
 
-<img src="grid.png" width="544" alt="The changes by risk, high on top, against six checks. A, Missed edits, medium risk: independent review does not hold yet, users lose nothing holds with a limit, Windows 11: no new failure does not hold yet. B, Delivery, medium risk: independent review does not hold yet, users lose nothing holds with a limit, Windows 11: no new failure does not hold yet. C, Workers, medium risk: independent review does not hold yet, users lose nothing holds with a limit, Windows 11: no new failure does not hold yet. CI at this head does not hold yet for every change.">
+<img src="grid.png" width="544" alt="The changes by risk, high on top, against six checks. A, Missed edits, medium risk: independent review does not hold yet, users lose nothing holds with a limit, Windows 11: no new failure does not hold yet. B, Delivery, medium risk: independent review does not hold yet, users lose nothing holds with a limit, Windows 11: no new failure does not hold yet. CI at this head does not hold yet for every change.">
 
-At b5c6a0af9946 all 440 cases in the 16 changed files passed three times. Pre-commit passed 25 checks.
+At 6960124af454 all 315 cases in the 11 changed test files passed three times. Over main's source 113 of them failed.
 
 <details><summary>Each limit, and each check that does not hold yet</summary>
 
 | Change | Check | Its limit, or why it does not hold yet |
 |---|---|---|
 | A. Missed edits | independent review | No independent review at this commit. |
-| A. Missed edits | users lose nothing | A warm check that uses its whole budget alone still stops. A first cold timeout gets one separate retry. |
+| A. Missed edits | users lose nothing | A check stopped at its own budget stays final. A retry cannot recover lines the file no longer holds. |
 | A. Missed edits | Windows 11: no new failure | Windows CI still needs to check this revision. |
 | B. Delivery | independent review | No independent review at this commit. |
-| B. Delivery | users lose nothing | A retry cannot recover deleted lines. Native repository audits work as on main. |
+| B. Delivery | users lose nothing | Native repository audits work as on main. A warning dropped at its own revision has no newer revision to check. |
 | B. Delivery | Windows 11: no new failure | Windows CI still needs to check this revision. |
-| C. Workers | independent review | No independent review at this commit. |
-| C. Workers | users lose nothing | An idle worker keeps the last warm copy of a group. The memory limit still uses host RAM. |
-| C. Workers | Windows 11: no new failure | Windows CI still needs to check this revision. |
-| A to C | CI at this head | No CI result at this commit. |
+| A and B | CI at this head | No CI result at this commit. |
 
 </details>
 
 <details><summary><b>5. The changes</b></summary>
 
-**A. Retry missed edits**, medium risk. A retry must not repeat a warning that reached the agent.
+**A. Retry missed edits**, medium risk. A check that did not run must run again without another write.
 
-- **Problem:** An edit could disappear when rule selection, a check or delivery failed. Starting a retry could itself lose the edit.
-- **Who meets it:** Agents whose last write still needs a check.
-- **What it does:** Keep each rule's unreported text. A log audit checks its own edit without taking the agent's warning.
-- **Risk:** Medium: a retry can report a problem after the original hook returns.
-- **Check:** If only one warning failed to arrive, does the next check send only that one?
-- **Picture:** Before the fix both warnings came back. After it only the missing rule-48 came back.
-- **Method:** Combine two groups after only rule-00 reached the agent. Compare ae958b2268f3 with the fix.
+- **Problem:** A file-local check that waited past its queue deadline, a failed check or a changed rule file left a gap, and no worker checked the file again.
+- **Who meets it:** Agents whose checks queue or fail: several sessions at once, or one large rule set.
+- **What it does:** Keep each edit owed until its check runs. An expired file-local check keeps its turn in the queue and runs there.
+- **Risk:** Medium: a retry can report a problem after the original hook returned.
+- **Check:** Does an expired edit's check run at its own turn, before checks queued after it?
+- **Picture:** On main the worker never checked a.py after its deadline passed. Here it checked a.py once, at its kept turn, before b.py.
+- **Method:** Hold the only worker, let a.py's check expire, queue b.py, then free the worker. Compare main 75812009b9 with this head.
 
-**B. Keep current findings**, medium risk. A moved warning must reach the agent without a new write.
+**B. Deliver dropped warnings**, medium risk. A dropped warning must reach the agent once.
 
-- **Problem:** A log audit changed the file revision. Rerail treated the new text as proof that another check would warn the agent.
-- **Who meets it:** Agents working alongside another writer.
-- **What it does:** Let the log update the file. Keep the original write and retry from disk if the log overtakes the native check or its warning.
+- **Problem:** A tie between two sessions, or another write that moved the file on, dropped the writer's queued warning, and the next check measured from the newer text.
+- **Who meets it:** Agents working beside another session or another program.
+- **What it does:** Keep each dropped warning per check kind and file, and check the file again for the agent's lines it still holds.
 - **Risk:** Medium: a warning can go missing or the agent can hear it twice.
-- **Check:** If a second writer inserts a finding above the agent's line, which one comes back?
-- **Picture:** Before the fix none of the five cases returned a warning. All five now return the agent's line 2 and skip the other writer's line 0 in ai-output.
-- **Method:** Insert line 0 before or during a check, on failure, before publication or on a failed send. End the turn. Compare 520410623693 with 1ee8527e37e0.
-
-**C. Share file-local workers**, medium risk. A quick group can warn before the rest finish.
-
-- **Problem:** A busy pool could leave an edit waiting behind several sessions. New workers could repeat the first compilation.
-- **Who meets it:** Agents with several checkouts on one machine.
-- **What it does:** Reserve capacity for quick checks. Let an idle worker compile one spare copy, leaving the edit for the first available worker.
-- **Risk:** Medium: more workers use more memory. The wrong batch could report another request's findings.
-- **Check:** Can a waiting edit use the original worker while the spare still compiles?
-- **Picture:** Four busy worker and two quiet minute cases failed before the change. All six passed after it.
-- **Method:** Run the same six busy and idle worker cases on 2d3cb98b7f33 and the earlier fix.
+- **Check:** After a tie, does the writer hear both of its lines once each?
+- **Picture:** On main B heard only src/app.py line 3. Here B heard lines 1 and 3, once each.
+- **Method:** Two sessions tie on a clean addition after B's first warning was queued; B then writes again. Compare main 75812009b9 with this head.
 
 </details>
 
@@ -109,23 +93,22 @@ At b5c6a0af9946 all 440 cases in the 16 changed files passed three times. Pre-co
 
 <details><summary><b>7. How it fits</b></summary>
 
-The branch already includes main 24dd7397d5. A log audit updates the file without cancelling the agent's native check or warning. Four trial merges are clean, including main. Four conflict in shared files and two only outside this change.
+The branch merges main 75812009b9 into its earlier head and holds the retry built again on it, keeping #1587's source gaps. Main and #1768 merge cleanly. #1590, #1673 and #1692 conflict only outside this change. #1717, #1744 and #1848 conflict in shared check code.
 
-Four trial merges are clean, including main. Four conflict in shared files and two only outside this change.
+Main and #1768 merge cleanly. #1590, #1673 and #1692 conflict only outside this change. #1717, #1744 and #1848 conflict in shared check code.
 
 </details>
 
-<details><summary><b>8. What is not covered</b>: 3 not verified, 3 limits that stay</summary>
+<details><summary><b>8. What is not covered</b>: 3 not verified, 2 limits that stay</summary>
 
 1. **Discarded warnings** The runtime must know the newer file revision. Dropping a warning at its own revision does not trigger a retry.
-2. **Other systems** No Windows run here. The simulator replays hooks without a live agent.
+2. **Other systems** No Windows run here.
 3. **Repeated failure** A second native timeout ends the edit checked alone. Other persistent errors wait for a later event.
 
 **Limits that stay**
 
 - The shared 15 s wait limits the time spent on edit checks, not the entire hook.
-- Waiting past 430 ms could raise hook p95. Codex CLI missed its limit after two optimizations came out. The memory budget still uses host RAM.
-- In two short replays both warnings came with the edit. Tool-hook p95 exceeded its limit at bf0b0a15fa and 0fa730c639: 788 and 691 ms against 585 and 589. A change in one file can still lose a warning about another.
+- A change in one file can still lose a warning about another.
 
 </details>
 
@@ -133,23 +116,20 @@ Four trial merges are clean, including main. Four conflict in shared files and t
 
 Ask 1 rules on answer 1.
 
-1. **Should Rerail retry missed edits and return quick warnings before the whole pack finishes?** We recommend retry missed edits and return quick warnings before slower checks finish..
+1. **Should Rerail check an edit again, without another write, when its check did not run or its warning was dropped?** We recommend check it again and deliver each finding once..
 
 <details><summary><b>10. Evidence</b></summary>
 
-At 1ee8527e37e0 the log can arrive before the native check starts or while the result waits for delivery. The agent still hears about the surviving line without writing again. Daemon and simulator measurements come from earlier commits.
+The retry alone, rebuilt on main 75812009b9. The speed change was taken out for the maintainers to agree first. Every figure here is from this head or main.
 
 | Where | What ran | Result |
 |---|---|---|
-| Linux x64 | Run each changed test file three times. | At b5c6a0af9946 all 440 passed in 59, 57 and 62 s. None skipped. Pre-commit skipped Justfile formatting. |
-| Live daemon | Expire an edit behind a busy worker, release it and send twelve hooks, three runs per side. | Main never checked a.py. At bf0b0a15fa the daemon checked it once per run and delivered one warning. With a second writer the check matched a fresh run. |
-| Other tests | Compare 582 files at 1ee8527e37e0 with 578 on main 24dd7397d5d6. | 14,118 passed here, 13,969 on main. Both skipped 173 and failed the Git timestamp tie. Only main returned an extra warning at Stop and kept the old process after folder replacement. Both exited 1. |
-| Workers | Start a second copy, release each worker first in turn, then advance a fake clock one minute. | The first free worker took the edit. The pool closed the spare. The test caught a fourth worker when I dropped the warm copy and an extra compile even without a new worker. |
-| Simulator | Give the earlier worker the right file but a different rule. | The report chose the matching worker at 130 ms instead of the unrelated run at 112 ms. |
-| Regression checks | Reverse one decision at a time. | At b5c6a0af9946 the large pack test rejected 25 and 217 shards against a limit of 12. Five reversals lost the warning at 1ee8527e37e0. All 21 failed as expected at 520410623693. |
-| Earlier Linux replays | Eight sessions, 190 worktrees, 20 minutes. Load 7 to 76. | Of 21 planted assertions, main returned none with the edit. Quick groups returned 20 in Claude Code, 21 and 17 in Codex CLI. The rest arrived later. |
-| Check time | Compare writes with check completion. | In a separate experiment with 26 streams and load from 13 to 277, all 21 came later for both clients. Four stalled runs do not count. Check p95 fell from 56.3 to 23.1 seconds in Claude Code and from 44.7 to 20.9 seconds in Codex CLI. |
+| Linux x64 | Run each changed test file three times. | At 6960124af454 all 315 passed in 51, 55 and 61 s, exit 0, none skipped. |
+| Main | Run the same files over main's source. | 113 of the 315 cases failed over main's source, in each of the 11 files. |
+| Each commit | Run each commit's tests over the commit before it and at it. | Each commit's own cases failed over the commit before it and passed at it. |
+| Wider tests | Run the other 511 files that reach a changed module, here and over main. | Same results on both sides: 11,121 passed, the same 2 failed. |
+| Regression checks | Reverse one fix decision at a time. | Five one-line reversals (tie, drop per check kind, kept turn, native timeout, another program's change) each failed its own case at the intended assertion. |
 
-**Sources.** Linux tests, earlier simulator measurements in the description, trial merges and worker defaults.
+**Sources.** Linux tests at this head, trial merges and the rules review.
 
 </details>
