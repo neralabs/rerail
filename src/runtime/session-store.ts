@@ -859,7 +859,10 @@ function sessionCheckout(database: RerailDatabase, sessionId: string): string | 
     .sort((left, right) => right.length - left.length)[0];
 }
 
-
+/**
+ * The payload of an event row's `payload_v8`. Rerail writes that copy only where `payload_json` loses information, as
+ * for a BigInt, a Date or `-0` (rows older builds wrote keep theirs): where `payload_v8` is null, read `payload_json`.
+ */
 export function decodeEventPayload(payload: Uint8Array): unknown {
   return deserialize(payload);
 }

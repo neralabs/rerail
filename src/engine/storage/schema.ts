@@ -472,7 +472,9 @@ export const EVENT_KINDS_READ_BY_KIND = [
 export type EventKindReadByKind = (typeof EVENT_KINDS_READ_BY_KIND)[number];
 const KINDS_READ_BY_KIND = sql.raw(EVENT_KINDS_READ_BY_KIND.map(kind => `'${kind}'`).join(", "));
 
-// Bump the generation when the indexed kinds change. SQLite stores the comment with the index in sqlite_master.
+// Bump the generation when the index's definition changes (columns, condition or kinds). Each new generation rebuilds
+// the index at every user's next writable open, under the write lock, in time proportional to the events table.
+// SQLite stores the comment with the index in sqlite_master.
 export const EVENT_KIND_INDEX_GENERATION = 1;
 export const EVENT_KIND_INDEX_TAG = "event-kind-index:";
 const KIND_INDEX_STAMP = sql.raw(`/* ${EVENT_KIND_INDEX_TAG}${EVENT_KIND_INDEX_GENERATION} */`);
@@ -498,9 +500,12 @@ export const events = sqliteTable(
   ],
 );
 
-/** The events of `kinds`, with the condition of `events_session_kind_sequence` (`EVENT_KINDS_READ_BY_KIND`). */
+/**
+ * The events of `kinds`, with the condition of `events_session_kind_sequence` (`EVENT_KINDS_READ_BY_KIND`), in
+ * parentheses so that `not()` negates the whole condition.
+ */
 export function eventsOfKind(...kinds: [EventKindReadByKind, ...EventKindReadByKind[]]): SQL {
-  return sql`${inArray(events.kind, kinds)} AND ${events.kind} IN (${KINDS_READ_BY_KIND})`;
+  return sql`(${inArray(events.kind, kinds)} AND ${events.kind} IN (${KINDS_READ_BY_KIND}))`;
 }
 
 /**

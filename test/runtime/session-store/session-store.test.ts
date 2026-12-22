@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { serialize } from "node:v8";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
 import Database from "better-sqlite3";
-import { is } from "drizzle-orm";
+import { and, asc, inArray, is, not } from "drizzle-orm";
 import { getTableConfig, SQLiteTable } from "drizzle-orm/sqlite-core";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createConversationRulesExtension } from "../../../src/hosts/omp/index.js";
@@ -26,7 +26,7 @@ import {
 } from "../../../src/engine/index.js";
 import { SqlitePresentationPreferenceStore } from "../../../src/runtime/presentation-preference-store.js";
 import { MOCK_CONVERSATION_RULES, MOCK_CODE_RULES } from "../../../src/cli/index.js";
-import { decodeEventPayload, SqliteSessionReader, SqliteSessionStore } from "../../../src/runtime/session-store.js";
+import { decodeEventPayload, SqliteSessionReader, SqliteSessionStore, violationOutcomeQuery } from "../../../src/runtime/session-store.js";
 import { NativeSessionClient } from "../../../src/harness/index.js";
 import { databaseInstalledAt, resetRepositoryHistoryIn, schema } from "../../../src/engine/index.js";
 import { testEmbedder } from "../../support/hook-events.js";
@@ -74,6 +74,27 @@ function walPageOwners(database: Database.Database, path: string): string[] {
   // A 32-byte header, then each frame: 24 bytes whose first four name its page, then the page.
   for (let at = 32; at < wal.length; at += 24 + pageSize) pages.push(owners.get(wal.readUInt32BE(at)) ?? `page ${wal.readUInt32BE(at)}`);
   return pages.sort();
+}
+
+type RunStatement = { source: string; params: unknown[] };
+
+/** The SQL and values of each statement `read` runs, on any connection. */
+function statementsRunBy(read: () => unknown): RunStatement[] {
+  const methods: Database.Statement = Object.getPrototypeOf(closeAfterTest(new Database(":memory:")).prepare("SELECT 1"));
+  const runs = [vi.spyOn(methods, "get"), vi.spyOn(methods, "all"), vi.spyOn(methods, "iterate")];
+  try {
+    read();
+    return runs.flatMap(run => run.mock.calls.map((params, i) => ({ source: (run.mock.contexts[i] as Database.Statement).source, params })));
+  } finally {
+    for (const run of runs) run.mockRestore();
+  }
+}
+
+/** For each statement, how many steps of its plan on `database` search `events_session_kind_sequence` by kind. */
+function kindSearches(database: Database.Database, statements: readonly RunStatement[]): number[] {
+  return statements.filter(({ source }) => /\bevents\b/u.test(source)).map(({ source, params }) => database
+    .prepare<unknown[], { detail: string }>(`EXPLAIN QUERY PLAN ${source}`).all(...params)
+    .filter(step => /\bevents_session_kind_sequence \([^)]*\bkind=/u.test(step.detail)).length);
 }
 
 async function hudFixture(sessionId: string) {
@@ -161,24 +182,49 @@ describe("SQLite session persistence", () => {
       .toEqual(["events_session_event", "events_session_sequence"]);
   });
 
-  it("reads a session's newest coverage, before each one it records, through the index of the kinds read by kind", async () => {
-    const { store, session } = await hudFixture("covered");
+  // SQLite takes the partial index only for a query that holds its condition (`eventsOfKind`). Each read below reaches
+  // one or more of this module's callers of it. Every search by kind that main's full index on the same columns serves,
+  // the partial index must serve too, so a read that leaves the condition out fails however it writes the kind.
+  it("reads the kinds of the kind index through that index", async () => {
+    const { path, repositoryId, store, reader, session } = await hudFixture("indexed");
     store.openSession(session);
-    const methods: Database.Statement = Object.getPrototypeOf(closeAfterTest(new Database(":memory:")).prepare("SELECT 1"));
-    const reads = [vi.spyOn(methods, "get"), vi.spyOn(methods, "all"), vi.spyOn(methods, "iterate")];
-    let calls: Array<{ statement: Database.Statement; params: unknown[] }> = [];
-    try {
-      store.recordRuleCoverage(session, { repositoryId: "repository", ownerCheckoutPaths: [], activeRuleCount: 1, ruleSignature: "signature" });
-      calls = reads.flatMap(read => read.mock.calls.map((params, i) => ({ statement: read.mock.contexts[i] as Database.Statement, params })));
-    } finally {
-      for (const read of reads) read.mockRestore();
-    }
-    // The bound kind identifies the lookup even when the query omits the partial index's literal list.
-    const plans = calls.filter(({ statement, params }) => params.flat().includes("rule-coverage") && /\bfrom\s+[`"]?events\b/iu.test(statement.source))
-      .map(({ statement, params }) => statement.database.prepare<unknown[], { detail: string }>(`EXPLAIN QUERY PLAN ${statement.source}`).all(...params)
-        .map(step => step.detail).join(" | "));
-    expect(plans).not.toHaveLength(0);
-    for (const plan of plans) expect(plan).toMatch(/\bevents_session_kind_sequence\b/u);
+    store.startHudTracking(session, true);
+    const plans = closeAfterTest(new Database(path));
+    // A record whose text is no JSON makes `gaps` read again past it, then select the damaged rows.
+    plans.prepare("INSERT INTO events (session_id, event_id, kind, observed_at, payload_json) VALUES (?, 'damaged', 'events-dropped', 0, 'no JSON')").run(session.sessionId);
+    const history = openRerailDatabase(path, { readonly: true });
+    closeAfterTest(history.$client);
+    const outcome = violationOutcomeQuery({ outcome: "steered" }).outcomeFilter!([repositoryId], { ruleId: null, sessionId: null });
+    const reads = Object.entries({
+      recordRuleCoverage: () => store.recordRuleCoverage(session, { repositoryId, ownerCheckoutPaths: [], activeRuleCount: 1, ruleSignature: "signature" }),
+      recordLostEvents: () => store.recordLostEvents(session, [{ eventId: "lost", kind: "call", observedAt: 1 }]),
+      hud: () => reader.hud(session.sessionId),
+      gaps: () => reader.gaps(session.sessionId),
+      discoveryGaps: () => reader.discoveryGaps(session.sessionId, 1),
+      deliveredSteers: () => reader.deliveredSteers([session.sessionId]),
+      deliveredByRule: () => reader.deliveredByRule(0, [repositoryId]),
+      steersByRule: () => reader.steersByRule(0, [repositoryId]),
+      steerCount: () => reader.steerCount(0, [repositoryId]),
+      sessionPage: () => reader.sessionPage({ limit: 1 }),
+      violationHistory: () => outcome.kind === "steered" && history.all(outcome.delivered),
+    }).map(([name, read]) => ({ name, statements: statementsRunBy(read) }));
+    const searches = () => reads.map(({ name, statements }) => ({ name, searches: kindSearches(plans, statements) }));
+    const partial = searches();
+    plans.exec("DROP INDEX events_session_kind_sequence; CREATE INDEX events_session_kind_sequence ON events (session_id, kind, sequence)");
+    expect(partial).toEqual(searches());
+    expect(partial.filter(read => !read.searches.some(count => count > 0)).map(read => read.name)).toEqual([]);
+  });
+
+  it("negates the whole condition of the kinds read by kind", async () => {
+    const { path, store, session } = await hudFixture("negated");
+    store.openSession(session);
+    const kinds = ["rule-coverage", "steering-delivered", "call"];
+    for (const kind of kinds) store.append({ sessionId: session.sessionId, eventId: kind, kind, payload: {} });
+    const database = openRerailDatabase(path, { readonly: true });
+    closeAfterTest(database.$client);
+    const others = database.select({ kind: schema.events.kind }).from(schema.events)
+      .where(and(inArray(schema.events.eventId, kinds), not(schema.eventsOfKind("rule-coverage")))).orderBy(asc(schema.events.sequence)).all();
+    expect(others.map(row => row.kind)).toEqual(["steering-delivered", "call"]);
   });
 
   it("creates a private session store directory without changing caller-owned parent permissions", async ({ skip }) => {
