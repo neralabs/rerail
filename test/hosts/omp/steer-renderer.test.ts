@@ -179,5 +179,10 @@ describe("OMP steer renderer", () => {
     const indentedPath = cjk.filter(line => line.startsWith("    "));
     expect(indentedPath.length).toBeGreaterThan(1);
     expect(visible(indentedPath[0]!).trim()).not.toBe("");
+
+    // A closing SGR escape after trailing spaces crossing the wrap boundary must keep the row's text and fit width.
+    const trailing = renderSteerRows([{ detail: true, text: dim(`${"a".repeat(25)}   `) }], 32);
+    expect(trailing.every(line => columns(line) <= 32)).toBe(true);
+    expect(trailing.map(visible).join("")).toContain("a".repeat(25));
   });
 });

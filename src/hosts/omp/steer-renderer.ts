@@ -235,7 +235,12 @@ function wrapRow(text: string, indent: number, width: number): string[] {
       }
       continue;
     }
-    if (piece.width > 0 && col + pendingWidth + piece.width > inner) {
+    if (piece.width === 0) {
+      current += piece.raw;
+      applyEscapesIn(state, piece.raw);
+      continue;
+    }
+    if (col + pendingWidth + piece.width > inner) {
       if (hasContent) lines.push(`${current}${closeEscapes(state)}`);
       current = `${pad}${openEscapes(state)}`;
       col = 0;
@@ -251,7 +256,7 @@ function wrapRow(text: string, indent: number, width: number): string[] {
     if (col + piece.width <= inner) {
       current += piece.raw;
       col += piece.width;
-      if (piece.width > 0) hasContent = true;
+      hasContent = true;
       applyEscapesIn(state, piece.raw);
     } else {
       ({ current, col } = hardWrapPiece(piece.raw, inner, pad, state, lines));
