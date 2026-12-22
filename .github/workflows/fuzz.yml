@@ -67,3 +67,84 @@ jobs:
           name: fuzz-${{ matrix.target }}
           if-no-files-found: ignore
           path: native/fuzz/artifacts/
+
+  upgrade:
+    name: Upgrade migration (${{ matrix.mode }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [properties, coverage, mixed-versions]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: ./.github/actions/lfs
+      - uses: ./.github/actions/node-deps
+
+      - id: engine
+        uses: ./.github/actions/engine-artifact
+        with:
+          target: x86_64-unknown-linux-gnu
+          mode: find
+
+      - id: toolchain
+        if: steps.engine.outputs.hit != 'true'
+        name: Read the pinned toolchain
+        run: echo "channel=$(sed -n 's/^channel *= *"\([^"]*\)".*/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
+
+      - if: steps.engine.outputs.hit != 'true'
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: ${{ steps.toolchain.outputs.channel }}
+          components: rustfmt, clippy
+
+      - if: steps.engine.outputs.hit != 'true'
+        name: Build this checkout's native engine
+        run: nice -n 19 npm run build:native
+
+      - name: Exercise migration properties
+        if: matrix.mode == 'properties'
+        env:
+          FUZZ_SECONDS: ${{ inputs.seconds || '7200' }}
+          RERAIL_UPGRADE_CRASH_POINTS: all
+        run: bash scripts/dev/upgrade-fuzz/run.sh "$FUZZ_SECONDS"
+
+      - name: Guide migration inputs by V8 coverage
+        if: matrix.mode == 'coverage'
+        env:
+          FUZZ_SECONDS: ${{ inputs.seconds || '7200' }}
+          RERAIL_UPGRADE_CRASH_POINTS: all
+        run: nice -n 19 node --import tsx scripts/dev/upgrade-fuzz/coverage.ts --seconds "$FUZZ_SECONDS"
+
+      - name: Install the real downgrade reader
+        if: matrix.mode == 'mixed-versions'
+        run: nice -n 19 npm install --prefix "$RUNNER_TEMP/r027" --no-audit --no-fund @neralabs/rerail@0.2.7
+
+      - name: Compare findings and alternate real version readers
+        if: matrix.mode == 'mixed-versions'
+        run: |
+          # compatibleControl cycles through 4 predefined 0.2.7-supported controls (seed % 4); unrestricted --semantic
+          # audits run separately because published 0.2.7 has known silent-zero negatives on generated rules.
+          nice -n 19 node --import tsx scripts/dev/upgrade-fuzz/mixed-versions.ts --r027 "$RUNNER_TEMP/r027/node_modules/.bin/rerail" --first 1 --count 4 --compatible
+          nice -n 19 node --import tsx scripts/dev/upgrade-fuzz/mixed-versions.ts --r027 "$RUNNER_TEMP/r027/node_modules/.bin/rerail" --first 1 --count 4 --compatible --repository-files --out tmp/upgrade-mixed-repository
+          nice -n 19 node --import tsx scripts/dev/upgrade-fuzz/personal-versions.ts --old-root "$RUNNER_TEMP/r027" --seed 1
+
+      - name: Keep reproductions and coverage corpus
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upgrade-fuzz-${{ matrix.mode }}
+          if-no-files-found: ignore
+          path: |
+            tmp/upgrade-fuzz/
+            tmp/upgrade-coverage/
+            tmp/upgrade-mixed/
+            tmp/upgrade-mixed-repository/

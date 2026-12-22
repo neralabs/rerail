@@ -11,7 +11,7 @@
  * again only when their text changed, or when it did not name them the last time.
  */
 import { lstatSync, readFileSync } from "node:fs";
-import { gitConfigFiles, gitExcludeFiles, type GitReads, gitTrackedIgnoredReader, gitUnmergedReader } from "../git.js";
+import { gitIgnoreAndConfigFiles, type GitReads, gitTrackedIgnoredReader, gitUnmergedReader } from "../git.js";
 
 /** One walk's look at one worktree. `HEAD` and the worktree's own index are read for its findings (`WorktreeFindings`). */
 export interface WorktreeLook {
@@ -162,12 +162,10 @@ export class WorktreeLooks {
   }
 }
 
-/** The ignore files Git names for `root` (`gitExcludeFiles`, then `gitConfigFiles`); undefined when it does not name both. */
+/** The ignore and config files Git names for `root` ({@link gitIgnoreAndConfigFiles}); undefined when Git does not name them. */
 async function ignoreFilesNamed(git: GitReads, root: string): Promise<string[] | undefined> {
-  const excludes = await git.run(signal => gitExcludeFiles(root, { signal }));
-  if (excludes === undefined) return undefined;
-  const configs = await git.run(signal => gitConfigFiles(root, { signal }));
-  return configs === undefined ? undefined : [...excludes, ...configs];
+  const named = await git.run(signal => gitIgnoreAndConfigFiles(root, { signal }));
+  return named?.excludeFiles === undefined ? undefined : [...named.excludeFiles, ...named.configFiles];
 }
 
 /** The text of each of `paths`, after its path, read once per walk. */

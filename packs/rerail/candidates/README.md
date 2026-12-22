@@ -10,7 +10,6 @@ behind every rule that was considered.
 |---|---|
 | `rerail-cli-entry-no-decisions` | It catches none of its six recorded breaks, which were all written inline, and about half its matches are code it should leave alone |
 | `rerail-tape-parse-once` | The compiler enforces it better: route `encode_tape` (`native/crates/workspace/src/code_rule_dsl/workspace/evaluate.rs`) through `TapeImage::parse` and make the encoders private |
-| `rerail-test-no-duplicate-blocks` | Uses `clone_line` and `@window_key` from #1552 (not yet on `main`); catches exact Type-1 copies today and will expand to Type-2 copies once the 0.3.0 / 0.4.0 engine lands |
 | `rerail-test-no-hand-rolled-log-dedup` | Memory grows faster than linear on large repositories and misses multi-field dedup (`#1327`'s `runtime.ts`); re-evaluate on 0.3.0 / 0.4.0 |
 | `rerail-test-no-duplicate-guard-skeletons` | Needs name- and literal-insensitive Type-2 AST clone primitives in 0.3.0 / 0.4.0; current draft flags small flag- or set-guarded report-once error loggers by shape, any name |
 | `rerail-test-collapse-sibling-tests` | Needs Type-2 / gap-tolerant Type-3 AST clone primitives in 0.3.0 / 0.4.0 to compare near-identical sibling `it(...)` bodies without noisy string joins |
@@ -35,12 +34,6 @@ A code rule in Log over `native/src/**/*.rs`, leaving out `code_rule_dsl/tape.rs
 `code_rule_dsl/blade/forte/` and test modules. It flags calls to `TapeImage::encode`, `encode_blade` and
 `encode_template`, and a second parse-then-encode of the same file, outside `TapeImage::parse`. Today it matches the
 copy in `workspace/evaluate.rs`; #48 and #132 each had to edit both copies.
-
-### `rerail-test-no-duplicate-blocks`
-
-A `.rerail` code rule over `src/**` (excluding declarations, generated files, fixtures, and tests) that flags runs of
-10 or more counted implementation lines duplicated within a file or across files using `clone_line` and `@window_key`.
-Held in `candidates/` until `clone_line` from #1552 and 0.3.0 / 0.4.0 clone primitives land on `main` (see #1566 for evaluation results).
 
 ### `rerail-test-no-hand-rolled-log-dedup`
 

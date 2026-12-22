@@ -371,9 +371,9 @@ describe("rerail scan and settings CLI", () => {
   });
 
   it("keeps how many failures a scan had past the 20 it lists, and reports them with the session", async () => {
-    // An AST rule on files with syntax errors fails on each (`source-partial`), while the regex rule reads them, so
-    // no file is blind: 25 files read in part, five past the list's 20. The session's own audit of them fails on them;
-    // a repository scan lists them and completes.
+    // An AST rule on files with syntax errors reports a source gap on each (`source-partial`), while the regex rule
+    // reads them, so no file is blind: 25 files read in part, five past the list's 20. Both the session's own audit
+    // and the repository scan list them and complete.
     const PRINT_CALL = codeRuleSchema.parse({
       format: "rerail.policy/v1", id: "test:print-call", revision: 1, mode: "log",
       scope: { include: ["api/**/*.py"], exclude: [] },
@@ -397,7 +397,7 @@ describe("rerail scan and settings CLI", () => {
     // The session audits the 25 edits on its own; the scan must come after them to be the session's latest audit.
     await vi.waitFor(async () => {
       const { audits } = await (await fetch(new URL("/api/audits?sessionId=s1", daemon.url))).json();
-      expect(audits[0]).toMatchObject({ scope: "ai-output", status: "failed", failureCount: 25 });
+      expect(audits[0]).toMatchObject({ scope: "ai-output", status: "completed", failureCount: 25 });
     }, { timeout: 20_000, interval: 50 });
     let output = "";
     expect(await runAuditCommand("scan", ["--session", "s1", "--scope", "repository", "--wait", "--json"], {

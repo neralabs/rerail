@@ -362,7 +362,7 @@ pub fn block_rows_digest(block: &BlockExport, atoms: &crate::content_store::atom
 /// The memo's fact schema: bumped when an entry's meaning changes.
 /// Its entries cannot outlive their plans (decision 0053: the plan names the engine build, and dead plans are
 /// collected).
-const SCHEMA: u32 = 8;
+const SCHEMA: u32 = 9;
 
 
 /// The entry's key for the identities of the relations it holds (decision 0225 §2): two words of each export's and
@@ -401,6 +401,53 @@ pub fn outputs_alone(rel: &str) -> bool {
 /// base relation's rows
 /// (decision 0458 step 4), so they are made again. Not an output.
 pub const VALUES: &str = "values:";
+
+/// An entry's `outputs` key for a file's syntax or parse gap (`path`, `code`, `message`): carried beside its outputs so
+/// warm runs (both RRIM per-file hits and `CorpusMemoLayer` batch hits) report the same per-file gaps as cold runs.
+/// Not an output relation.
+pub const SOURCE_GAP: &str = "source-gap:";
+
+/// Whether `key` in `Entry::outputs` is entry metadata (`VALUES` or `SOURCE_GAP`), not a policy output relation.
+pub fn is_meta_output(key: &str) -> bool {
+    key == VALUES || key == SOURCE_GAP
+}
+
+/// Records a file's source gap (`path`, `code`, `message`) on `entry`.
+pub fn put_source_gap(entry: &mut Entry, path: &str, code: &str, message: &str) {
+    use crate::code_rule_dsl::logic::plan::output::{Cell, Rows, col};
+    let mut rows = Rows::new(vec![col::TEXT, col::TEXT, col::TEXT]);
+    rows.push(&[Cell::Text(path), Cell::Text(code), Cell::Text(message)]);
+    entry.outputs.insert(SOURCE_GAP.to_owned(), (Vector::new(), rows));
+}
+
+/// The source gap (`code`, `message`) recorded on `entry`, if any.
+pub fn source_gap(entry: &Entry) -> Option<(String, String)> {
+    use crate::code_rule_dsl::logic::plan::output::Cell;
+    let (_, rows) = entry.outputs.get(SOURCE_GAP)?;
+    if rows.is_empty() || rows.width() < 3 {
+        return None;
+    }
+    match (rows.cell(0, 1), rows.cell(0, 2)) {
+        (Cell::Text(code), Cell::Text(message)) => Some((code.to_owned(), message.to_owned())),
+        _ => None,
+    }
+}
+
+/// Decodes `(path, (code, message))` entries from merged `SOURCE_GAP` rows (e.g. from `CorpusMemoLayer::collect_outputs`).
+pub fn source_gaps_from_rows(rows: &crate::code_rule_dsl::logic::plan::output::Rows) -> Vec<(String, (String, String))> {
+    use crate::code_rule_dsl::logic::plan::output::Cell;
+    if rows.width() < 3 {
+        return Vec::new();
+    }
+    (0..rows.len())
+        .filter_map(|i| match (rows.cell(i, 0), rows.cell(i, 1), rows.cell(i, 2)) {
+            (Cell::Text(path), Cell::Text(code), Cell::Text(message)) => {
+                Some((path.to_owned(), (code.to_owned(), message.to_owned())))
+            }
+            _ => None,
+        })
+        .collect()
+}
 
 /// A request the fixpoint answered with a tape value (`VALUES`): a string asked as a grammar's (`rr_embed_req`), or
 /// a value `@parse` or `@splice` asked for.
@@ -2766,7 +2813,7 @@ impl Frame {
                     .full_entry_for_doc(self.key, *path_atom, &self.atoms)
                     .ok_or_else(|| StoreError::Invalid(format!("a corpus memo layer entry for {} is missing", self.path)))?;
                 entry.rows.retain(|k, _| keep(k));
-                entry.outputs.retain(|k, _| keep(k));
+                entry.outputs.retain(|k, _| is_meta_output(k) || keep(k));
                 Ok(entry)
             }
         }

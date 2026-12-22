@@ -19,7 +19,7 @@ pub fn launch_checks() -> Result<(), String> {
         folders.push(crate::content_store::pack_dir(&db));
     }
     for name in ["rerail-stores", "rerail-images"] {
-        folders.push(std::env::temp_dir().join(name));
+        folders.push(super::logic::plan::corpus::user_temp_directory(name));
     }
     for dir in folders.iter().filter(|d| d.exists()) {
         crate::content_store::check_mapped_folder(dir).map_err(|e| format!("refusing to launch: {e}"))?;
@@ -528,6 +528,40 @@ fn diagnostic(rel: &str, row: &crate::code_rule_dsl::logic::plan::output::Row<'_
     Ok(serde_json::Value::Object(finding))
 }
 
+/// Merges per-file source gaps into `into`, keeping `source-incomplete` over `source-partial` for the same path.
+pub(crate) fn merge_source_gaps(
+    into: &mut std::collections::BTreeMap<String, (String, String)>,
+    from: impl IntoIterator<Item = (String, (String, String))>,
+) {
+    for (path, (code, message)) in from {
+        if !matches!(into.get(&path), Some((existing, _)) if existing == "source-incomplete") {
+            into.insert(path, (code, message));
+        }
+    }
+}
+
+/// Serializes per-file source gaps as `[{"path", "code", "message"}]`.
+pub(crate) fn source_gaps_json(gaps: &std::collections::BTreeMap<String, (String, String)>) -> Vec<serde_json::Value> {
+    gaps.iter()
+        .map(|(path, (code, message))| serde_json::json!({"path": path, "code": code, "message": message}))
+        .collect()
+}
+
+/// Reads `"sourceGaps"` JSON entries into `(path, (code, message))`.
+pub(crate) fn read_source_gaps(value: &serde_json::Value) -> Vec<(String, (String, String))> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            Some((
+                item["path"].as_str()?.to_owned(),
+                (item["code"].as_str()?.to_owned(), item["message"].as_str()?.to_owned()),
+            ))
+        })
+        .collect()
+}
+
 /// `run_rr` of a program already read: a file's, or a test's (decision 0130, `rr::testing`).
 pub fn run_program(
     program: std::sync::Arc<super::logic::program_image::Version>,
@@ -631,7 +665,7 @@ pub fn run_program_checked(
     } else {
         dialects.iter().enumerate().map(|(i, label)| (Some(*label), if i == 0 { out.to_path_buf() } else { out.join(label) })).collect()
     };
-    let (mut rows, mut files_read, mut nodes, mut phases) = (Vec::new(), 0, 0, Vec::new());
+    let (mut rows, mut files_read, mut nodes, mut phases, mut source_gaps) = (Vec::new(), 0, 0, Vec::new(), std::collections::BTreeMap::new());
     // The device as `logic --metal` places it: `RERAIL_DEVICE=metal` (by price) or `always` (wherever it can).
     let binding = if std::env::var("RERAIL_DEVICE").is_ok_and(|v| v == "metal" || v == "always") { Binding::Metal } else { Binding::Cpu };
     let handed = program;
@@ -653,6 +687,7 @@ pub fn run_program_checked(
         files_read += report.files;
         nodes += report.nodes;
         phases.extend(report.phases);
+        merge_source_gaps(&mut source_gaps, report.source_gaps);
     }
     if crate::git_workspace::snapshot::contains(root) {
         for row in &mut rows {
@@ -662,7 +697,7 @@ pub fn run_program_checked(
         }
     }
     Ok(
-        serde_json::json!({"diagnostics": rows, "files": files_read, "nodes": nodes,
+        serde_json::json!({"diagnostics": rows, "sourceGaps": source_gaps_json(&source_gaps), "files": files_read, "nodes": nodes,
                          "metadata": metadata,
                          "programInputs": policy_inputs(files),
                          "phases": phases.iter().map(|(phase,user,system,rss,statements)| serde_json::json!({
@@ -685,7 +720,7 @@ pub fn run_policies(
     let mut options = options.clone();
     let mut invocation = PolicyInvocation::from_options(root, &mut options)?;
     let options = &options;
-    let (mut diagnostics, mut runs) = (Vec::new(), Vec::new());
+    let (mut diagnostics, mut runs, mut source_gaps) = (Vec::new(), Vec::new(), std::collections::BTreeMap::new());
     // One run for the file observer: each root asked of the journal once for the batch.
     let _observed = super::logic::plan::corpus::ObservedBatch::begin();
     invocation.evaluate(|_| { prepare_policy_graphs(paths); Ok(()) })?;
@@ -759,6 +794,7 @@ pub fn run_policies(
         };
         match result {
             Ok((found, run)) => {
+                merge_source_gaps(&mut source_gaps, read_source_gaps(&run["sourceGaps"]));
                 diagnostics.extend(found);
                 runs.push(run);
             }
@@ -768,7 +804,7 @@ pub fn run_policies(
             }
         }
     }
-    let mut report = serde_json::json!({"diagnostics": diagnostics, "runs": runs});
+    let mut report = serde_json::json!({"diagnostics": diagnostics, "runs": runs, "sourceGaps": source_gaps_json(&source_gaps)});
     // Wait for background memo-layer / frame persistence spawned while `_batch` was active before closing the run
     // (`AnalysisRun::finish_now` drains the store and runs reclamation).
     super::logic::plan::corpus::frame::wait_pending();
@@ -786,7 +822,7 @@ fn prepare_policy_graphs(paths: &[std::path::PathBuf]) {
 }
 
 fn single_policy_report(path: &Path, report: &serde_json::Value) -> (Vec<serde_json::Value>, serde_json::Value) {
-    let run = serde_json::json!({"path": path.display().to_string(), "files": report["files"], "metadata": report["metadata"], "together": 1});
+    let run = serde_json::json!({"path": path.display().to_string(), "files": report["files"], "metadata": report["metadata"], "sourceGaps": report["sourceGaps"], "together": 1});
     (report["diagnostics"].as_array().cloned().unwrap_or_default(), run)
 }
 
@@ -1002,6 +1038,7 @@ fn run_pack(
     // Whether member `m` is in the run of `dialect`.
     let reads = |m: usize, dialect: Option<&str>| dialect.is_none_or(|d| group.reads[m].contains(&d));
     let mut files = vec![0; group.members.len()];
+    let mut member_gaps: Vec<std::collections::BTreeMap<String, (String, String)>> = vec![std::collections::BTreeMap::new(); group.members.len()];
     let mut outputs = Vec::with_capacity(runs.len());
     for (dialect, dir) in &runs {
         let mut options = with_reuse(options);
@@ -1017,8 +1054,9 @@ fn run_pack(
                 cache => return Err(cache),
             },
         };
-        for (_, n) in files.iter_mut().enumerate().filter(|(m, _)| reads(*m, *dialect)) {
+        for (m, n) in files.iter_mut().enumerate().filter(|(m, _)| reads(*m, *dialect)) {
             *n += report.files;
+            merge_source_gaps(&mut member_gaps[m], report.source_gaps.clone());
         }
         outputs.push(output::Outputs::open(dir).map_err(|e| e.to_string())?);
     }
@@ -1039,7 +1077,7 @@ fn run_pack(
     }
     let flags = outputs[0].images().last().map_or(0, output::Image::flags);
     let mut done = Vec::with_capacity(group.members.len());
-    for ((((&k, found), rows), metadata), files) in group.members.iter().zip(each).zip(rows).zip(&group.metadata).zip(files) {
+    for (((((&k, found), rows), metadata), files), gaps) in group.members.iter().zip(each).zip(rows).zip(&group.metadata).zip(files).zip(member_gaps) {
         let own = out.join(k.to_string());
         crate::content_store::prepare_cache_directory(&own).map_err(|e| format!("{}: {e}", own.display()))?;
         // Its own outputs, a base of its findings alone (decision 0239).
@@ -1049,7 +1087,7 @@ fn run_pack(
             image.rows_of(rel, &types, rows);
         }
         output::write(&own, &image.finish()).map_err(|e| format!("{}: {e}", own.display()))?;
-        let run = serde_json::json!({"path": paths[k].display().to_string(), "files": files, "metadata": metadata, "together": group.members.len()});
+        let run = serde_json::json!({"path": paths[k].display().to_string(), "files": files, "metadata": metadata, "sourceGaps": source_gaps_json(&gaps), "together": group.members.len()});
         done.push((found, run));
     }
     Ok(Some(done))

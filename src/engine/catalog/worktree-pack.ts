@@ -117,9 +117,8 @@ const ruleNames = (names: readonly string[]): string[] =>
  * The checkout's rules folder, or undefined when there is none. A symbolic link is never followed, for `.rerail` or the
  * folder, so the rules a checkout runs are files inside it. Read through the rule file reads (`ruleFileReads`).
  */
-function rulesFolder(checkoutRoot: string): string | undefined {
+function rulesFolder(checkoutRoot: string, reads: RuleFileReads = ruleFileReads()): string | undefined {
   const directory = worktreeRulesDirectory(checkoutRoot);
-  const reads = ruleFileReads();
   try {
     return reads.lstat(join(checkoutRoot, ".rerail")).isDirectory() && reads.lstat(directory).isDirectory() ? directory : undefined;
   } catch {
@@ -717,10 +716,9 @@ export function readCheckoutRuleSnapshot(
  * the `.rerail` runner reads them from disk, so an edit to one reads the rules again. The folder's stamp sees every file
  * in the folder and below it ({@link folderStamps}), not core's library.
  */
-function includesStamp(catalog: RuleCatalog): string {
+function includesStamp(catalog: RuleCatalog, reads: RuleFileReads): string {
   const pack = catalog.packs.get(WORKTREE_PACK_ID);
   if (!isWorktreePack(pack)) return "";
-  const reads = ruleFileReads();
   return pack!.rules.flatMap(rule => {
     const document = catalog.documents.get(rule.id);
     return document?.kind === "rerail" ? document.rule.includes.map(file => file.path) : [];
@@ -739,7 +737,8 @@ function includesStamp(catalog: RuleCatalog): string {
  * its own folder holds no rule of; `installed` itself when there is neither. The same object is returned until
  * `installed`, `recorded` or a file in the folder or below it changes, so what is derived from a catalog (configured
  * rules) is reused. A folder holding more entries than a read lists is stamped no further and read not at all: it is in
- * `skipped`, with why.
+ * `skipped`, with why. Callers verifying their own writes pass `currentRuleFileReads()` for current folder and include
+ * stamps even before asynchronous watch notices arrive.
  */
 export function worktreeRuleCatalog(
   installed: RuleCatalog,
@@ -747,9 +746,10 @@ export function worktreeRuleCatalog(
   describe: RerailDescriber = describeKept,
   recorded: readonly RuleFile[] = [],
   coreVersion?: string,
+  reads: RuleFileReads = ruleFileReads(),
 ): RuleCatalog {
   const key = recorded.length === 0 ? checkoutRoot : `${checkoutRoot}\0recorded`;
-  const directory = rulesFolder(checkoutRoot);
+  const directory = rulesFolder(checkoutRoot, reads);
   const manifestStamp = repositoryManifestStamp(checkoutRoot);
   if (directory === undefined && recorded.length === 0 && manifestStamp === "-") {
     worktreeCatalogs.delete(key);
@@ -760,7 +760,7 @@ export function worktreeRuleCatalog(
   let tooMany: string | undefined;
   if (directory !== undefined) {
     try {
-      folderStamp = folderStamps(directory).join("\n");
+      folderStamp = folderStamps(directory, "", entryBudget(), reads).join("\n");
     } catch (error) {
       if (!(error instanceof TooManyRuleEntriesError)) throw error;
       folderStamp = TOO_MANY_ENTRIES_STAMP;
@@ -768,7 +768,7 @@ export function worktreeRuleCatalog(
     }
   }
   const recordedStamp = recordedFilesStamp(recorded);
-  const stampOf = (catalog: RuleCatalog): string => `${resolvedCore}\0${manifestStamp}\n${folderStamp}\n${recordedStamp}\n${includesStamp(catalog)}`;
+  const stampOf = (catalog: RuleCatalog): string => `${resolvedCore}\0${manifestStamp}\n${folderStamp}\n${recordedStamp}\n${includesStamp(catalog, reads)}`;
   const cached = lruGet(worktreeCatalogs, key);
   if (cached !== undefined && cached.installed === installed && cached.stamp === stampOf(cached.catalog)) return cached.catalog;
   if (manifestStamp !== "-") {

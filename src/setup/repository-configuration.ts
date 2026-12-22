@@ -5,12 +5,11 @@
  * repository: using it runs that configuration and only it. A `.rerail` further down the tree counts only as a folder
  * the top level's file lists.
  */
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { relative, sep } from "node:path";
 import {
-  folderPackId,
+  declaredPackCatalog,
+  declaredPackIdentity,
   repositoryPackDirectory,
-  repositoryPackLayout,
   type PublishedPack,
   type RepositoryPack,
 } from "../engine/catalog/packs-file/packs-file.js";
@@ -24,8 +23,18 @@ import { ruleFilesIn, worktreeRulesDirectory } from "../engine/catalog/worktree-
 export type ConfiguredPack =
   /** `file`: the configuration file that lists it, relative to the top level. */
   | { readonly kind: "published"; readonly pack: PublishedPack; readonly file: string }
-  /** `ruleCount`: the rules its `pack.json` lists, or the rule documents in its folder; undefined when unreadable (`problem`). */
-  | { readonly kind: "repository"; readonly pack: RepositoryPack; readonly id: string | undefined; readonly ruleCount: number | undefined; readonly problem?: string };
+  /**
+   * `ruleCount`: the rules that run, as a session loads the pack (`declaredPackCatalog`); undefined when it does not
+   * load (`problem`). `leftOut`: each rule the pack lists that this Rerail leaves out, by its file and why.
+   */
+  | {
+    readonly kind: "repository";
+    readonly pack: RepositoryPack;
+    readonly id: string | undefined;
+    readonly ruleCount: number | undefined;
+    readonly problem?: string;
+    readonly leftOut?: readonly string[];
+  };
 
 export interface RepositoryConfiguration {
   /** The rule documents in `.rerail/rules/`, read or not. */
@@ -48,19 +57,25 @@ export interface RepositoryConfigurationOptions {
   readonly coreVersion?: string;
 }
 
-/** The id and rule count of the repository pack `pack` in the checkout at `root`, which `label` lists, or why it cannot be read. */
-function repositoryPackSummary(root: string, pack: RepositoryPack, label: string): ConfiguredPack {
+/**
+ * The repository pack `pack` in the checkout at `root`, which `label` lists, as a session on core `coreVersion` loads
+ * it (`declaredPackCatalog`, the catalog's verdict, not its files read again): its id and the rules that run, each rule
+ * it leaves out and why, or why the pack does not run at all.
+ */
+function repositoryPackSummary(root: string, pack: RepositoryPack, label: string, coreVersion: string): ConfiguredPack {
   try {
     const directory = repositoryPackDirectory(root, pack, label);
-    const layout = repositoryPackLayout(directory);
-    if (layout.kind === "rules") return { kind: "repository", pack, id: folderPackId(pack.path), ruleCount: ruleFilesIn(layout.rules)?.length ?? 0 };
-    const listed = JSON.parse(readFileSync(join(directory, "pack.json"), "utf8")) as { id?: unknown; rules?: unknown };
-    return {
-      kind: "repository",
-      pack,
-      id: typeof listed.id === "string" ? listed.id : undefined,
-      ruleCount: Array.isArray(listed.rules) ? listed.rules.length : undefined,
-    };
+    const catalog = declaredPackCatalog([{ pack, directory, checkoutPath: directory }], () => label, { coreVersion, compile: true });
+    const loaded = [...catalog.packs.values()].find(candidate => candidate.localSource?.path === directory);
+    const left = catalog.skipped.filter(entry => entry.path === directory || entry.path.startsWith(`${directory}${sep}`));
+    if (loaded === undefined) {
+      const id = declaredPackIdentity({ pack, directory }, false).id;
+      // A folder of rules holding no rule document adds no pack, and nothing of it is refused.
+      if (left.length === 0) return { kind: "repository", pack, id, ruleCount: 0 };
+      return { kind: "repository", pack, id, ruleCount: undefined, problem: `${label} lists ${pack.path}, which does not run: ${left[0]!.reason}` };
+    }
+    const leftOut = left.map(entry => `${relative(root, entry.path).split(sep).join("/")}: ${entry.reason}`);
+    return { kind: "repository", pack, id: loaded.id, ruleCount: loaded.rules.length, ...(leftOut.length === 0 ? {} : { leftOut }) };
   } catch (error) {
     return { kind: "repository", pack, id: undefined, ruleCount: undefined, problem: error instanceof Error ? error.message : String(error) };
   }
@@ -88,16 +103,23 @@ export function repositoryConfiguration(
   } catch (error) {
     callerProblem = error instanceof Error ? error.message : String(error);
   }
-  const packs = declared === undefined ? [] : declared.packs.map((pack): ConfiguredPack => pack.kind === "published" ? { kind: "published", pack, file: labelOf(declared, pack) } : repositoryPackSummary(root, pack, labelOf(declared, pack)));
+  // The repository packs are checked against the core this home runs, the one its sessions will load them with.
+  const sessionCore = options?.coreVersion ?? managedCoreVersion(options?.home);
+  const packs = declared === undefined ? [] : declared.packs.map((pack): ConfiguredPack => pack.kind === "published" ? { kind: "published", pack, file: labelOf(declared, pack) } : repositoryPackSummary(root, pack, labelOf(declared, pack), sessionCore));
   const why = problem?.message ?? callerProblem;
   return { ownRules, packs, channel: channelSlot(named, caller), ...(why === undefined ? {} : { problem: why }) };
 }
 
-/** Why the configuration cannot be used as it is: the file, or a listed folder, cannot be read. */
+/** Why the configuration cannot be used as it is: the file, or a listed folder, cannot be read, or a pack it keeps does not run. */
 export function configurationProblems(configuration: RepositoryConfiguration): string[] {
   return [
     ...(configuration.problem === undefined ? [] : [configuration.problem]),
     ...configuration.packs.flatMap(pack => pack.kind === "repository" && pack.problem !== undefined ? [pack.problem] : []),
   ];
+}
+
+/** The rules of the packs the configuration keeps in the repository that this Rerail leaves out, each with why. */
+export function configurationLeftOut(configuration: RepositoryConfiguration): string[] {
+  return configuration.packs.flatMap(pack => pack.kind === "repository" ? pack.leftOut ?? [] : []);
 }
 

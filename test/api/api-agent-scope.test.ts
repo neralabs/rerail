@@ -72,6 +72,7 @@ function probes(victim: Victim, ownSession: string, ownCheckout: string): Record
     repositories_list: [["answers", {}]],
     repository_checkouts_list: [["refuses", { repository }], ["answers", {}]],
     repository_context_get: [["refuses", { checkout }], ["refuses", { repository }], ["answers", {}]],
+    migrations_pending: [["refuses", { checkout }], ["refuses", { repository }], ["answers", {}], ["answers", { checkout: ownCheckout }]],
     repository_rules_get: [["refuses", { checkout }], ["refuses", { repository }], ["answers", {}]],
     repository_settings_set: [
       ["refuses", { checkout, owner: "checkout", targets: [{ kind: "rule", id: ruleId }], on: false }],

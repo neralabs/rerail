@@ -224,12 +224,13 @@ describe("runRerailPolicies", { timeout: 60_000 }, () => {
 
   it("keeps no store unless RERAIL_RR_STORE=checkout asks for the checkout's, and refuses any other value", async () => {
     const { root, rule } = checkout({ "a.py": "shout(1)\n" });
-    const stores = (): string[] => readdirSync(temporary).filter(name => name === "rerail-stores");
+    const storeFolder = process.geteuid === undefined ? "rerail-stores" : `rerail-stores-${process.geteuid()}`;
+    const stores = (): string[] => readdirSync(temporary).filter(name => name === storeFolder);
     expect(await runRerailPolicies({ root, policies: [rule] })).toMatchObject({ status: "completed" });
     expect(stores()).toEqual([]);
     process.env.RERAIL_RR_STORE = "checkout";
     expect(await runRerailPolicies({ root, policies: [rule] })).toMatchObject({ status: "completed" });
-    expect(stores()).toEqual(["rerail-stores"]);
+    expect(stores()).toEqual([storeFolder]);
     process.env.RERAIL_RR_STORE = "on";
     expect(await runRerailPolicies({ root, policies: [rule] })).toEqual({ status: "failed", message: 'RERAIL_RR_STORE is "on": it takes "off" or "checkout"' });
   });

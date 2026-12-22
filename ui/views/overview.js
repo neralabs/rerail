@@ -18,7 +18,7 @@ import { dismissRuleChanges, ruleChangesKey, ruleChangesNotice } from "../render
 import { enforcementTag, ruleTableHead, updateEnforcementTag } from "../render/enforcement.js";
 import { bannerFor, firstOpenState, liveState, overviewBody, removedRuleTally, removedRulesNote, rulesOnSource, steerTally, topRules, welcomeButton, welcomeSources } from "../first-open.js";
 
-export const needs = ["rules", "packs", "activity", "recentSessions"];
+export const needs = ["rules", "packs", "migrations", "activity", "recentSessions"];
 
 /** How many of the range's newest sessions Recent sessions lists. */
 const RECENT_SESSIONS = 5;
@@ -182,6 +182,25 @@ export function renderLeftOut(root) {
     const qBanner = quarantinedRulesBanner(quarantined);
     if (qBanner !== null) items.push(qBanner);
     return items.length === 0 ? null : items;
+  });
+}
+
+/**
+ * What `rerail migrate` has pending after an update (`data.migrations`): this computer's, to apply now, and the
+ * repository's, which the repository runs without until the team applies them. Not dismissible: it goes once they are
+ * applied.
+ */
+export function renderMigrations(root) {
+  const pending = data.loaded ? data.migrations : [];
+  setContent(root, JSON.stringify(pending), () => {
+    if (pending.length === 0) return null;
+    const machine = pending.filter(entry => entry.scope === "machine");
+    const team = pending.filter(entry => entry.scope === "repository");
+    return h("div.welcome.migrations", { role: "status" }, icon("steered", 22), h("div", null,
+      h("b", null, machine.length > 0 ? "A migration of this computer's Rerail is pending." : "This repository can move to this Rerail's formats."),
+      ...pending.map(({ summary }) => h("p", null, summary)),
+      h("p", null, "Run ", h("span.mono", null, machine.length > 0 ? "rerail migrate --apply" : "rerail migrate"), " in the repo to see the plan",
+        ...(team.length > 0 ? [". The repository runs as it is until then; its files move with ", h("span.mono", null, "--repository-files"), " once everyone who scans it runs this Rerail"] : []), ".")));
   });
 }
 
@@ -409,6 +428,7 @@ let page = null;
 function build() {
   const banner = h("div.banners");
   const leftOut = h("div.banners");
+  const migrations = h("div.banners");
   const budgetStops = h("div.banners");
   const changes = h("div.banners");
   const update = h("div.banners");
@@ -429,10 +449,10 @@ function build() {
     h("div.colhead.srhead", { "aria-hidden": "true" }, h("span", null, "Session"), h("span", null, "Violations")),
     recentList);
   const lists = h("div.ovlists", null, top, recent);
-  const root = h("div.ov", null, banner, budgetStops, leftOut, changes, update,
+  const root = h("div.ov", null, banner, budgetStops, leftOut, migrations, changes, update,
     h("div.rollup", null, h("div.rollhead", null, h("h2", null, "Overview"), range), h("div.tiles", null, tiles)),
     empty, lists);
-  page = { root, banner, budgetStops, leftOut, changes, update, range, tiles, empty, lists, top, topList, topNote, recent, recentNote, recentAll, recentList };
+  page = { root, banner, budgetStops, leftOut, migrations, changes, update, range, tiles, empty, lists, top, topList, topNote, recent, recentNote, recentAll, recentList };
 }
 
 function renderTop(top) {
@@ -469,6 +489,7 @@ export function render(root) {
   renderBanner(page.banner, state);
   renderBudgetStops(page.budgetStops);
   renderLeftOut(page.leftOut);
+  renderMigrations(page.migrations);
   renderChanges(page.changes);
   renderUpdate(page.update);
   syncRange(page.range);

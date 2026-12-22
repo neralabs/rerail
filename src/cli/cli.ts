@@ -22,9 +22,10 @@ import {
 } from "./activation-cli.js";
 import { CustomerActivationManager, CustomerProfileStore } from "../activation/customer-profile.js";
 import {
-  idRefusedStatus, onRuleCount, readOnlyStartState, startedRepositories, stopRerail, unacceptedStatus, workspaceSetUp, workspaceStartState, type RepositoryStopOptions,
+  idRefusedStatus, onRuleCount, readOnlyStartState, readWorkspaceStatus, startedRepositories, stopRerail, unacceptedStatusMessage, workspaceSetUp, workspaceStartState, type RepositoryStopOptions,
 } from "../runtime/repository-start.js";
-import { repositoryFolderName, repositoryIdentityLocation, repositoryName } from "../engine/catalog/repository-identity.js";
+import type { CheckoutContext } from "../engine/catalog/repository-model.js";
+import { repositoryFolderName, repositoryName } from "../engine/catalog/repository-identity.js";
 import { gitExecutable, GitUnavailableError } from "../engine/git.js";
 import { checkSetupAnswer, setupAgents, setupPacks, startRerail } from "./repository-setup.js";
 import { CURSOR_CLOUD_FLAG, startForCursorCloud } from "../hosts/cursor/cursor-cloud-start.js";
@@ -95,8 +96,12 @@ import { hasHelpFlag, isHelpAction, packageManifest, type PackageManifest, usage
 import { runShowMeCommand } from "./show-me.js";
 import { endOnceWritten, runMergeAssistCommand } from "./merge-assist-cli.js";
 import { runSupportBundleCommand } from "./support-bundle.js";
-import { runPacksCommand } from "./packs-cli.js";
+import { refreshPacksForCore, runPacksCommand } from "./packs-cli.js";
+import { needsInstalledPackRefresh } from "../setup/installed-pack-refresh.js";
+import { installedPackRefreshPending } from "../engine/catalog/migration/installed-pack-refresh-state.js";
 import { runConfigCommand } from "./config/config-cli.js";
+import { runMigrateCommand, terminalAsk } from "./migration/migrate-cli.js";
+import { pendingMigrationLines } from "../engine/migration/pending-migrations.js";
 import { runFeedbackCommand } from "./feedback-cli.js";
 import {
   CARRIED_FLAG_NAMES, carriedFlags, errorStep, JSON_FLAG, machinePlace, runInstallCommand, runSetupCommand, setupAnswerCommand, setupEnvironment, setupIo,
@@ -116,7 +121,7 @@ import {
   type UpdateResult,
   type UpdateStatus,
 } from "../setup/updater.js";
-import { packsLeftOutByCore } from "../setup/rule-pack-store.js";
+import { npmPackStore, packsLeftOutByCore } from "../setup/rule-pack-store.js";
 import { CHANNEL_VARIABLE, checkoutChannel, updateChannelSlot } from "../setup/configuration-resolution.js";
 import { isRerailChannel } from "../engine/catalog/repository-rules/repository-manifest.js";
 import { formatDuration, streamProgress } from "../runtime/progress.js";
@@ -348,14 +353,14 @@ async function runStatusCommand(home: string): Promise<number> {
   const agents = await connectedCodingAgents(home, install);
   // First, since every other step a line below names runs through the launcher, which needs the install back.
   if (install === "gone") process.stdout.write(`${goneInstallLine(home, agents)}\n`);
-  const checkout = readWorkspaceStatus(process.cwd());
-  process.stdout.write(checkout.line);
+  const status = workspaceStatusBesideUpgrade(home, process.cwd());
+  process.stdout.write(status.line);
   const code = printStartingDaemon(home, lookup) ?? printDaemonStatus(lookup);
   for (const line of hookHealthLines(home, lookup, install, agents)) process.stdout.write(`${line}\n`);
-  for (const line of migrationStatusLines(home, process.cwd())) process.stdout.write(`${line}\n`);
+  for (const line of migrationStatusLines(home, process.cwd(), status.checkout)) process.stdout.write(`${line}\n`);
   printRemoteStatus(home);
   printCodingAgentDataAccess(agents);
-  return printDatabaseDamage(code, lookup, checkout.damagedFile);
+  return printDatabaseDamage(code, lookup, status.damagedFile);
 }
 
 /**
@@ -401,33 +406,34 @@ function printDatabaseDamage(code: number, lookup: DaemonLookup, local: string |
 }
 
 /** A locked or damaged database can hide the checkout state. Still print the daemon's status and any recovery steps. */
-function readWorkspaceStatus(workspace: string): { line: string; damagedFile?: string } {
+function workspaceStatusBesideUpgrade(
+  home: string,
+  workspace: string,
+): { readonly line: string; readonly checkout: CheckoutContext | undefined; readonly damagedFile?: string } {
   try {
-    return { line: workspaceStatus(workspace) };
+    return workspaceStatus(home, workspace);
   } catch (error) {
     if (sqliteCorruption(error) !== undefined) {
-      return { line: `Rerail in ${repositoryName(workspace)}: unknown, since its database is damaged.\n`, damagedFile: defaultRerailDatabasePath() };
+      return { line: `Rerail in ${repositoryName(workspace)}: unknown, since its database is damaged.\n`, checkout: undefined, damagedFile: defaultRerailDatabasePath() };
     }
     if (!(error instanceof DatabaseUpgradeWaitError)) throw error;
     const until = error.underway === undefined ? "while another process holds the database" : "until the database upgrade finishes";
-    return { line: `Rerail in ${repositoryName(workspace)}: unknown ${until}. Run rerail status again then.\n` };
+    return { line: `Rerail in ${repositoryName(workspace)}: unknown ${until}. Run rerail status again then.\n`, checkout: undefined };
   }
 }
 
-/** What `rerail status` says of Rerail in `workspace`. */
-function workspaceStatus(workspace: string): string {
-  const state = workspaceStartState(workspace);
-  const location = repositoryIdentityLocation(workspace);
+/** What `rerail status` says of Rerail in `workspace`, reusing the resolved checkout for migration status lines. */
+function workspaceStatus(home: string, workspace: string): { readonly line: string; readonly checkout: CheckoutContext | undefined } {
+  const { location, state, checkout, unaccepted } = readWorkspaceStatus(workspace, join(home, RERAIL_DATABASE_FILE));
   const name = repositoryFolderName(location);
   const refused = idRefusedStatus(location, name, state);
-  if (refused !== undefined) return refused;
-  const unaccepted = unacceptedStatus(workspace, name, state);
-  if (unaccepted !== undefined) return unaccepted;
+  if (refused !== undefined) return { line: refused, checkout };
+  if (unaccepted) return { line: unacceptedStatusMessage(name), checkout };
   // Without a Git Rerail can run, every folder reads as no repo; say what is actually missing.
-  if (!location.git && state === "stopped") return noRepoStatus(workspace);
-  if (state === "stopped") return `Rerail is stopped in ${name}. Start it with rerail start.\n`;
-  if (state === "not-set-up") return `Rerail is on in ${name}, which is not set up yet. Set it up with rerail start.\n`;
-  return `Rerail is on in ${name}.\n`;
+  if (!location.git && state === "stopped") return { line: noRepoStatus(workspace), checkout };
+  if (state === "stopped") return { line: `Rerail is stopped in ${name}. Start it with rerail start.\n`, checkout };
+  if (state === "not-set-up") return { line: `Rerail is on in ${name}, which is not set up yet. Set it up with rerail start.\n`, checkout };
+  return { line: `Rerail is on in ${name}.\n`, checkout };
 }
 
 /**
@@ -441,8 +447,16 @@ function noRepoStatus(workspace: string): string {
     : `Rerail needs Git to tell whether this is a repo, and found none where it looks: ${git.looked.join(", ")}. Install Git, then run rerail status again.\n`;
 }
 
-/** Upgrade notices belong to the file, even outside a checkout or when the library rules cannot be read. */
-function migrationStatusLines(home: string, workspace: string): string[] {
+/**
+ * Upgrade notices belong to the file, even outside a checkout or when the library rules cannot be read; the migrations
+ * `rerail migrate` has pending (`pendingMigrationLines`) come last.
+ */
+function migrationStatusLines(home: string, workspace: string, checkout: CheckoutContext | undefined): string[] {
+  return databaseStatusLines(home, checkout).concat(pendingMigrationLines(home, workspace));
+}
+
+/** The database's upgrade notices, and the checkout's custom rules kept on this computer. */
+function databaseStatusLines(home: string, checkout: CheckoutContext | undefined): string[] {
   const databasePath = join(home, RERAIL_DATABASE_FILE);
   if (!existsSync(databasePath)) return [];
   let database;
@@ -450,7 +464,6 @@ function migrationStatusLines(home: string, workspace: string): string[] {
   try {
     database = openRerailDatabase(databasePath, { readonly: true });
     notices = upgradeNoticeLines(database);
-    const checkout = lookupCheckout(database, workspace);
     if (checkout === undefined) return notices;
     return notices.concat(libraryRuleMigrationStatusLines(database, loadRuleCatalog(home), checkout.checkoutPath, checkout.repositoryKey));
   } catch {
@@ -1014,8 +1027,8 @@ function isVersionIndependentCommand(args: readonly string[]): boolean {
   // `setup` installs the package it was invoked from, so it must not forward to an older active version.
   // `seed`, `rules`, `show-me`, `reset`, `scrub`, `feedback` and `merge-assist` write the Rerail database with the invoking package's schema (a checkout build, say).
   // `support-bundle` reports the version it was invoked as, and has to run where the active version cannot.
-  // `config` reads a repository's configuration as a headless `scan` with this package would, with no install needed.
-  if (["setup", "install", "start", "stop", "state", "status", "session", "manage", "seed", "rules", "show-me", "reset", "scrub", "merge-assist", "support-bundle", "feedback", "remote", "config"].includes(command ?? "")) return true;
+  // `config` and `migrate` plan against the invoking core, as a headless `scan` does, not an older managed version.
+  if (["setup", "install", "start", "stop", "state", "status", "session", "manage", "seed", "rules", "show-me", "reset", "scrub", "merge-assist", "support-bundle", "feedback", "remote", "config", "migrate"].includes(command ?? "")) return true;
   // A headless `scan` (no `--session`) runs in this process, so it scans with the package invoked.
   if (command === "scan") return !commandArgs.includes("--session");
   if (command === "scope") return true;
@@ -1060,7 +1073,13 @@ async function main(): Promise<number> {
     const exit = await dispatchToManagedVersion(args, updater);
     if (exit !== undefined) return exit;
   }
-  return await runCommand(args, { home, updater, activation, profileStore, packageVersion: manifest.version });
+  const commandArgs = takeOption(args, "--profile");
+  const context = { home, updater, activation, profileStore, packageVersion: manifest.version, profile: commandArgs.value };
+  if (needsInstalledPackRefresh(commandArgs.args, managedChild)) {
+    const refreshed = await refreshPacksForCore({ ...npmPackStore(home), coreVersion: manifest.version }, await restrictsChannel(context));
+    if (refreshed !== 0) process.stderr.write("warning: Installed rule-pack refresh is still pending; continuing with the packs this Rerail can load. Run `rerail packs update` to retry.\n");
+  }
+  return await runCommand(args, context);
 }
 
 /**
@@ -1161,6 +1180,11 @@ async function runRulesFamilyCommand(args: readonly string[]): Promise<number> {
   if (subcommand === "show" || subcommand === "test" || subcommand === "add") return await runRuleDraftCommand(subcommand, args.slice(1), usage);
   if (subcommand === "evidence") return await runRuleEvidenceCommand(args.slice(1), usage);
   if (subcommand === "move") return await runRuleMigrationCommand(args.slice(1), usage);
+  if (subcommand === "migrate") {
+    const rest = args.slice(1);
+    if (hasHelpFlag(rest)) return writeCommandUsage("rules", "migrate");
+    return await runMigrateCommand(["--only", "rule-syntax", ...rest], { cwd: process.cwd(), out: process.stdout, env: process.env, ask: terminalAsk() });
+  }
   return runRulesCommand(args, usage);
 }
 
@@ -1179,9 +1203,19 @@ async function runProjectCommand(command: string, args: readonly string[], conte
     case "show-me": return runShowMeCommand(args, usage);
     case "support-bundle": return await runSupportBundleCommand(args, usage, { packageVersion });
     // A signed profile keeps `packs update` on the channel it recorded, whatever a checkout's file names.
-    case "packs": return await runPacksCommand(args, usage, undefined, args[0] === "update" && !hasHelpFlag(args.slice(1)) && await restrictsChannel(context));
+    case "packs": return await runPacksCommand(args, usage, npmPackStore(home), args[0] === "update" && !hasHelpFlag(args.slice(1)) && await restrictsChannel(context));
     // Reads the repository's `.rerail` files alone: no database, no daemon, no Rerail set up here.
     case "config": return await runConfigCommand(args, usage);
+    case "migrate": {
+      const place = {
+        cwd: process.cwd(), out: process.stdout, env: process.env, ask: terminalAsk(),
+        installedPacks: {
+          pending: installedPackRefreshPending(home, packageVersion),
+          apply: async () => await refreshPacksForCore({ ...npmPackStore(home), coreVersion: packageVersion }, await restrictsChannel(context)),
+        },
+      };
+      return await runMigrateCommand(args, place);
+    }
     case "reset": return runResetCommand(args, usage);
     case "feedback": return await runFeedbackCommand(args, usage, { packageVersion });
     case "engine": return runEngineCommand(args, usage);

@@ -6,6 +6,7 @@
  * lists into a staging folder of its own beside it, which installs nothing, checks each one as the catalog would, runs
  * its match definition against the repository, and removes the folder; only a person's answer installs.
  */
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join, resolve, sep } from "node:path";
@@ -118,6 +119,13 @@ export interface PackStore {
    * from here, so what they check is always what was installed.
    */
   readonly home: string;
+  /** The invoking core for a direct install; otherwise the home's managed core. */
+  readonly coreVersion?: string;
+  /**
+   * The authority supplying immutable exact versions of these packages. When present, scans may retain installations
+   * under that identity; it must change when their registry changes. Mutable/local stores leave it absent.
+   */
+  sourceIdentity?(packageNames: readonly string[]): Promise<string>;
   /** Each pack in `ids` at the version under `tag`, fetched without installing it; a pack that cannot be is a problem. */
   fetch(ids: readonly string[], tag: string): Promise<FetchedPacks>;
   /**
@@ -233,6 +241,13 @@ export function npmPackStore(home: string = defaultRerailHome(), runner: NpmRunn
   const quiet = ["--ignore-scripts", "--omit=dev", "--no-audit", "--no-fund"];
   return {
     home,
+    async sourceIdentity(packageNames) {
+      const scopes = [...new Set(packageNames.flatMap(name => /^(@[^/]+)\//u.exec(name)?.[1] ?? []))].sort(compareDeterministicStrings);
+      const keys = ["registry", ...scopes.map(scope => `${scope}:registry`)];
+      const answer = await outsideAnyProject(directory => runner(["config", "get", ...keys], { cwd: directory, timeoutMs: 10_000 }));
+      // Hash the answer: registry URLs may themselves contain credentials, which never belong in paths or records.
+      return createHash("sha256").update(JSON.stringify(keys)).update("\0").update(answer.stdout).digest("hex");
+    },
     async fetch(ids, tag) {
       if (ids.length === 0) return { fetched: [], problems: [], release: async () => {} };
       const registryProblem = await probeDiscoveryRegistry(ids[0]!, tag, npm);
@@ -852,7 +867,7 @@ async function installChecked(
 ): Promise<PackInstall> {
   const { home } = store;
   return await withPacksLock(home, async () => {
-    const loadedBefore = [...loadRuleCatalog(home).packs.values()];
+    const loadedBefore = [...loadRuleCatalog(home, store.coreVersion).packs.values()];
     const before = prefixState(home);
     const specs = specsOf(before);
     if (specs.length > 0) {
@@ -864,7 +879,7 @@ async function installChecked(
       }
     }
     const expected = expectedOf(changedPacks(before, prefixState(home)));
-    const catalog = loadRuleCatalog(home);
+    const catalog = loadRuleCatalog(home, store.coreVersion);
     const loads = (id: string, packageName: string | null, version: string | null): boolean =>
       catalog.packs.get(id)?.packageName === packageName && catalog.packs.get(id)?.version === version;
     const named = new Set(expected.map(pack => pack.id));
@@ -940,7 +955,7 @@ export async function updatePacks(store: PackStore, progress: Progress = NO_PROG
   const { home } = store;
   const check = await progress.step(
     "Checking your rule packs for newer versions",
-    async () => await newerPackVersions(home, channel, managedCoreVersion(home), npm),
+    async () => await newerPackVersions(home, channel, store.coreVersion ?? managedCoreVersion(home), npm),
     { afterMs: 30_000, hint: "npm may be slow or stuck; each npm request about a pack stops at 1 min." },
   );
   const updated: PackUpdate[] = [];
@@ -976,7 +991,7 @@ export async function updatePacks(store: PackStore, progress: Progress = NO_PROG
     }
   }
   if (!stopped) {
-    const moved = await moveMergedPacks(store, progress, npm);
+    const moved = await moveMergedPacks(store, progress, npm, channel);
     failed.push(...moved.failed);
     merged.push(...moved.merged);
     return { updated, failed, merged, problems: [...check.problems, ...moved.problems] };
@@ -1003,10 +1018,10 @@ const NOTHING_MOVED: MergedMove = { failed: [], merged: [], problems: [] };
  * Each retired pack of Rerail's own still installed in `store.home` (`MERGED_RULE_PACKS`) that the update did not take
  * out, moved to the pack its rules went into (`moveMergedPack`).
  */
-async function moveMergedPacks(store: PackStore, progress: Progress, npm: NpmRunner): Promise<MergedMove> {
+async function moveMergedPacks(store: PackStore, progress: Progress, npm: NpmRunner, channel: string): Promise<MergedMove> {
   const retired = installedPackDirectories(store.home).map(installedPackageName).filter(name => mergedPackSuccessor(name) !== undefined);
   const moves: MergedMove[] = [];
-  for (const packageName of retired) moves.push(await moveMergedPack(store, progress, npm, packageName));
+  for (const packageName of retired) moves.push(await moveMergedPack(store, progress, npm, packageName, channel));
   return { failed: moves.flatMap(move => move.failed), merged: moves.flatMap(move => move.merged), problems: moves.flatMap(move => move.problems) };
 }
 
@@ -1015,12 +1030,12 @@ async function moveMergedPacks(store: PackStore, progress: Progress, npm: NpmRun
  * pack is not installed, its newest version the active core loads is installed (`installSuccessor`). When that pack is
  * installed but does not hold them yet (no newer version of it fits), the retired pack stays, and its rules run.
  */
-async function moveMergedPack(store: PackStore, progress: Progress, npm: NpmRunner, packageName: string): Promise<MergedMove> {
+async function moveMergedPack(store: PackStore, progress: Progress, npm: NpmRunner, packageName: string, channel: string): Promise<MergedMove> {
   const ruleIds = installedRuleIds(packageName, store.home);
   if (ruleIds === undefined) return NOTHING_MOVED;
-  const held = mergedInto(packageName, ruleIds, loadRuleCatalog(store.home));
+  const held = mergedInto(packageName, ruleIds, loadRuleCatalog(store.home, store.coreVersion));
   if (held.length > 0) return { ...NOTHING_MOVED, merged: await withPacksLock(store.home, async () => await removeMerged(store, held)) };
-  return await installSuccessor(store, progress, npm, packageName);
+  return await installSuccessor(store, progress, npm, packageName, channel);
 }
 
 /**
@@ -1029,7 +1044,7 @@ async function moveMergedPack(store: PackStore, progress: Progress, npm: NpmRunn
  * version that does not hold them yet is taken out again: it would add a pack the person never asked for. When npm
  * cannot be asked, the retired pack stays and the run names why, as for any pack it could not check.
  */
-async function installSuccessor(store: PackStore, progress: Progress, npm: NpmRunner, packageName: string): Promise<MergedMove> {
+async function installSuccessor(store: PackStore, progress: Progress, npm: NpmRunner, packageName: string, channel: string): Promise<MergedMove> {
   const { home } = store;
   const into = rulePackPackageName(mergedPackSuccessor(packageName)!);
   if (installedPackVersion(into, home) !== null) return NOTHING_MOVED;
@@ -1037,7 +1052,7 @@ async function installSuccessor(store: PackStore, progress: Progress, npm: NpmRu
   try {
     // Asked as an update from no version: every version up to the channel's is a candidate.
     update = await outsideAnyProject(async cwd =>
-      await newestFittingVersion(npm, cwd, { packageName: into, version: "0.0.0" }, updateChannel(home), managedCoreVersion(home)));
+      await newestFittingVersion(npm, cwd, { packageName: into, version: "0.0.0" }, channel, store.coreVersion ?? managedCoreVersion(home)));
   } catch (error) {
     return { ...NOTHING_MOVED, problems: [`${into}: ${fetchProblemReason(into, error)}`] };
   }

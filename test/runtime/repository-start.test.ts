@@ -7,6 +7,7 @@ import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   defaultRerailDatabasePath,
+  gitStartCounts,
   openRerailDatabase,
   loadRuleCatalog,
   repositoryIdentityLocation,
@@ -21,6 +22,7 @@ import {
   DAEMON_KEEPS_RUNNING,
   isRerailStarted,
   readOnlyStartState,
+  readWorkspaceStatus,
   RepositoryStartWatch,
   sessionNoteRules,
   startStateReader,
@@ -614,6 +616,32 @@ describe("repository start state", () => {
     } finally {
       creator.close();
     }
+  });
+
+  it("readWorkspaceStatus resolves location, state, checkout and acceptance in a single lookup", async () => {
+    const root = await temporary("rerail-status-read-");
+    const repo = gitRepository(join(root, "unrecorded"));
+    const databasePath = join(root, "rerail.sqlite");
+    const db = openRerailDatabase(databasePath);
+    db.$client.close();
+
+    const before = gitStartCounts();
+    const status = readWorkspaceStatus(repo, databasePath);
+    const after = gitStartCounts();
+    expect(status).toMatchObject({ state: "stopped", checkout: undefined, unaccepted: false, location: { git: true, main: true, workspaceRoot: repo } });
+    expect({
+      total: after.total - before.total,
+      blocking: after.blocking - before.blocking,
+      nonBlocking: after.nonBlocking - before.nonBlocking,
+      locateCheckout: (after.byQuestion["locate-checkout"]?.total ?? 0) - (before.byQuestion["locate-checkout"]?.total ?? 0),
+      readRemote: (after.byQuestion["read-remote"]?.total ?? 0) - (before.byQuestion["read-remote"]?.total ?? 0),
+    }).toEqual({
+      total: 3,
+      blocking: 3,
+      nonBlocking: 0,
+      locateCheckout: 1,
+      readRemote: 2,
+    });
   });
 });
 

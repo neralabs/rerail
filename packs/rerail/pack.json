@@ -1895,6 +1895,28 @@
           "text": "/** The first core release with `GET /api/rule-packs/published` (PR #1045, 31b8c5d4e5, first tagged in v0.2.3). */\nexport const FIRST_CORE_WITH_PUBLISHED_PACKS = \"0.2.3\";\n"
         }
       }
+    },
+    {
+      "id": "rerail-test-no-duplicate-blocks",
+      "document": "rules/rerail-test-no-duplicate-blocks.rerail",
+      "title": "Extract blocks of 10 or more duplicated lines into one shared helper",
+      "group": "Code hygiene",
+      "tags": ["complexity"],
+      "dimensions": {
+        "risk": "maintainability",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "src/engine/report.ts",
+          "text": "export function summarize(rows: { count: number; status: string; name: string }[]) {\n  let total = 0;\n  let failed = 0;\n  const names: string[] = [];\n  for (const row of rows) {\n    total += row.count;\n    if (row.status === \"failed\") {\n      failed += 1;\n      names.push(row.name);\n    }\n  }\n  const ratio = total === 0 ? 0 : failed / total;\n  names.sort();\n  return { total, failed, ratio, names };\n}\n\nexport function digest(rows: { count: number; status: string; name: string }[]) {\n  let total = 0;\n  let failed = 0;\n  const names: string[] = [];\n  for (const row of rows) {\n    total += row.count;\n    if (row.status === \"failed\") {\n      failed += 1;\n      names.push(row.name);\n    }\n  }\n  const ratio = total === 0 ? 0 : failed / total;\n  names.sort();\n  return { total, failed, ratio, names };\n}\n"
+        },
+        "passes": {
+          "path": "src/engine/report.ts",
+          "text": "function collectSummary(rows: { count: number; status: string; name: string }[]) {\n  let total = 0;\n  let failed = 0;\n  const names: string[] = [];\n  for (const row of rows) {\n    total += row.count;\n    if (row.status === \"failed\") {\n      failed += 1;\n      names.push(row.name);\n    }\n  }\n  const ratio = total === 0 ? 0 : failed / total;\n  names.sort();\n  return { total, failed, ratio, names };\n}\n\nexport const summarize = collectSummary;\nexport const digest = collectSummary;\n"
+        }
+      }
     }
   ]
 }

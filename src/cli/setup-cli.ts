@@ -25,7 +25,7 @@ import { INSTALLED_PACKS_DIR, installedPacksPrefix, loadRuleCatalog, packsWithRu
 import { PACK_COMPILE_CHECKS_FILE } from "../engine/catalog/pack-compile-checks.js";
 import { RR_CHILDREN_FOLDER } from "../engine/rr/rr-child-process.js";
 import { BUDGET_STOPS_FILE } from "../engine/rr/rr-over-budget.js";
-import { CONFIG_INSTALLS_DIR, MACHINE_ID_FILE, REMOTE_CONFIG_FILE, REMOTE_OUTBOX_FILE, REMOTE_TOKENS_FOLDER, STATUS_LINES_FOLDER } from "../engine/storage/rerail-home.js";
+import { CONFIG_INSTALLS_DIR, MACHINE_ID_FILE, REMOTE_CONFIG_FILE, REMOTE_OUTBOX_FILE, REMOTE_TOKENS_FOLDER, SCAN_PACKS_DIR, STATUS_LINES_FOLDER } from "../engine/storage/rerail-home.js";
 import { MAIN_INSTANCE_HOLDER_FILE } from "../engine/native/main-instance.js";
 import { INSTALLED_KERNELS_DIR, installedKernelsPrefix, KERNELS_ASIDE_DIR, KERNELS_STAGING_DIR } from "../engine/native/gpu-kernels.js";
 import { LOCKS_DIR } from "../engine/native/file-lock.js";
@@ -93,6 +93,7 @@ import { commandUsage, hasHelpFlag, writeCommandUsage } from "./usage/usage.js";
 import { KEEP_DATA, REMOVE_EVERYTHING, UNINSTALL_ANSWERS } from "../harness/rerail-commands.js";
 import { checkSetupAnswer, parseCodingAgents, runSetup, runSetupStep, setupAgents, setupPacks, startRerailStep, type DashboardDaemon, type DashboardPage, type SetupEnvironment, type SetupRequest } from "./repository-setup.js";
 import { npmPackStore, packsLeftOutByCore, type PackStore, type PackVersion } from "../setup/rule-pack-store.js";
+import { PACK_REFRESH_FOLDER } from "../engine/catalog/migration/installed-pack-refresh-state.js";
 import { setUpGpuKernels } from "../setup/gpu-kernels.js";
 import { startedRepositories, workspaceStartState, type RepositorySetupIo } from "../runtime/repository-start.js";
 import { NO_AGENTS, notRunLine, renderBanner, renderInstalled, renderOnPath, SETUP_FLAGS, type DashboardLink, type SetupCommand, type SetupLane } from "../harness/setup-screens.js";
@@ -105,6 +106,7 @@ import { requireLfsContent } from "../setup/lfs-pointers.js";
 import { streamProgress } from "../runtime/progress.js";
 import { SCRUB_HINT_FILE, scrubHintOnce } from "./scrub-cli.js";
 import { migrateLibraryRulesOnRefresh } from "./migration/rule-migration-cli.js";
+import { pendingMigrationLines } from "../engine/migration/pending-migrations.js";
 import { HOOK_FAILURES_FILE } from "../engine/storage/hook-records/hook-failures.js";
 import { WAITED_START_FAILED_FILE } from "../runtime/daemon/daemon-waits.js";
 import { CURSOR_CLOUD_MARKER } from "../hosts/cursor/cursor-cloud.js";
@@ -481,6 +483,7 @@ function installedFiles(context: SetupContext): Array<{ path: string; what: stri
     },
     { path: updater.statePath, what: "the record of the installed versions" },
     { path: installedPacksPrefix(context.home), what: "the installed rule packs", ours: name => RULE_PACK_PREFIX_ENTRIES.has(name) },
+    { path: join(context.home, SCAN_PACKS_DIR), what: "the scan's pinned rule packs", ours: name => name === LOCKS_DIR || /^[0-9a-f]{64}$/u.test(name) },
     { path: installedKernelsPrefix(context.home), what: "the installed GPU kernels", ours: name => KERNELS_PREFIX_ENTRIES.has(name) },
     // What an install of the GPU kernels that was stopped leaves beside them (`src/setup/gpu-kernels.ts`).
     ...[KERNELS_STAGING_DIR, KERNELS_ASIDE_DIR].map(name => ({
@@ -541,6 +544,7 @@ const RERAIL_HOME_ENTRIES: readonly string[] = [
   KERNELS_STAGING_DIR,
   KERNELS_ASIDE_DIR,
   PACK_COMPILE_CHECKS_FILE,
+  PACK_REFRESH_FOLDER,
   REMOTE_CONFIG_FILE,
   REMOTE_TOKENS_FOLDER,
   MACHINE_ID_FILE,
@@ -550,6 +554,7 @@ const RERAIL_HOME_ENTRIES: readonly string[] = [
   UPDATE_LOCK_DIR,
   VERSIONS_DIR,
   CONFIG_INSTALLS_DIR,
+  SCAN_PACKS_DIR,
   CURRENT_LINK,
   LAUNCHER_DIR,
   SCRUB_HINT_FILE,
@@ -954,6 +959,8 @@ async function refreshActiveVersion(context: SetupContext): Promise<void> {
   // Auto-retire merged local copies and print a short non-blocking notice if any custom rules remain on this computer.
   // Migration is never allowed to fail the refresh or block `rerail packs update`.
   await migrateLibraryRulesOnRefresh(context.home).catch(() => undefined);
+  // `rerail update` writes no repository's files (Decision 0797 §3): what `rerail migrate` would move is only said.
+  for (const line of pendingMigrationLines(context.home, process.cwd())) process.stdout.write(`${line}\n`);
   // After an update to a version that scrubs what it stores: once, the hint to scrub what earlier versions stored. It
   // asks the person to run a command, so it comes last, where the update's other lines cannot bury it.
   const scrubHint = scrubHintOnce(context.home);

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { deserialize } from "node:v8";
 import { and, asc, count, desc, eq, gt, gte, inArray, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
@@ -12,10 +12,11 @@ import type { IgnoreRulesChange } from "../engine/code-rule/ignore-rule-files.js
 import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { isWorktreePack, WORKTREE_PACK_ID } from "../engine/catalog/worktree-pack.js";
 import { sessionRuleCatalog } from "../engine/catalog/packs-file/checkout-packs.js";
-import { recordedRuleFiles } from "../engine/catalog/repository-rules/recorded-rules.js";
-import { LazyReadonlyRerailDatabase, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
+import { filterRecordedRulesForCheckout } from "../engine/catalog/repository-rules/branch-rule-visibility.js";
+import { ruleFilesRecordedFor } from "../engine/catalog/repository-rules/recorded-rules.js";
+import { LazyReadonlyRerailDatabase, openRerailDatabase, type OpenReader, type RerailDatabase } from "../engine/storage/database.js";
 import { decodeCursor, encodeCursor } from "../engine/storage/page-cursor.js";
-import { flushRecordWrites, openRecordWriter, type RecordWrite, type RecordWriter } from "../engine/storage/record-writes.js";
+import { borrowConnection, flushRecordWrites, openRecordWriter, type BorrowedConnection, type RecordWrite, type RecordWriter } from "../engine/storage/record-writes.js";
 import { nameOnce, type StoredListLog } from "../engine/storage/stored-list.js";
 import { ruleConfigurationSignature } from "../engine/catalog/rule-configuration.js";
 import type { RuleCatalog } from "../engine/catalog/repository-model.js";
@@ -792,9 +793,12 @@ function hudRules(source: EventSource, sessionId: string): { owners: readonly st
   const owners = coverage?.ownerCheckoutPaths ?? null;
   const repositoryKey = coverage?.repositoryId;
   const installed = loadRuleCatalog();
+  // The HUD only reads recorded rules, even when it borrows the writer's connection.
   const catalog = owners?.[0] === undefined || repositoryKey == null
     ? installed
-    : sessionRuleCatalog(installed, owners[0], recordedRuleFiles(source.database, installed, { repositoryKey, checkoutPath: owners[0] }));
+    : sessionRuleCatalog(installed, owners[0], filterRecordedRulesForCheckout(
+      owners[0], ruleFilesRecordedFor(source.database, repositoryKey),
+    ));
   return { owners, catalog, current: currentCoverage(source.database, catalog, coverage) };
 }
 
@@ -860,26 +864,12 @@ export function decodeEventPayload(payload: Uint8Array): unknown {
   return deserialize(payload);
 }
 
-const runtimeDatabases = new Map<string, { database: RerailDatabase; users: number }>();
-
-/** Each runtime borrows the file's connection until its stores close. The queued record writer keeps its own. */
-export function openRuntimeDatabase(path: string): { database: RerailDatabase; close(): void } {
-  const key = resolve(path);
-  const entry = runtimeDatabases.get(key) ?? { database: openRerailDatabase(key), users: 0 };
-  runtimeDatabases.set(key, entry);
-  entry.users += 1;
-  let closed = false;
-  return {
-    database: entry.database,
-    close() {
-      if (closed) return;
-      closed = true;
-      entry.users -= 1;
-      if (entry.users !== 0) return;
-      runtimeDatabases.delete(key);
-      entry.database.$client.close();
-    },
-  };
+/**
+ * Each runtime borrows the file's connection until its stores close: the record writer's, so the hook events it
+ * records leave the pages the runtime reads cached (`borrowConnection`).
+ */
+export function openRuntimeDatabase(path: string): BorrowedConnection {
+  return borrowConnection(path, "checked");
 }
 
 /**
@@ -1361,11 +1351,11 @@ export class SqliteSessionReader {
   readonly #log: StoredListLog;
 
   /** `log`: where the line that names an event whose stored text does not read goes (`sayLeftOut`). */
-  constructor(path: string, { repositoryId, log = process.stderr }: RepositoryScope & { log?: StoredListLog } = {}) {
+  constructor(path: string, { repositoryId, log = process.stderr, opener }: RepositoryScope & { log?: StoredListLog; opener?: OpenReader } = {}) {
     this.path = path;
     this.#repositoryIds = repositoryId;
     this.#log = log;
-    this.#database = new LazyReadonlyRerailDatabase(path);
+    this.#database = new LazyReadonlyRerailDatabase(path, opener);
   }
 
   sessions(repositoryIds: readonly string[] | undefined = undefined): readonly StoredSessionSummary[] {

@@ -391,13 +391,8 @@ older packs under the same core never counts. A Release merge whose stable pack 
 produce a fresh canary after its changesets were consumed, including a changed release peer floor. Once that set's
 journeys pass, re-run the release's failed jobs and review the protected publish approval.
 
-A separate, environment-free `dispatch-set` job checks that same full-set hash before notification. It runs the npm
-dependencies with only read permissions; the job holding the release App key and minting the dispatch token installs
-and imports none of them. A retried notice after a pack-only publish is refused even when core's version is unchanged.
-The notice also requires that check to have run in the current workflow attempt. A failed-notice-only retry cannot
-reuse an older successful check: it fails before minting a token and says to re-run the check job. GitHub re-runs its
-dependent notice with it; re-running earlier planning jobs is not a retry of the published canary's notice.
-These gates govern these workflows, not npm access: anyone can still install the public `canary` tag themselves.
+These gates govern promotion to `next` and `latest` in these workflows, not npm access or canary staging rollouts:
+anyone can still install the public `canary` tag themselves, and downstream canary consumers are notified on publish.
 
 ### Before promoting
 
@@ -669,10 +664,9 @@ promote to `latest`.
   A run whose core publish failed runs none. They install from npm, so they test exactly what npm serves. Their pass
   is recorded as for any run
   (`journeys-pass-<hash>`, and `journeys-pass-canary-<hash>`, which [`next`](#before-publishing-to-next) needs), and
-  the nightly run keeps the tracking issue of a failing night ([Before promoting](#before-promoting)). A failed or
-  cancelled journeys run leaves the canary on npm's `canary` tag but sends it to no one: the `withhold-downstream` job
-  fails the run and its summary says the canary is published but not sent downstream, with the run's journeys and
-  journey review. A canary run by hand goes through the same gate.
+  the nightly run keeps the tracking issue of a failing night ([Before promoting](#before-promoting)). Downstream canary
+  consumers (dev/staging) are notified immediately on publish in parallel with the journeys, while a passing canary
+  journeys run remains required before publishing to `next`.
 - **One run at a time.** The first job, `supersede` (`scripts/release/candidates/canary-supersede.mjs`), lets one run
   at a time past it, in the order runs reach it (a re-run of an older run included), and lets a later run supersede an
   earlier one that has not started publishing. It cancels each run ahead of it that has started neither publish job,
@@ -757,15 +751,12 @@ Once a run's canary publish is verified, the `notify-downstream` job of `release
 environment) dispatches each workflow `vars.CANARY_DISPATCH_TARGETS` lists, once per run, with a core version as its
 `rerail_version` input. It replaces `CANARY_DISPATCH_REPO` and `CANARY_DISPATCH_WORKFLOWS`, which are no longer read.
 
-- **When, and which version:** only once the release journeys passed on the canary (**Release journeys** above,
-  decision 0808); then, when core published and its `dist-tags` passed, core's canary version, whatever the packs did
+- **When, and which version:** as soon as the publish is verified on npm (in parallel with **Release journeys**,
+  decision 0808 amended): when core published and its `dist-tags` passed, core's canary version, whatever the packs did
   (the job waits for the packs' jobs to end, not to pass); when only packs published, once their proof passed, the core
-  they ship beside (the `pack-plan` job's `core`): the core the journeys tested. A run that published nothing, or only
-  packs whose proof failed, notifies nobody. A canary whose journeys failed or were cancelled stays on npm's `canary`
-  tag and notifies nobody; the run fails in `withhold-downstream`, whose summary says so. To send it once the failure
-  is understood (a flaky journey), re-run the run's failed jobs: its journeys run again, and a pass notifies. A notice
-  of a canary older than npm's `canary` by then is not sent (the job warns, `overtakenNotice` in `canary-dispatch.mjs`),
-  so notices never go out of order: run `release-canary.yml` again to test and send the newest.
+  they ship beside (the `pack-plan` job's `core`). A run that published nothing, or only packs whose proof failed,
+  notifies nobody. A notice of a canary older than npm's `canary` by then is not sent (the job warns, `overtakenNotice`
+  in `canary-dispatch.mjs`), so notices never go out of order: run `release-canary.yml` again to send the newest.
 - **Format:** `<repo>/<workflow file>` entries, separated by commas or newlines
   (`consumer-a/deploy.yml,consumer-b/update.yml`). A repeated entry is dispatched once. Rerail sets no limit on the
   number of entries, each one dispatch; GitHub scopes an App token to at most 500 repositories.
@@ -883,11 +874,14 @@ Release notes pitch the release to people who opt into each update; the GitHub R
   [.changelog/README.md](../.changelog/README.md)): one or two plain sentences for the upgrader, at most 60 words.
   The upgrader comes from the stable release, npm's `latest`, not a release candidate or preview above it, so a fix
   for a bug that release did not have takes no entry.
-- **Lead.** A paragraph at the top of the release's section: what the release gives and why to take it. Release prep
-  writes it on the Release pull request when there is none ([Release pull request](#release-pull-request)), checks it
-  on every run that calls the model, and changes it only when an upgrader from the stable release needs to know
-  something it leaves out or says wrongly. To write it yourself, write it under `## Unreleased` at the top of
-  `CHANGELOG.md` on `main`; release prep keeps it by the same rule, in place of any lead it wrote before.
+- **Lead.** A paragraph at the top of the release's section: what the release gives and why to take it, around one
+  idea, never a list of its changes. Like an entry it speaks to the upgrader from the stable release, so its idea is
+  that of everything since `latest`, every release candidate above it included, never what this version adds over the
+  last candidate. Release prep writes it on the Release pull request when there is none ([Release pull
+  request](#release-pull-request)), checks it on every run that calls the model, and changes it only when an upgrader
+  from the stable release needs to know something it leaves out or says wrongly. To write it yourself, write it under
+  `## Unreleased` at the top of `CHANGELOG.md` on `main`; release prep keeps it by the same rule, in place of any lead
+  it wrote before.
 - **Format.** From 0.1.1 the notes follow [Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), with the two
   differences `CHANGELOG.md`'s header states: headings read `## <version> (<date>)`, and pending entries wait in
   `.changelog/` rather than under `## Unreleased`. A pack's notes take the same format and types, its lead and rule

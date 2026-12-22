@@ -22,7 +22,7 @@
 import { basename } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { APPROVAL_GUARD_SKIP_REASON, assertNothingAsksForApproval, candidatePredatesApprovalRemoval } from "../support/approvals.js";
-import { auditSettled } from "../support/audit.js";
+import { auditSettled, steerOfWrite } from "../support/audit.js";
 import { uninstallDryRuns } from "../support/candidate-features.js";
 import { CORE_PACKAGE, type CandidateSet } from "../support/candidate-set.js";
 import { installedInvocations } from "../support/command-files.js";
@@ -142,8 +142,7 @@ describe("the first day with Rerail, in a React and TypeScript repository", () =
       await review(host).step("first-edit", async (step) => {
         // The steer comes in the edit's turn, or at the next call when the audit outlasts the hook's wait.
         const caughtTurn = await step.agentCall(session, () => session.write(caught.path, caught.text));
-        const next = steerFor(caught.path, caughtTurn) === undefined ? await session.shell("git status --short") : undefined;
-        const steer = steerFor(caught.path, caughtTurn, next);
+        const { steer, next } = await steerOfWrite(api, session, sessionId, caught.path, caughtTurn);
         if (next !== undefined && steer !== undefined) step.steer("late");
         expect(steer, `${host} on ${ruleLanguage}, ${rule!.id}'s caught example ${caught.path}:\n${caughtTurn.output}\n${next?.output ?? ""}`).toBeDefined();
         expect(steer!.text, host).toContain(rule!.id);

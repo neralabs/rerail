@@ -429,8 +429,30 @@ pub fn run(path: &Path, test: &Test, work: &Path) -> Result<Outcome, String> {
     // The run's outputs, read where they are.
     let outputs = Outputs::open(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     let mut outcome = Outcome { failures: Vec::new(), findings: findings.iter().map(ToString::to_string).collect() };
+    // Fail when a fixture was dropped from the corpus (binary or `Built::Unparsed`) so a test expecting no match
+    // never passes silently with nothing evaluated; fixtures that tree-sitter parsed with errors still run regex/text rules.
+    let fixture_paths: BTreeSet<String> = test.fixtures.iter().map(|(name, _)| normalize_fixture_path(name)).collect();
+    for (gap_path, (code, message)) in crate::code_rule_dsl::tools::read_source_gaps(&report["sourceGaps"]) {
+        let dropped = matches!(
+            message.as_str(),
+            crate::code_rule_dsl::logic::plan::corpus::BINARY_SOURCE_GAP | crate::code_rule_dsl::logic::plan::corpus::UNPARSED_SOURCE_GAP
+        );
+        if code == "source-incomplete" && dropped && fixture_paths.contains(&normalize_fixture_path(&gap_path)) {
+            outcome.failures.push(format!("{gap_path}: {message}"));
+        }
+    }
     expectations(test, &findings, &declared, &outputs, &mut outcome.failures);
     Ok(outcome)
+}
+
+/// Normalizes a `.fixture` path (slashes and leading/redundant `.` segments) so `./x.py` matches `x.py`.
+fn normalize_fixture_path(path: &str) -> String {
+    let normalized = path.replace('\\', "/");
+    normalized
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// `work` made empty, and the test's fixture files written under `root`.
@@ -777,7 +799,7 @@ fn test_row(file: &Path, test: &Test, store: Option<&Path>) -> serde_json::Value
     })
 }
 
-/// Runs `f` in `test`'s directory of `file` (`$TMPDIR/rerail-test-rr-work/<work_name>`), removed after.
+/// Runs `f` in `test`'s user-scoped temporary directory of `file` (`rerail-test-rr-work[-<uid>]/<work_name>`), removed after.
 pub fn in_work<T>(store: Option<&Path>, file: &Path, test: &str, f: impl FnOnce(&Path) -> T) -> Result<T, String> {
     let work = work_base()?.join(work_name(store, file, test)?);
     let out = f(&work);
@@ -809,12 +831,12 @@ fn work_name(store: Option<&Path>, file: &Path, test: &str) -> Result<String, St
 
 /// The directory of the tests' directories (`in_work`).
 fn work_base() -> Result<PathBuf, String> {
-    let base = std::env::temp_dir().join("rerail-test-rr-work");
-    std::fs::create_dir_all(&base).map_err(|e| format!("{}: {e}", base.display()))?;
+    let base = crate::code_rule_dsl::logic::plan::corpus::user_temp_directory("rerail-test-rr-work");
+    crate::content_store::prepare_cache_directory(&base).map_err(|e| format!("{}: {e}", base.display()))?;
     Ok(base)
 }
 
-/// Testing mode's store, one per build of the engine, kept between runs: `$TMPDIR/rerail-test-rr-stores/<build>.sqlite`,
+/// Testing mode's store, one per build of the engine and user, kept between runs: `rerail-test-rr-stores[-<uid>]/<build>.sqlite`,
 /// or the next of its slots that no other process owns (`corpus::owner::slot`: `<build>-2.sqlite`, …), so test-rr
 /// processes at once each have one. Not the project's store (`corpus::tape_cache_path`): a test's run would read what
 /// real runs left there, and wait behind their writes (O-test-rr-busy). Another build's store unused for a day is
