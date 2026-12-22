@@ -142,4 +142,21 @@ mod tests {
         assert_eq!(unkey(key(K::LineComment, 0, 0, true)), (K::LineComment as u16, 0, 0, true));
         assert!(key(kinds::LAST, f::VALUE, 9, true) < 1 << 19);
     }
+
+    #[test]
+    fn interpolation_drops_lookahead_extras_lexed_past_rbrace() {
+        for src in [
+            b"class C { String s = STR.\"\\{a}://b\"; }\n".as_slice(),
+            b"class C { String s = STR.\"\\{a /* keep */}://b\"; }\n".as_slice(),
+            b"class C { String s = STR.\"\"\"\n  \\{a}\n  // c\n  \\{b}\n  \"\"\"; }\n".as_slice(),
+            b"class C { String s = STR.\"\\{STR.\"\\{a}://b\"}://c\"; }\n".as_slice(),
+        ] {
+            let t = tape(src).unwrap_or_else(|e| panic!("expected parse for {:?}: {e:?}", String::from_utf8_lossy(src)));
+            assert!(!tape_text(&t).is_empty());
+        }
+        // Comments inside an interpolation expression stay; `//` in the string body after `}` is not a comment.
+        let text = tape_text(&tape(b"class C { String s = STR.\"\\{a /* keep */}://b\"; }\n").unwrap());
+        assert!(text.contains("block_comment"), "comment inside interpolation lost:\n{text}");
+        assert!(!text.contains("line_comment"), "string body after interpolation lexed as comment:\n{text}");
+    }
 }
