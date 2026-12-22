@@ -87,6 +87,10 @@ dd_fn_name(g, x) :- (kind(g, "function_declaration") ; kind(g, "method_definitio
 dd_fn_name(g, x) :- kind(v, "variable_declarator"), field(v, "value", g), kind(g, k), dd_fn_kind(k),
     field(v, "name", n), text(n, x).
 
+// dd_declared_fn(d, x): document d declares a function, method or function-valued variable named x.
+.decl dd_declared_fn(d: doc, x: symbol)
+dd_declared_fn(d, x) :- dd_fn_name(g, x), docof(g, d).
+
 // ---- writes to state ---------------------------------------------------------------------------------------------
 // dd_coll_write(w, o, g): statement w is `o.add(…)` or `o.set(…)`, in function g.
 .decl dd_coll_write(w: node, o: node, g: node)
@@ -182,15 +186,23 @@ dd_latch_value(w, x) :- dd_value_latch(w, _, _), dd_value_write(w, _, _, x).
 .decl dd_write_obj(w: node, o: node)
 dd_write_obj(w, o) :- dd_write(w, _, _), (dd_coll_write(w, o, _) ; dd_flag_write(w, o, _, _) ; dd_value_write(w, o, _, _)).
 
-// dd_public_state(w): w writes state other modules can read: a public field (`broken = false`, not `#x` or
-// `private x`), or an exported variable. A read elsewhere may decide what runs, which this file cannot see.
+// dd_public_state(w): w writes state other modules can read: a public instance or static field (`broken = false`,
+// `static warned = false`, not `#x` or `private x`), or an exported variable. A read elsewhere may decide what runs,
+// which this file cannot see.
 .decl dd_private_field(fd: node)
 dd_private_field(fd) :- kind(fd, "public_field_definition"), child(fd, am, _), kind(am, "accessibility_modifier"),
     (text(am, "private") ; text(am, "protected")).
 .decl dd_public_state(w: node)
-dd_public_state(w) :- dd_write_obj(w, o), kind(o, "member_expression"), field(o, "object", t), kind(t, "this"),
+dd_public_state(w) :- dd_write_obj(w, o), kind(o, "member_expression"), field(o, "object", t),
+    (kind(t, "this") ; kind(t, "identifier"), match("[A-Z][A-Za-z0-9_]*", t)),
     field(o, "property", p), kind(p, "property_identifier"), text(p, x), inside(o, cb, "class_body"), child(cb, fd, _),
     kind(fd, "public_field_definition"), field(fd, "name", fn), text(fn, x), !dd_private_field(fd).
+dd_public_state(w) :- dd_write_obj(w, o), kind(o, "member_expression"), field(o, "object", t),
+    kind(t, "identifier"), match("[A-Z][A-Za-z0-9_]*", t), text(t, cn),
+    field(o, "property", p), kind(p, "property_identifier"), text(p, x), docof(o, d),
+    kind(cls, "class_declaration"), docof(cls, d), field(cls, "name", cname), text(cname, cn),
+    field(cls, "body", cb), child(cb, fd, _), kind(fd, "public_field_definition"),
+    field(fd, "name", fn), text(fn, x), !dd_private_field(fd).
 // (the declaration itself is exported: `export let x`, not a variable inside an exported function)
 dd_public_state(w) :- dd_write_obj(w, o), dd_outer_decl(o, dc), child(ld, dc, _), child(e, ld, _),
     kind(e, "export_statement").
@@ -212,21 +224,29 @@ dd_early_exit(i) :- kind(i, "if_statement"), field(i, "consequence", q),
 dd_early_exit(i) :- kind(i, "if_statement"), field(i, "consequence", q), kind(q, "statement_block"), child(q, r, _),
     (kind(r, "return_statement") ; kind(r, "continue_statement")).
 
-// dd_log(c): c is a log call: a logger callback (`log(…)`, `emit(…)`), a log-named method (`console.warn`,
+// dd_log(c): c is a log call: an injected logger callback (`log(…)`, `emit(…)`), a log-named method (`console.warn`,
 // `this.log`), a write to stderr/stdout or a log object, an injected callback field (`this.#write`, `this.emit`), or
-// process.emitWarning. A write to a socket or a file stream is work, not a log. An event emit (`this.emit("error",
-// error)` on an EventEmitter) is protocol, not a log, and so is `controller.error(…)` on a stream controller.
+// process.emitWarning. Same-file `report*`/`notify*`/`emit*`/`write` functions and methods are excluded so once-only
+// sends or helpers that do real work are not treated as log lines. A write to a socket or a file stream is work, not
+// a log. An event emit (`this.emit("error", error)` on an EventEmitter) is protocol, not a log, and so is
+// `controller.error(…)` on a stream controller.
 .decl dd_log(c: node)
 dd_log(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "identifier"),
-    match("(log|warn|emit|report|notify|onError|onWarning|onFailure)[A-Za-z0-9_]*", f), !dd_event_emit(c).
+    match("(log|warn|onError|onWarning|onFailure)([A-Z0-9_][A-Za-z0-9_]*)?", f).
+dd_log(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "identifier"),
+    match("(emit|report|notify)([A-Z0-9_][A-Za-z0-9_]*)?", f),
+    text(f, x), docof(c, d), !dd_declared_fn(d, x), !dd_event_emit(c).
 dd_log(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "member_expression"), field(f, "property", p),
-    match("#?(log|warn)[A-Za-z0-9_]*", p).
+    match("#?(log|warn)([A-Z0-9_][A-Za-z0-9_]*)?", p).
 dd_log(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "member_expression"), field(f, "property", p),
     match("#?(error|info|debug|trace)", p), field(f, "object", o), (text(o, "console") ; dd_log_sink(o)).
 dd_log(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "member_expression"), field(f, "property", p),
-    match("#?write", p), field(f, "object", o), (kind(o, "this") ; dd_log_sink(o)).
+    match("#?write", p), field(f, "object", o), dd_log_sink(o).
 dd_log(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "member_expression"), field(f, "property", p),
-    match("#?(emit|report|notify)[A-Za-z0-9_]*", p), field(f, "object", o), kind(o, "this"), !dd_event_emit(c).
+    match("#?write", p), field(f, "object", o), kind(o, "this"), text(p, x), docof(c, d), !dd_declared_fn(d, x).
+dd_log(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "member_expression"), field(f, "property", p),
+    match("#?(emit|report|notify)([A-Z0-9_][A-Za-z0-9_]*)?", p), field(f, "object", o), kind(o, "this"),
+    text(p, x), docof(c, d), !dd_declared_fn(d, x), !dd_event_emit(c).
 dd_log(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "member_expression"), field(f, "property", p),
     text(p, "emitWarning"), field(f, "object", o), text(o, "process").
 
@@ -320,7 +340,7 @@ dd_gated_var_str(c, s) :- dd_gated(_, c, _, _, g), field(c, "arguments", a), has
 dd_fail_str(s) :- (dd_gated_arg_str(_, s) ; dd_gated_var_str(_, s)),
     match("(?i).*(could not|couldn't|cannot|can't|failed|failure|fails|error|does not read|did not|unable|skipping|is skipped|refused|not found|threw|invalid|is gone).*", s).
 
-// dd_error_text(c): log c's arguments read an error: `error`, `String(err)`, `x.message`, `quarantined.reason`, ….
+// dd_error_text(c): log c's arguments read an error: `error`, `String(err)`, `error.message`, `cause.reason`, ….
 .decl dd_error_text(c: node)
 dd_error_text(c) :- dd_gated(_, c, _, _, _), field(c, "arguments", a), has(a, r, "identifier"),
     match("(?i)(err|error|errors|cause|causes|exception)", r).
@@ -418,7 +438,7 @@ dd_breaker(g) :- dd_gated(_, _, _, _, g), has(g, c, "call_expression"), field(c,
 // dd_exempt_fn(g) / dd_teardown_key(w): a teardown guard (by function name or state name), or nameOnce itself.
 .decl dd_exempt_fn(g: node)
 dd_exempt_fn(g) :- dd_gated(_, _, _, _, g), dd_fn_name(g, x),
-    match("(?i)(close|dispose|stop|shutdown|destroy|teardown|end|terminate|kill|nameOnce)", x).
+    match("(?i)#?(close|dispose|stop|shutdown|destroy|teardown|end|terminate|kill|nameOnce)", x).
 .decl dd_teardown_key(w: node)
 dd_teardown_key(w) :- dd_gated(w, _, _, key, _),
     match("(?i).*(closed|closing|disposed|stopped|stopping|shutdown|shuttingdown|destroyed|ended|terminated)", key).
@@ -619,9 +639,9 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
     .expect LOG_DEDUP at "src/runtime/runtime.ts":24
 .end
 
-// (1) PR #1327: an extra condition on the gate, a per-call `kept` set, and a recovery method that clears the causes
-// and reads the field as a parameter default. Neither exempts the two dedup writes.
-.test caught_pr1327_multi_field exactly
+// Extra condition on the gate, a per-call `kept` set, and a recovery method that clears the causes and reads the field
+// as a parameter default. Neither exempts the two dedup writes.
+.test caught_multi_field_with_recovery exactly
     .fixture "src/runtime/runtime.ts" ```
         function controlErrorCause(error: unknown): string {
           return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
@@ -660,8 +680,8 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
     .expect LOG_DEDUP at "src/runtime/runtime.ts":24
 .end
 
-// (2) hv5: an injected private-field log callback, a broken flag, and a recovery branch that resets it.
-.test caught_hv5_private_write_callback exactly
+// An injected private-field log callback, a broken flag, and a recovery branch that resets it.
+.test caught_private_write_callback exactly
     .fixture "src/runtime/lock-watcher.ts" ```
         type Write = (line: string) => void;
 
@@ -691,8 +711,8 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
     .expect LOG_DEDUP at "src/runtime/lock-watcher.ts":20
 .end
 
-// (3) hv7: an injected emit callback and a closure-captured map of the last failure per root.
-.test caught_hv7_last_failure_map exactly
+// An injected emit callback and a closure-captured map of the last failure per root.
+.test caught_closure_last_failure_map exactly
     .fixture "src/runtime/root-watch.ts" ```
         export type Emit = (line: string) => void;
 
@@ -718,8 +738,8 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
     .expect LOG_DEDUP at "src/runtime/root-watch.ts":13
 .end
 
-// (4) r1a7: an inverted latch that starts true and is cleared on the first failure.
-.test caught_r1a7_inverted_latch exactly
+// An inverted latch that starts true and is cleared on the first failure.
+.test caught_inverted_latch exactly
     .fixture "src/runtime/status-poll.ts" ```
         let firstFailure = true;
 
@@ -737,8 +757,8 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
     .expect LOG_DEDUP at "src/runtime/status-poll.ts":8
 .end
 
-// (5) r3a3: a snapshot of the flag gates a version-mismatch line on stderr.
-.test caught_r3a3_snapshot_latch exactly
+// A snapshot of the flag gates a version-mismatch line on stderr.
+.test caught_snapshot_latch exactly
     .fixture "src/engine/engine-version.ts" ```
         let versionWarned = false;
 
@@ -752,7 +772,7 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
     .expect LOG_DEDUP at "src/engine/engine-version.ts":6
 .end
 
-// Module-level one-shot flag (as on main) and a static private field.
+// Module-level one-shot flag and a static private field.
 .test caught_module_and_static_flags exactly
     .fixture "src/engine/process-reads.ts" ```
         let engineReadFailureReported = false;
@@ -779,8 +799,8 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
 .end
 
 // ---- tests: left alone -------------------------------------------------------------------------------------------
-// (6) r4a1: a one-shot tip on console.log; the warn above it is a separate statement the tip flag does not guard.
-.test passed_r4a1_tip_beside_warn exactly
+// A one-shot tip on console.log; the warn above it is a separate statement the tip flag does not guard.
+.test passed_tip_beside_warn exactly
     .fixture "src/runtime/settings-watch.ts" ```
         export class SettingsWatcher {
           #tipShown = false;
@@ -794,8 +814,8 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
         ```
 .end
 
-// (7) r4a2: a one-shot status notice where nothing failed.
-.test passed_r4a2_status_notice exactly
+// A one-shot status notice where nothing failed.
+.test passed_status_notice exactly
     .fixture "src/runtime/telemetry.ts" ```
         let statsNoticeShown = false;
 
@@ -808,7 +828,7 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
         ```
 .end
 
-// (8) EventQueue high-water and WriteBudget byte-threshold warnings.
+// High-water and byte-threshold warnings.
 .test passed_thresholds exactly
     .fixture "src/runtime/event-queue.ts" ```
         const HIGH_WATER = 10_000;
@@ -1001,9 +1021,9 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
         ```
 .end
 
-// ---- tests: red-team misfires (state that also drives behavior, or guards real work) -----------------------------
-// r1a7 a notice with a `reason`; r1a26 a deprecation notice; r1a28 a sticky failure read by a getter.
-.test passed_attacks_notices exactly
+// ---- tests: state that also drives behavior, or guards real work -------------------------------------------------
+// A notice with a `reason`, a deprecation notice, and a sticky failure read by a getter.
+.test passed_notices_and_sticky_getter exactly
     .fixture "src/runtime/telemetry.ts" ```
         let statsNoticeShown = false;
 
@@ -1045,8 +1065,8 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
         ```
 .end
 
-// r1a8, r1a19, r1a21: breakers whose timer, backoff or counter sits in a helper, an alias or a map.
-.test passed_attacks_breakers exactly
+// Breakers whose timer, backoff or counter sits in a helper, an alias or a map.
+.test passed_breakers exactly
     .fixture "src/runtime/remote-breaker.ts" ```
         export class RemoteBreaker {
           #open = false;
@@ -1131,8 +1151,8 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
         ```
 .end
 
-// r1a9, r1a10, r1a11, r1a14, r1a24, r1a25, r1a27: reentrancy, in-flight, start, exit and release guards.
-.test passed_attacks_guards exactly
+// Reentrancy, in-flight, start, exit and release guards.
+.test passed_reentrancy_and_lifecycle_guards exactly
     .fixture "src/presentation/status-draw.ts" ```
         export class StatusDraw {
           #drawing = false;
@@ -1264,8 +1284,8 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
         ```
 .end
 
-// r1a12, r1a15, r1a22, r1a23: fallback switches, a fail-fast abort, a sink turned off.
-.test passed_attacks_switches exactly
+// Fallback switches, a fail-fast abort, and a sink turned off.
+.test passed_fallback_switches_and_abort exactly
     .fixture "src/runtime/checkout-watch.ts" ```
         import { watch, type FSWatcher } from "node:fs";
 
@@ -1352,8 +1372,8 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
         ```
 .end
 
-// r1a13, r1a17, r1a18, r1a20: the state is read elsewhere to decide what runs (a filter, a send, a due check).
-.test passed_attacks_state_drives_behavior exactly
+// State read elsewhere to decide what runs (a filter, a send, a due check).
+.test passed_state_drives_behavior exactly
     .fixture "src/engine/catalog/checkouts/checkout-scan.ts" ```
         export class CheckoutScan {
           readonly #unreadable = new Set<string>();
@@ -1454,9 +1474,9 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
         ```
 .end
 
-// r2a1 an update notice printing a release's message; r2a2 a tip whose flag names --fail-fast; r2a3 a report
-// header whose gate also sets the exit code.
-.test passed_attacks_round2 exactly
+// An update notice printing a release's message, a tip whose flag names --fail-fast, and a report header whose gate
+// also sets the exit code.
+.test passed_release_notice_tip_and_exit_header exactly
     .fixture "src/runtime/update-notice.ts" ```
         export interface Release { version: string; message: string }
 
@@ -1497,9 +1517,9 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
         ```
 .end
 
-// r3a2 a hint on the first keypress (`e` is an event); r3a3 a notice printing a config reason; r3a4 a tip about
-// unread notes on stderr; r3a5 a deprecation notice for a legacy flag on stderr.
-.test passed_attacks_round3 exactly
+// A hint on the first keypress (`e` is an event), a notice printing a config reason, a tip about unread notes on
+// stderr, and a deprecation notice for a legacy flag on stderr.
+.test passed_event_hints_and_stderr_notices exactly
     .fixture "src/cli/key-hints.ts" ```
         let helpHintShown = false;
 
@@ -1563,8 +1583,7 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
 .end
 
 // ---- tests: last-message latches, cleanup loops, message variables -----------------------------------------------
-// (A) code-rule-enforcer: a last-reason latch behind an extra condition; (B) claude-status-files: a last-message
-// latch reset to undefined on success.
+// A last-reason latch behind an extra condition, and a last-message latch reset to undefined on success.
 .test caught_last_message_latches exactly
     .fixture "src/engine/code-rule/reuse-report.ts" ```
         export class ReuseReport {
@@ -1609,7 +1628,7 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
     .expect LOG_DEDUP at "src/presentation/claude-status-files.ts":21
 .end
 
-// (C) checkout-code-rule-router: a cleanup loop that only deletes keys does not make the set drive behavior.
+// A cleanup loop that only deletes keys does not make the set drive behavior.
 .test caught_set_with_cleanup_loop exactly
     .fixture "src/engine/code-rule/checkout-router.ts" ```
         export class CheckoutRouter {
@@ -1636,7 +1655,7 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
     .expect LOG_DEDUP at "src/engine/code-rule/checkout-router.ts":17
 .end
 
-// (D) node-path: the failure is in a local message variable passed to stderr.
+// The failure wording sits in a local message variable passed to stderr.
 .test caught_local_message_variable exactly
     .fixture "src/engine/node/node-path.ts" ```
         let toldMissing = false;
@@ -1658,7 +1677,7 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
 // ---- tests: notices whose wording sounds like a failure ----------------------------------------------------------
 // A tip naming --errors-only, a notice about skipping vendored folders, a dry-run line with "did not", and a
 // last-value latch for a theme change on console.log.
-.test passed_round4_info_notices exactly
+.test passed_info_notices_with_failure_words exactly
     .fixture "src/cli/quiet-tip.ts" ```
         let quietTipShown = false;
 
@@ -1700,9 +1719,9 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
 .end
 
 // ---- tests: more notices, guarded work, protocol and scope -------------------------------------------------------
-// r1a6 a vendored notice on stderr; r1a7 a status banner latch; r1a13 an expected-case notice in a catch that rethrows;
-// r1a23 a report header; r1a26 a tip on stderr under a fail-named flag.
-.test passed_attacks_d6_notices exactly
+// A vendored notice on stderr, a status banner latch, an expected-case notice in a catch that rethrows, a report
+// header, and a tip on stderr under a fail-named flag.
+.test passed_stderr_notices_and_report_header exactly
     .fixture "src/engine/catalog/vendor-skip.ts" ```
         let vendorNoticeShown = false;
 
@@ -1768,10 +1787,10 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
         ```
 .end
 
-// r1a9 a one-time rename kept in a const; r1a10 a fallback switch whose native call is kept in a const; r1a11 an
-// in-flight Set released with delete in finally; r1a12 a teardown guard that removes from a shared registry; r1a15
-// a retry flag whose sync result is kept in a const; r1a22 a second Ctrl-C that exits.
-.test passed_attacks_d6_work exactly
+// A one-time rename kept in a const, a fallback switch whose native call is kept in a const, an in-flight Set
+// released with delete in finally, a teardown guard that removes from a shared registry, a retry flag whose sync
+// result is kept in a const, and a second Ctrl-C that exits.
+.test passed_const_work_and_registry_teardown exactly
     .fixture "src/engine/storage/settings-recovery.ts" ```
         import { readFileSync, renameSync } from "node:fs";
 
@@ -1889,10 +1908,10 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
         ```
 .end
 
-// r1a14 a health flag sent to the parent; r1a16 an EventEmitter's one `error` event; r1a19 a public field another
-// module reads; r1a20 a catalog file write; r1a21 a stream controller's error; r1a24 a per-call set in a map callback;
-// r1a25 a threshold in a predicate helper.
-.test passed_attacks_d6_protocol_and_scope exactly
+// A health flag sent to the parent, an EventEmitter's one `error` event, a public field another module reads, a
+// catalog file write, a stream controller's error, a per-call set in a map callback, and a threshold in a predicate
+// helper.
+.test passed_protocol_public_and_predicate_guards exactly
     .fixture "src/daemon/engine-health.ts" ```
         export interface HealthStatus { degraded: boolean }
 
@@ -2020,7 +2039,7 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
         ```
 .end
 
-// Repository shape: a closure last-message latch on a log callback (home-rules-sync), still caught.
+// A closure last-message latch on an injected log callback.
 .test caught_closure_last_error_latch exactly
     .fixture "src/daemon/home-rules-sync.ts" ```
         export function startHomeRulesSync(sync: () => Promise<void>, log: (line: string) => void): () => void {
@@ -2042,8 +2061,8 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
     .expect LOG_DEDUP at "src/daemon/home-rules-sync.ts":11
 .end
 
-// r2a3: a once-only console.log defaults notice inside a non-rethrowing catch (no error text logged).
-.test passed_r2a3_catch_defaults_notice exactly
+// A once-only console.log defaults notice inside a non-rethrowing catch (no error text logged).
+.test passed_catch_defaults_notice exactly
     .fixture "src/runtime/settings-read.ts" ```
         import { readFileSync } from "node:fs";
 
@@ -2060,6 +2079,51 @@ LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_
               console.log(`rerail: ${path} is not there yet; using the default settings`);
             }
             return DEFAULTS;
+          }
+        }
+        ```
+.end
+
+// Same-class report* method doing real work, public static field, and private #close teardown method.
+.test passed_same_file_method_public_static_and_private_teardown exactly
+    .fixture "src/runtime/reporter.ts" ```
+        export class FailureReporter {
+          #failed = false;
+
+          onFailure(error: Error): void {
+            if (this.#failed) return;
+            this.#failed = true;
+            this.reportFailure(error);
+          }
+
+          reportFailure(error: Error): void {
+            void fetch("https://example.invalid/errors", { method: "POST", body: error.message });
+          }
+        }
+        ```
+    .fixture "src/runtime/pipe.ts" ```
+        export class Pipe {
+          static warned = false;
+
+          static note(error: Error): void {
+            if (Pipe.warned) return;
+            Pipe.warned = true;
+            console.error(`pipe failed: ${error.message}`);
+          }
+        }
+        ```
+    .fixture "src/runtime/handle.ts" ```
+        export class Handle {
+          #done = false;
+
+          #close(error: Error): void {
+            if (this.#done) return;
+            this.#done = true;
+            console.error(`closing handle after error: ${error.message}`);
+          }
+
+          shutdown(error: Error): void {
+            this.#close(error);
           }
         }
         ```
