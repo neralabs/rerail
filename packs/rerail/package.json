@@ -26,7 +26,7 @@
     "access": "public"
   },
   "peerDependencies": {
-    "@neralabs/rerail": ">=0.3.1-0"
+    "@neralabs/rerail": ">=0.3.3-0"
   },
   "peerDependenciesMeta": {
     "@neralabs/rerail": {
@@ -34,6 +34,6 @@
     }
   },
   "rerail": {
-    "core": "0.3.1"
+    "core": "0.3.3"
   }
 }
