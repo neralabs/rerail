@@ -1,14 +1,28 @@
-// SQLite needs the partial index condition when selecting rows by kind. Start at the predicates,
-// not at column references: projections, aggregate buckets, grouping and ordering select no rows.
-import { globSync, readFileSync } from "node:fs";
+// SQLite takes the partial index events_session_kind_sequence only for a query that holds the index's condition, which
+// eventsOfKind adds. A row filter on events.kind may leave it out when it can match a kind the index leaves out, since no
+// spelling of that read can use the index, or when its SQL writes `+kind`, which keeps SQLite on session order. The check
+// reads what each filter compares, wherever it is written: projections, grouping and ordering select no rows.
+import { existsSync, globSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import ts from "typescript";
 import { expect, it } from "vitest";
-import { eachNode, originalName, parseSource } from "../../scripts/check/source-files.mjs";
+import { eachNode, lineOf, originalName, parseSource } from "../../scripts/check/source-files.mjs";
+import { schema } from "../../src/engine/index.ts";
 import { repositoryPath } from "../support/oracles.ts";
 
+const INDEXED = new Set(schema.EVENT_KINDS_READ_BY_KIND);
+const COMPARISONS = new Set(["eq", "inArray", "gt", "gte", "lt", "lte", "between", "like", "isNull"]);
+const SHAPING = new Set(["select", "selectDistinct", "groupBy", "orderBy"]);
 const called = node => ts.isCallExpression(node) ? (node.expression.name ?? node.expression).text : undefined;
 const column = node => (node.name ?? node.argumentExpression)?.text;
-const inQuery = (node, name) => ts.findAncestor(node, part => ts.isFunctionLike(part) && part.name?.text === name);
+// A query reads the index only when every kind it asks for is in it; one the file does not say counts as such.
+const indexedOnly = sets => sets === undefined || sets.some(kinds => kinds.every(kind => INDEXED.has(kind)));
+const sources = new Map();
+const sourceAt = path => sources.get(path) ?? sources.set(path, parseSource(path, readFileSync(repositoryPath(path), "utf8"))).get(path);
+// The helper that adds the index's condition compares the kinds its callers pass.
+const inHelper = node => ts.findAncestor(node, part => ts.isFunctionDeclaration(part) && part.name?.text === "eventsOfKind");
+// Inside the arguments of a projection, grouping or ordering, not in the call chain before it.
+const shapes = node => ts.findAncestor(node.parent, part => SHAPING.has(called(part)) && part.arguments.pos <= node.pos && node.end <= part.arguments.end);
 
 function eventTables(source) {
   const names = new Set(["events"]);
@@ -21,129 +35,134 @@ function eventTables(source) {
   });
   return names;
 }
+const isKind = (field, tables) => tables.has(field?.expression?.text) && column(field) === "kind";
 
-// Follow a predicate declared beside the query, including the arrow or function that builds it.
-function local(name) {
+const declaredIn = (statements = [], text) => statements.find(item => ts.isFunctionDeclaration(item) && item.name?.text === text)
+  ?? statements.flatMap(item => item.declarationList?.declarations ?? []).find(item => item.name.text === text)?.initializer;
+
+// What `name` refers to: a function or variable of an enclosing scope, or what a module of src/ it imports declares.
+function declared(name) {
   for (let scope = name.parent; scope; scope = scope.parent) {
-    if (!scope.statements) continue;
-    const fn = scope.statements.find(item => ts.isFunctionDeclaration(item) && item.name?.text === name.text);
-    const variables = scope.statements.flatMap(item => item.declarationList?.declarations ?? []);
-    const value = fn ?? variables.find(item => item.name.text === name.text)?.initializer;
+    const value = declaredIn(scope.statements, name.text);
     if (value) return value;
   }
-}
-
-function hudLookup(comparison) {
-  // trackedFromStart checks one unique event id, in either order within the conjunction.
-  const [field, value] = comparison.arguments;
-  const group = comparison.parent;
-  return value.text === "hud-tracking-start" && called(group) === "and" && group.arguments.some(other =>
-    called(other) === "eq" && column(other.arguments[0]) === "eventId" && other.arguments[0].expression.text === field.expression.text
-      && other.arguments[1].text === value.text);
-}
-
-function outsideIndex(comparison, argument) {
-  const value = comparison.arguments[1];
-  // windowEvents counts prompts and calls. contextsBefore looks back for each of them separately.
-  if (called(comparison) === "inArray" && inQuery(comparison, "windowEvents")) {
-    const kinds = (local(value) ?? value).elements?.map(item => item.text) ?? [];
-    return kinds.includes("user-prompt") && kinds.includes("call");
+  const source = name.getSourceFile();
+  for (const item of source.statements.filter(ts.isImportDeclaration)) {
+    const specifier = item.importClause?.namedBindings?.elements?.find(element => element.name.text === name.text);
+    const path = join(dirname(source.fileName), item.moduleSpecifier.text).replaceAll("\\", "/").replace(/\.js$/u, ".ts");
+    if (specifier && existsSync(repositoryPath(path))) return declaredIn(sourceAt(path).statements, originalName(specifier));
   }
-  if (called(comparison) !== "eq") return false;
-  if (inQuery(comparison, "contextsBefore") && value.text === argument?.parameter) {
-    return ["user-prompt", "call"].includes(argument?.value);
-  }
-  return hudLookup(comparison);
 }
 
-const isKind = (field, tables) => tables.has(field?.expression?.text) && column(field) === "kind";
-const comparisons = new Set(["eq", "inArray", "gt", "gte", "lt", "lte", "between", "like", "isNull"]);
+const calls = new Map();
+function callsTo(source) {
+  if (!calls.has(source)) {
+    const byName = new Map();
+    eachNode(source, call => { if (ts.isCallExpression(call) && ts.isIdentifier(call.expression)) byName.set(call.expression.text, [...byName.get(call.expression.text) ?? [], call]); });
+    calls.set(source, byName);
+  }
+  return calls.get(source);
+}
 
-function sqlText(node, tables) {
+// The kinds `node` can hold, one list for each query it makes: literals, lists of them, constants, and each argument a
+// call in the file passes for a parameter. Undefined where the file does not say.
+function kindSets(node, depth = 0) {
+  if (!node || depth > 8) return undefined;
+  if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node)) return kindSets(node.expression, depth + 1);
+  if (ts.isStringLiteralLike(node)) return [[node.text]];
+  if (ts.isNewExpression(node) && node.expression.text === "Set") return kindSets(node.arguments?.[0], depth + 1);
+  if (ts.isArrayLiteralExpression(node)) {
+    const items = node.elements.map(item => kindSets(ts.isSpreadElement(item) ? item.expression : item, depth + 1));
+    return items.every(sets => sets?.length === 1) ? [items.flatMap(([kinds]) => kinds)] : undefined;
+  }
+  if (!ts.isIdentifier(node)) return undefined;
+  const value = declared(node);
+  if (value) return ts.isFunctionLike(value) ? undefined : kindSets(value, depth + 1);
+  const fn = ts.findAncestor(node, part => ts.isFunctionLike(part) && part.parameters?.some(item => item.name.text === node.text));
+  const callee = fn?.name?.text ?? (fn && ts.isVariableDeclaration(fn.parent) ? fn.parent.name.text : undefined);
+  const at = fn?.parameters.findIndex(item => item.name.text === node.text);
+  if (fn?.parameters[at]?.dotDotDotToken) return undefined;
+  const sets = (callsTo(node.getSourceFile()).get(callee) ?? []).map(call => kindSets(call.arguments[at], depth + 1));
+  return sets.length > 0 && !sets.includes(undefined) ? sets.flat() : undefined;
+}
+
+function textOf(node, tables) {
   if (ts.isStringLiteralLike(node)) return node.text;
-  function placeholder(expression) {
+  if (ts.isTaggedTemplateExpression(node)) return textOf(node.template, tables);
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) return `${textOf(node.left, tables) ?? "?"}${textOf(node.right, tables) ?? "?"}`;
+  if (!ts.isTemplateExpression(node)) return undefined;
+  const placeholder = expression => {
     if (tables.has(expression.text)) return "events";
     if (isKind(expression, tables)) return "events.kind";
-    if (comparisons.has(called(expression)) && isKind(expression.arguments[0], tables)) return "events.kind = ?";
-    return "?";
-  }
+    const [kinds, ...more] = kindSets(expression) ?? [];
+    return more.length === 0 && kinds?.length === 1 ? `'${kinds[0].replaceAll("'", "''")}'` : "?";
+  };
   return node.head.text + node.templateSpans.map(span => placeholder(span.expression) + span.literal.text).join("");
 }
 
-function comparesKind(condition, alias) {
-  const columns = condition.matchAll(/\b(?:(\w+)\s*\.\s*)?kind\s*(?:[=<>!]|IN\b|IS\b|LIKE\b|BETWEEN\b)/giu);
-  return [...columns].some(([, table]) => !table || table === alias || /^events$/iu.test(table));
-}
-
-function rawFilter(text, node) {
+// Whether a WHERE or ON after FROM events compares its kind to kinds all in the index, or to kinds it cannot read.
+function rawFilter(text) {
   if (!/\bkind\b/iu.test(text)) return false;
-  const sql = text.replace(/'(?:''|[^'])*'|--[^\n]*|\/\*[^]*?\*\//gu, " ").replace(/["`\[\]]/gu, "");
-  // lastRecordedEvent deliberately walks backwards in sequence order, even for indexed kinds.
-  const query = inQuery(node, "lastRecordedEvent") ? sql.replace(/\+\s*events\.kind\s+IN\b/giu, "") : sql;
-  const from = /\b(?:FROM|JOIN)\s+events\b(?:\s+(?:AS\s+)?(\w+))?/iu.exec(query);
+  const literals = [];
+  const sql = text.replace(/'((?:''|[^'])*)'|--[^\n]*|\/\*[^]*?\*\//gu, (_, literal) => literal === undefined ? " "
+    : ` $${literals.push(literal.replaceAll("''", "'")) - 1} `).replace(/["`\[\]]/gu, "");
+  const from = /\b(?:FROM|JOIN)\s+events\b(?:\s+(?:AS\s+)?(\w+))?/iu.exec(sql);
   if (!from) return false;
-  const filters = query.slice(from.index).matchAll(/\b(?:WHERE|ON)\b([^;]*?)(?=\b(?:GROUP|ORDER|LIMIT|UNION|SELECT)\b|;|$)/giu);
-  return [...filters].some(([, condition]) => comparesKind(condition, from[1]));
+  const filters = [...sql.slice(from.index).matchAll(/\b(?:WHERE|ON)\b([^;]*?)(?=\b(?:GROUP|ORDER|LIMIT|UNION|SELECT)\b|;|$)/giu)];
+  const compared = filters.flatMap(([, condition]) => [...condition.matchAll(/(\+\s*)?\b(?:(\w+)\s*\.\s*)?kind\s*(=|IN\b|[<>!]=?|IS\b|LIKE\b|BETWEEN\b)\s*(\([^)]*\)|\$\d+)?/giu)]);
+  return compared.some(([, plus, table, operator, operand = ""]) => {
+    if (plus || (table && table !== from[1] && !/^events$/iu.test(table))) return false;
+    const tokens = operand.replace(/[()]/gu, "").split(",").map(token => /^\s*\$(\d+)\s*$/u.exec(token)?.[1]);
+    return indexedOnly(/^(?:=|IN)$/iu.test(operator) && operand && !tokens.includes(undefined) ? [tokens.map(token => literals[token])] : undefined);
+  });
 }
 
-function bypasses(filter, tables, fromEvents) {
-  const seen = new Set();
-  function call(node, argument) {
-    const name = called(node);
-    if (["and", "or", "not"].includes(name)) return node.arguments.some(part => visit(part, argument));
-    if (comparisons.has(name)) return isKind(node.arguments[0], tables) && !outsideIndex(node, argument);
-    if (name === "eventsOfKind" || !ts.isIdentifier(node.expression)) return false;
-    const fn = local(node.expression);
-    if (!fn?.body) return false;
-    const body = ts.isBlock(fn.body) ? fn.body.statements.find(ts.isReturnStatement)?.expression : fn.body;
-    return visit(body, { parameter: fn.parameters[0]?.name.text, value: node.arguments[0]?.text });
-  }
-  function visit(node, argument) {
-    if (!node || seen.has(node)) return false;
-    seen.add(node);
-    if (ts.isIdentifier(node)) return visit(local(node), argument);
-    if (ts.isCallExpression(node)) return call(node, argument);
-    if (!ts.isTaggedTemplateExpression(node)) return false;
-    const sql = sqlText(node.template, tables);
-    return (fromEvents || /\bevents\.kind\b/u.test(sql)) && rawFilter(`FROM events WHERE ${sql}`, node);
-  }
-  return visit(filter);
+// A query on events can filter by an unqualified kind in a fragment it builds, or names beside it.
+function fragments(node, seen = new Set()) {
+  if (!node || seen.has(node)) return [];
+  seen.add(node);
+  if (ts.isIdentifier(node)) return fragments(declared(node), seen);
+  if (ts.isTaggedTemplateExpression(node)) return [node];
+  return ["and", "or", "not"].includes(called(node)) ? node.arguments.flatMap(part => fragments(part, seen)) : [];
 }
-
 function readsEvents(call, tables) {
   for (let part = call; part && ts.isCallExpression(part); part = part.expression.expression) {
     if (/^(?:from|\w*Join)$/iu.test(called(part)) && tables.has(part.arguments[0]?.text)) return true;
   }
   return false;
 }
+const predicate = node => ["where", "on"].includes(called(node)) ? node.arguments[0] : /Join$/u.test(called(node) ?? "") ? node.arguments[1] : undefined;
+const outermost = ({ parent }) => parent !== undefined && !ts.isBinaryExpression(parent) && !ts.isTaggedTemplateExpression(parent) && !ts.isTemplateSpan(parent);
 
-// deliveredAudits and readPastDamage pass their row predicates on to WHERE.
-function condition(node) {
-  const name = called(node);
-  if (["where", "on", "deliveredAudits"].includes(name)) return node.arguments[0];
-  if (/Join$/u.test(name) || name === "readPastDamage") return node.arguments[1];
+function rawBypass(node, tables) {
+  const text = outermost(node) ? textOf(node, tables) : undefined;
+  if (text === undefined) return false;
+  if (/\b(?:FROM|JOIN)\s+events\b/iu.test(text)) return rawFilter(text);
+  return ts.isTaggedTemplateExpression(node) && !shapes(node) && /\bevents\.kind\b/u.test(text) && rawFilter(`FROM events WHERE ${text}`);
 }
 
-function bypassesHelper(source) {
+function bypassesIn(path) {
+  const source = sourceAt(path);
   const tables = eventTables(source);
-  let found = false;
+  const found = new Set();
   eachNode(source, node => {
-    if (found) return;
-    if (ts.isStringLiteralLike(node) || ts.isTemplateExpression(node)) found = rawFilter(sqlText(node, tables), node);
-    const filter = condition(node);
-    if (filter) found = bypasses(filter, tables, readsEvents(node, tables));
+    if (inHelper(node)) return;
+    if (COMPARISONS.has(called(node)) && isKind(node.arguments[0], tables) && !shapes(node)
+      && indexedOnly(["eq", "inArray"].includes(called(node)) ? kindSets(node.arguments[1]) : undefined)) found.add(node);
+    if (rawBypass(node, tables)) found.add(node);
+    const filter = predicate(node);
+    if (filter === undefined || !readsEvents(node, tables)) return;
+    for (const fragment of fragments(filter)) if (rawFilter(`FROM events WHERE ${textOf(fragment, tables)}`)) found.add(fragment);
   });
-  return found;
+  return [...found].map(node => `${path}:${lineOf(source, node)}`);
 }
 
 it("filters events by kind through eventsOfKind", () => {
-  const bypasses = [];
-  const files = globSync("**/*.ts", { cwd: repositoryPath("src") });
-  expect(files).toContain("index.ts");
-  for (const file of files) {
-    const path = `src/${file.replaceAll("\\", "/")}`;
+  const files = globSync("**/*.ts", { cwd: repositoryPath("src") }).map(file => `src/${file.replaceAll("\\", "/")}`);
+  expect(files).toContain("src/index.ts");
+  const reading = files.filter(path => {
     const text = readFileSync(repositoryPath(path), "utf8");
-    if (/\bevents\b/iu.test(text) && /\bkind\b/iu.test(text) && bypassesHelper(parseSource(path, text))) bypasses.push(path);
-  }
-  expect(bypasses).toEqual([]);
+    return /\bevents\b/iu.test(text) && /\bkind\b/iu.test(text);
+  });
+  expect(reading.flatMap(bypassesIn)).toEqual([]);
 });

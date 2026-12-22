@@ -161,15 +161,6 @@ describe("SQLite session persistence", () => {
       .toEqual(["events_session_event", "events_session_sequence"]);
   });
 
-  it("gives a changed event kind list a new index generation", () => {
-    // SQLite needs the same IN list, in the same order, on upgraded files and in new queries.
-    const fingerprints: Record<number, string> = {
-      1: "6d78c5714a464f5c1465d648ae2dca3f2193c4a121d4d7e85b33a78d91ac9fc8",
-    };
-    const kinds = JSON.stringify(schema.EVENT_KINDS_READ_BY_KIND);
-    expect(createHash("sha256").update(kinds).digest("hex")).toBe(fingerprints[schema.EVENT_KIND_INDEX_GENERATION]);
-  });
-
   it("reads a session's newest coverage, before each one it records, through the index of the kinds read by kind", async () => {
     const { store, session } = await hudFixture("covered");
     store.openSession(session);

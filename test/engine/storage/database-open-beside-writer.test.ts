@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -7,6 +8,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DatabaseUpgradeWaitError, UNNAMED_SCHEMA_STATEMENTS, openRerailDatabase } from "../../../src/engine/storage/database.js";
 import { schemaUpgradeFile } from "../../../src/engine/storage/schema-upgrade.js";
 import { RERAIL_MIGRATIONS, addColumn, type Migration } from "../../../src/engine/storage/migrations.js";
+import { EVENT_KIND_INDEX_GENERATION } from "../../../src/engine/storage/schema.js";
+import { RERAIL_SCHEMA_STATEMENTS } from "../../../src/engine/storage/schema-sql.generated.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
 const folders: string[] = [];
@@ -164,6 +167,15 @@ describe("the event kind index across builds", () => {
     expect(definition(writer)).toBe(current);
     // SQLite advances the schema version once for DROP and once for CREATE.
     expect(writer.pragma("schema_version", { simple: true })).toBe(version + 2);
+  });
+
+  it("gives a changed event kind index a new generation", () => {
+    // An upgraded file keeps the index its generation made: columns, condition and kind list, in the same order.
+    const fingerprints: Record<number, string> = {
+      1: "ac19fe0ac61d4586ffaf611a9d972f42a30ecfede7d84e1533214fab1df90f6e",
+    };
+    const statement = RERAIL_SCHEMA_STATEMENTS.find(text => text.includes(`\`${index}\``)) ?? "";
+    expect(createHash("sha256").update(statement).digest("hex")).toBe(fingerprints[EVENT_KIND_INDEX_GENERATION]);
   });
 });
 
