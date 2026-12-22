@@ -9,6 +9,7 @@ import {
   type CodeRuleAuditor,
   type CodeRuleViolation,
   type RuleSteerDelivery,
+  type SteerRuleSource,
 } from "../../../src/engine/index.js";
 import { RerailRuntime } from "../../../src/runtime/runtime.js";
 import { effectOf } from "../../support/engine/tool-effects.js";
@@ -37,6 +38,27 @@ function violation(path: string, line = 0, text = "assert x"): CodeRuleViolation
     captures: {},
     variables: {},
   };
+}
+
+const RULE = "bandit-b101-assert-used";
+/** Where the steer's rule comes from: a rule of the person's library, with a title of its own. */
+const fromLibrary = (): SteerRuleSource => ({ kind: "library_rule", packId: null, title: "Do not use assert" });
+
+/** What the agent is given of each delivery: the text, and the rules the person's line names. */
+function shown(deliveries: readonly AdapterDelivery[]) {
+  return deliveries.map(({ content, ruleIds, rules }) => ({ content, ruleIds, rules }));
+}
+
+/**
+ * A two-file steer of a.py and b.py once a newer revision of a.py overtook it: b.py's finding alone, as an edit's steer,
+ * its command in the shell `renderSteer` writes for by default, which is Claude Code's on each system.
+ */
+function bAlone(vB: CodeRuleViolation) {
+  return [{
+    content: renderSteer([vB]),
+    ruleIds: [RULE],
+    rules: [{ id: RULE, title: "Do not use assert", state: "steered", origin: "From your rule library." }],
+  }];
 }
 
 function testEmbedder() {
@@ -121,7 +143,7 @@ describe("exact finding delivery in RerailRuntime", () => {
         ruleIds: ["bandit-b101-assert-used"],
         rules: [{ id: "bandit-b101-assert-used", state: "steered" }],
         background: true,
-        generatedEdit: { violations: [vA, vB], sourceOf: () => undefined },
+        generatedEdit: { violations: [vA, vB], sourceOf: fromLibrary },
       });
       expect(queuedBetween).toBe("queued");
 
@@ -136,9 +158,7 @@ describe("exact finding delivery in RerailRuntime", () => {
         output: { filePath: join(root, "a.py") },
       });
 
-      const contents = deliveries.map(d => d.content).join("\n");
-      expect(contents).toContain("b.py");
-      expect(contents).not.toContain("a.py");
+      expect(shown(deliveries)).toEqual(bAlone(vB));
 
       // Follow-up event must not deliver b.py a second time.
       const followUp = await runtime.ingest({
@@ -394,7 +414,7 @@ describe("exact finding delivery in RerailRuntime", () => {
         ruleIds: ["bandit-b101-assert-used"],
         rules: [{ id: "bandit-b101-assert-used", state: "steered" }],
         background: true,
-        generatedEdit: { violations: [vA, vB], sourceOf: () => undefined },
+        generatedEdit: { violations: [vA, vB], sourceOf: fromLibrary },
       });
       expect(placed).toBe("queued");
       expect(delivery.wasUndelivered?.(session.sessionId, "a.py", 0, "rr-local")).toBe(true);
@@ -406,9 +426,7 @@ describe("exact finding delivery in RerailRuntime", () => {
         toolName: "Read", input: { file_path: join(root, "b.py") },
         effect: effectOf("Read", { file_path: join(root, "b.py") }),
       });
-      const text = next.map(d => d.content).join("\n");
-      expect(text).toContain("b.py");
-      expect(text).not.toContain("a.py");
+      expect(shown(next)).toEqual(bAlone(vB));
     } finally {
       await runtime.dispose();
     }
@@ -429,7 +447,7 @@ describe("exact finding delivery in RerailRuntime", () => {
         ruleIds: ["bandit-b101-assert-used"],
         rules: [{ id: "bandit-b101-assert-used", state: "steered" }],
         background: true,
-        generatedEdit: { violations: [vA, vB], sourceOf: () => undefined },
+        generatedEdit: { violations: [vA, vB], sourceOf: fromLibrary },
       })).toBe("queued");
 
       // Event 1 collects the steer (simulating a hook that timed out before hearing the answer).
@@ -454,9 +472,7 @@ describe("exact finding delivery in RerailRuntime", () => {
         toolName: "Read", input: { file_path: join(root, "b.py") },
         effect: effectOf("Read", { file_path: join(root, "b.py") }),
       });
-      const text = redelivered.map(d => d.content).join("\n");
-      expect(text).toContain("b.py");
-      expect(text).not.toContain("a.py");
+      expect(shown(redelivered)).toEqual(bAlone(vB));
     } finally {
       await runtime.dispose();
     }
