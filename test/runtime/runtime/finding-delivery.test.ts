@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  asLateSteer,
   CodeRuleBridge,
   renderSteer,
   type AdapterDelivery,
@@ -50,12 +51,13 @@ function shown(deliveries: readonly AdapterDelivery[]) {
 }
 
 /**
- * A two-file steer of a.py and b.py once a newer revision of a.py overtook it: b.py's finding alone, as an edit's steer,
- * its command in the shell `renderSteer` writes for by default, which is Claude Code's on each system.
+ * A two-file steer of a.py and b.py once a newer revision of a.py overtook it: b.py's finding alone, under the first
+ * line of a check that ended after the agent moved on, its command in the shell `renderSteer` writes for by default,
+ * which is Claude Code's on each system.
  */
 function bAlone(vB: CodeRuleViolation) {
   return [{
-    content: renderSteer([vB]),
+    content: asLateSteer(renderSteer([vB])),
     ruleIds: [RULE],
     rules: [{ id: RULE, title: "Do not use assert", state: "steered", origin: "From your rule library." }],
   }];
