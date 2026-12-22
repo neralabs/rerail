@@ -333,7 +333,14 @@ export class RrLocalPool {
     return promise;
   }
 
+  /**
+   * The worker for an edit (`#acquireWorker`), or none while every worker that checked files with its policy set runs
+   * a warm check: such a worker holds the program in memory, so the edit waits for it rather than another worker
+   * opening or preparing a copy. A worker compiling cold is not waited for.
+   */
   #forEdit(request: RrLocalRequest, policyKey: string): { worker: LocalWorker | undefined } | { failed: string } {
+    const holders = this.#workers.filter(worker => worker.live && worker.checkedPolicies.has(policyKey));
+    if (holders.length > 0 && holders.every(worker => worker.busy && !worker.cold)) return { worker: undefined };
     return this.#acquireWorker(policyKey, request.programKey ?? undefined);
   }
 
@@ -398,21 +405,22 @@ export class RrLocalPool {
     if (outcome.status !== "completed" || !worker.live) this.#removeWorker(worker);
   }
 
-  /** Starts queued checks while idle/available workers exist. */
+  /** Starts queued checks while idle/available workers exist; one waiting for its program's busy worker lets later ones start. */
   #drain(): void {
-    while (this.#queue.length > 0) {
-      const next = this.#queue[0]!;
+    for (let at = 0; at < this.#queue.length;) {
+      const next = this.#queue[at]!;
       const acquired = this.#forEdit(next.request, next.policyKey);
       if ("failed" in acquired) {
-        this.#queue.shift();
+        this.#queue.splice(at, 1);
         next.cleanup();
         next.resolve({ status: "failed", message: acquired.failed });
-        continue;
+      } else if (acquired.worker === undefined) {
+        at += 1;
+      } else {
+        this.#queue.splice(at, 1);
+        next.cleanup();
+        void this.#execute(acquired.worker, next.request, next.policyKey).then(next.resolve);
       }
-      if (acquired.worker === undefined) return;
-      this.#queue.shift();
-      next.cleanup();
-      void this.#execute(acquired.worker, next.request, next.policyKey).then(next.resolve);
     }
   }
 

@@ -177,6 +177,57 @@ describe("RrLocalPool", () => {
     }
   });
 
+  /** Two workers whose run of a file `gates` names waits for its gate; each worker's runs are recorded. */
+  function gatedPool(gates: Record<string, Promise<RrRunOutcome>>): { pool: RrLocalPool; workers: FakeWorker[] } {
+    const workers: FakeWorker[] = [];
+    const pool = new RrLocalPool(() => {
+      const worker = makeWorker((_root, _policies, inputFiles) => gates[inputFiles?.[0] ?? ""] ?? Promise.resolve(OK));
+      workers.push(worker);
+      return worker.session;
+    }, new PoolMemory(), () => 2);
+    pool.hold();
+    return { pool, workers };
+  }
+  const stored = (name: string) => ({ root: "/repo", policies: [`/${name}.rerail`], options: {}, programKey: name.repeat(64) });
+  const filesRun = (workers: readonly FakeWorker[]) => workers.map(worker => worker.calls.map(call => call.inputFiles?.[0]));
+
+  it.each([
+    { name: "waits for the busy worker that checked a file with its program", warm: ["a", "b"], runs: [["first.js", "first.js", "held.js", "next.js"]] },
+    { name: "takes another worker while that one compiles a program cold", warm: ["a"], runs: [["first.js", "held.js"], ["next.js"]] },
+  ])("an edit $name", async ({ warm, runs }) => {
+    const busy = Promise.withResolvers<RrRunOutcome>();
+    const { pool, workers } = gatedPool({ "held.js": busy.promise });
+    try {
+      for (const name of warm) expect(await pool.run({ ...stored(name), inputFiles: ["first.js"] })).toEqual(OK);
+      const held = pool.run({ ...stored("b"), inputFiles: ["held.js"] });
+      const next = pool.run({ ...stored("a"), inputFiles: ["next.js"] });
+      busy.resolve(OK);
+      expect(await Promise.all([held, next])).toEqual([OK, OK]);
+      expect(filesRun(workers)).toEqual(runs);
+    } finally {
+      await pool.release();
+    }
+  });
+
+  it("starts a queued edit on a free worker while one ahead of it waits for its program's busy worker", async () => {
+    const [busy, other] = [Promise.withResolvers<RrRunOutcome>(), Promise.withResolvers<RrRunOutcome>()];
+    const { pool, workers } = gatedPool({ "held.js": busy.promise, "c.js": other.promise });
+    try {
+      for (const name of ["a", "b"]) expect(await pool.run({ ...stored(name), inputFiles: ["first.js"] })).toEqual(OK);
+      const held = pool.run({ ...stored("b"), inputFiles: ["held.js"] });
+      const started = pool.run({ ...stored("c"), inputFiles: ["c.js"] });
+      const waiting = pool.run({ ...stored("a"), inputFiles: ["next.js"] });
+      const later = pool.run({ ...stored("d"), inputFiles: ["later.js"] });
+      other.resolve(OK);
+      expect(await started).toEqual(OK);
+      expect(filesRun(workers)).toEqual([["first.js", "first.js", "held.js"], ["c.js", "later.js"]]);
+      busy.resolve(OK);
+      expect(await Promise.all([held, waiting, later])).toEqual([OK, OK, OK]);
+    } finally {
+      await pool.release();
+    }
+  });
+
   it("waits for a failed worker's exit at shutdown even after removing it from the pool", async () => {
     const exit = Promise.withResolvers<void>();
     const { session } = makeWorker(async () => ({ status: "failed", message: "boom" }));
