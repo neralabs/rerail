@@ -4,8 +4,9 @@
  * into bounded chunks and runs each chunk sequentially in its own child process, so native arenas and batch state are
  * reclaimed between chunks. A touched-files audit runs its file-local rules (`fileLocal`, decision 0795) over the files
  * it was given alone (`sourcePaths`), partitioned the same way, followed by its cross-file rules over the whole
- * checkout. Each chunk has the runner's default deadline (`rr-budgets.ts`), not the edit runs' shorter one. Past a
- * budget, only that chunk's rules fail.
+ * checkout. Each chunk has the runner's default deadline (`rr-budgets.ts`) and turn wait, so total audit wall time
+ * scales with chunk count. Past a run's deadline or memory budget, only that chunk's rules fail; if a chunk does not
+ * get a turn within its wait, it and every remaining chunk fail as waited.
  */
 import type { AuditFailure, RepositoryAuditRuleProvenance } from "../audit/audit.js";
 import { folderContains } from "../catalog/repository-model.js";
@@ -147,7 +148,7 @@ export class RrAuditRun {
   /**
    * Starts the audit's parts sequentially through the slot queue, once only; each part's child starts with its rules
    * left to run when its turn comes, and waits no longer than its deadline (`turnWaitMs`, decision 0781) once the
-   * preceding part ends.
+   * preceding part ends. If a part's turn does not come within its wait, it and every remaining part settle `waited`.
    */
   start(): void {
     this.#running ??= this.#runParts();
@@ -162,7 +163,7 @@ export class RrAuditRun {
       outcomes.push(outcome);
       if (leftRun(outcome)) break;
       if (outcome.status === "waited") {
-        // The pool was busy for a full turn wait: record the remaining parts as waited without waiting again.
+        // The pool was busy for a full turn wait: reuse that waited outcome for remaining parts without waiting again.
         while (outcomes.length < this.#parts.length) outcomes.push(outcome);
         break;
       }
@@ -213,8 +214,7 @@ export class RrAuditRun {
         }
         failures.push(...rrStoppedFailures(outcome, part.placed));
       } else if (outcome.status !== "completed") {
-        const failedRules = part.rules.length > 0 || part.changed.length > 0 ? part.rules : part.placed;
-        failures.push(...part.changed, ...rrStoppedFailures(outcome, failedRules));
+        failures.push(...part.changed, ...rrStoppedFailures(outcome, part.rules));
       } else {
         violations.push(...rrViolations(outcome.findings, part.rules, path => this.#audits(path)));
         failures.push(...part.changed, ...rrRunFailures(outcome.failures, part.rules));

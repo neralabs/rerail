@@ -83,14 +83,11 @@ describe("RrAuditRun chunking", () => {
     ];
 
     const calls: string[][] = [];
-    let inFlight = 0;
-    let maxInFlight = 0;
+    const pendingCounts: number[] = [];
     const slots = new RrRunSlots(async request => {
-      inFlight += 1;
-      maxInFlight = Math.max(maxInFlight, inFlight);
+      pendingCounts.push(slots.pending);
       calls.push(policyIds(request));
       await Promise.resolve();
-      inFlight -= 1;
       const ids = [...new Set(policyIds(request).map(name => name.replace(/\.part\d+$/u, "")))];
       return completed(ids.map(id => makeFinding(id, `src/${id}.txt`)));
     });
@@ -101,7 +98,8 @@ describe("RrAuditRun chunking", () => {
     ]);
 
     const results = await audit.results();
-    expect(maxInFlight).toBe(1);
+    // Each chunk is queued only after the previous chunk completes, never all at once.
+    expect(pendingCounts).toEqual([1, 1, 1, 1, 1]);
     expect(calls).toEqual([
       ["standalone-py"],
       ["a-text"],
@@ -184,17 +182,17 @@ describe("RrAuditRun chunking", () => {
   it.each([
     {
       name: "memory budget exceeded",
-      middleOutcome: { status: "killed", reason: "memory", wallMs: 5, peakRssBytes: 2 * 1024 ** 3, budgets: BUDGETS } as RrRunOutcome,
+      middleOutcome: { status: "killed", reason: "memory", wallMs: 5, peakRssBytes: 2 * 1024 ** 3, budgets: BUDGETS } satisfies RrRunOutcome,
       expectedCode: "budget-exceeded",
     },
     {
       name: "deadline budget exceeded",
-      middleOutcome: { status: "killed", reason: "deadline", wallMs: 30_000, peakRssBytes: 1024 ** 2, budgets: BUDGETS } as RrRunOutcome,
+      middleOutcome: { status: "killed", reason: "deadline", wallMs: 30_000, peakRssBytes: 1024 ** 2, budgets: BUDGETS } satisfies RrRunOutcome,
       expectedCode: "budget-exceeded",
     },
     {
       name: "child failure",
-      middleOutcome: { status: "failed", message: "child crashed" } as RrRunOutcome,
+      middleOutcome: { status: "failed", message: "child crashed" } satisfies RrRunOutcome,
       expectedCode: "adapter-error",
     },
   ])("isolates a middle chunk's $name to its own rules while keeping other chunks' findings and deduplicated source gaps", async ({ middleOutcome, expectedCode }) => {
@@ -234,17 +232,17 @@ describe("RrAuditRun chunking", () => {
       makeRule({ id: "b-rule", packId: "beta", languages: ["python"] }),
     ];
     const started: string[][] = [];
-    const first = Promise.withResolvers<RrRunOutcome>();
+    const firstStarted = Promise.withResolvers<void>();
     const slots = new RrRunSlots(request => {
       started.push(policyIds(request));
-      request.signal?.addEventListener("abort", () =>
-        first.resolve({ status: "killed", reason: "aborted", wallMs: 1, peakRssBytes: 1, budgets: BUDGETS }));
-      return first.promise;
+      firstStarted.resolve();
+      return new Promise<RrRunOutcome>(() => undefined);
     });
 
     const audit = new RrAuditRun({ root: ROOT, rules, paths: undefined, nestedCheckouts: [] }, slots);
     const pending = audit.results();
-    await vi.waitFor(() => expect(started).toHaveLength(1));
+    await firstStarted.promise;
+    expect(slots.pending).toBe(1);
     audit.abort();
 
     await expect(pending).rejects.toThrow("its session closed");
