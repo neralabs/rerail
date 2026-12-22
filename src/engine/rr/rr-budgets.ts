@@ -52,11 +52,18 @@ const DEADLINE_MS = 10 * 60_000;
 const DESCRIBE_DEADLINE_MS = 5 * 60_000;
 
 /**
- * 60 seconds, for a file-local `.rerail` check (`rr-local-pool.ts`): single-file `inputFiles` runs take milliseconds
- * to ~1 second, so a minute is far past normal runtime (matching `ENGINE_CALL_DEADLINE_MS`) while still bounding a
- * pathological rule.
+ * 60 seconds, for a warm file-local `.rerail` check (`rr-local-pool.ts`): once a worker has compiled the policy set,
+ * single-file `inputFiles` runs take milliseconds to ~2 seconds, so a minute is far past normal runtime (matching
+ * `ENGINE_CALL_DEADLINE_MS`) while still bounding a pathological rule.
  */
 const LOCAL_CHECK_DEADLINE_MS = 60_000;
+
+/**
+ * 5 minutes, for a cold file-local `.rerail` compile (`rr-local-pool.ts`): a fresh 1-thread worker compiling a large
+ * pack (such as the Python pack's 300+ file-local rules) passes 60 seconds on busy or small runners, just as cold rule
+ * reads do (decision 0771 §8). Matching `DESCRIBE_DEADLINE_MS` lets the first compile finish so warm checks follow.
+ */
+const LOCAL_COLD_DEADLINE_MS = DESCRIBE_DEADLINE_MS;
 
 /** The variable that replaces the file-local worker pool size (`localWorkerCount`). */
 export const RR_LOCAL_WORKERS = "RERAIL_RR_LOCAL_WORKERS";
@@ -156,6 +163,14 @@ export function localWorkerBudgets(environment: NodeJS.ProcessEnv = process.env)
     memoryBytes: rrMemoryBytes(environment),
     store: false,
   };
+}
+
+/**
+ * The deadline of a cold file-local `.rerail` compile on a fresh 1-thread worker (`rr-local-pool.ts`), and of a check
+ * queued behind one: 5 minutes (`LOCAL_COLD_DEADLINE_MS`), or `RERAIL_RR_DEADLINE_MS` when explicitly set.
+ */
+export function localWorkerColdDeadlineMs(environment: NodeJS.ProcessEnv = process.env): number {
+  return positive(environment, "RERAIL_RR_DEADLINE_MS") ?? LOCAL_COLD_DEADLINE_MS;
 }
 
 /**

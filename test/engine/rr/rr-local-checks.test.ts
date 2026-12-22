@@ -202,10 +202,11 @@ describe("RerailLocalChecks", () => {
     const pool = new RrLocalPool(() => worker, new PoolMemory(), () => 1, () => 5_000);
     pool.hold();
     try {
+      let activeRules = [tsRule, jsOnlyRule, pyRule];
       const checks = new RerailLocalChecks({
         sessionId: "s1",
         workspaceRoot: root,
-        rules: () => [tsRule, jsOnlyRule, pyRule],
+        rules: () => activeRules,
         catalogRevision: () => "v1",
         audits: { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
         steerTarget: { sessionId: "s1", delivery: { requestSteer: async () => undefined }, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
@@ -226,6 +227,12 @@ describe("RerailLocalChecks", () => {
       await checks.check([tsEdit], 1, "ai-output", "steer", "session");
       expect(checks.quickWithin(1_000, [tsEdit])).toBe(true);
       expect(checks.quickWithin(150, [tsEdit])).toBe(false);
+      // Editing a rule file in place changes its content fingerprint and invalidates the warm measurement.
+      writeFileSync(tsRule.documents[0]!.path, `.policy "no-bad-ts" revision 2\n`);
+      activeRules = [{ ...tsRule, files: [{ path: tsRule.documents[0]!.path, sha256: ruleFileSha256(tsRule.documents[0]!.path)! }] }, jsOnlyRule, pyRule];
+      expect(checks.quickWithin(1_000, [tsEdit])).toBe(false);
+      await checks.warm();
+      expect(calls).toHaveLength(5);
     } finally {
       await pool.release();
     }
