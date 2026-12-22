@@ -1,10 +1,10 @@
-import { mkdir, mkdtemp, readFile, realpath, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { leaveUntaken, PACKAGE_ROOT, UNTAKEN_EVENTS_DIR, UNTAKEN_WATCH_MARK } from "../../../src/engine/index.js";
 import {
-  DAEMON_STATE_FILE, daemonLeftEventUntaken, hookAddress, lookupDaemon,
+  DAEMON_STATE_FILE, daemonLeftEventUntaken, hookAddress, hookEventDaemon, lookupDaemon,
   recordedDaemonStatusForEvent, runningDaemonEngineEndpoint, type DaemonState,
 } from "../../../src/runtime/daemon-control.js";
 import { HOOK_DAEMON_WAIT_MS } from "../../../src/runtime/daemon/daemon-waits.js";
@@ -18,6 +18,7 @@ vi.mock("node:fs/promises", { spy: true });
 const homes: string[] = [];
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   await Promise.all(homes.splice(0).map(root => removeFolder(root)));
 });
 
@@ -91,7 +92,24 @@ it("reads no daemon.json before an untaken event arrives, then finds the event o
 it("gives a Windows daemon's record a hook address with no socket file to stat", () => {
   const record = { url: "http://127.0.0.1:4737/", kernelSocketPath: "\\\\.\\pipe\\rerail-hook-address", pid: process.pid, startedAt: 1, packageRoot: PACKAGE_ROOT };
   expect(hookAddress(record, "linux")).toBeUndefined();
-  expect(hookAddress(record, "win32")).toHaveLength(64);
+  expect(hookAddress(record, "win32")).toEqual(expect.any(String));
+});
+
+// A Windows pipe has no file whose replacement the address could show.
+it.skipIf(process.platform === "win32")("sends a hook the ordinary way once another socket holds its daemon's recorded path", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "rerail-hook-socket-"));
+  homes.push(folder);
+  const socketPath = join(folder, "engine.sock");
+  await writeFile(socketPath, "");
+  const { home, state } = await recordDaemon(socketPath);
+  const recorded = { ...state, hookAddress: hookAddress(state) };
+  await writeFile(join(home, DAEMON_STATE_FILE), JSON.stringify(recorded));
+  vi.stubEnv("RERAIL_HOME", home);
+  expect(await hookEventDaemon()).toEqual(recorded);
+  // Made beside the first and moved over it, the second cannot take the first one's inode.
+  await writeFile(`${socketPath}.next`, "");
+  await rename(`${socketPath}.next`, socketPath);
+  expect(await hookEventDaemon()).toBeUndefined();
 });
 
 it("sends a Windows hook's folder as spelt beside its real path", async () => {

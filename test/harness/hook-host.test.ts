@@ -31,7 +31,7 @@ import { runClaudeHook } from "../../src/hosts/claude/index.js";
 import { runCodexHook } from "../../src/hosts/codex/index.js";
 import { markCursorCloud, runCursorHook } from "../../src/hosts/cursor/index.js";
 import { hookOptions, serveText, temporaryDirectories, sessionDatabaseQuery } from "../support/hook-events.js";
-import { closeNativeTestDaemons, startNativeTestDaemon } from "../support/native-daemon.js";
+import { closeNativeTestDaemons, daemonRequests, startNativeTestDaemon } from "../support/native-daemon.js";
 import { startTestRepository } from "../support/started-repository.js";
 import { dashboardOrigin, presentedSessionNoteRules } from "../../src/presentation/index.js";
 import { fakeMachine } from "../support/platform/daemon-machine.js";
@@ -609,12 +609,15 @@ describe("hook host durable state", () => {
     lockContended.onContended = contended.resolve;
     vi.useFakeTimers({ toFake: ["Date", "performance"] });
     try {
-      const { hook } = await withSessionLock(cwd, "cursor", "s", async () => {
+      const asked = vi.fn();
+      const { result: { hook } } = await daemonRequests(() => withSessionLock(cwd, "cursor", "s", async () => {
         const hook = runCursorHook({ workspace_roots: [cwd], conversation_id: "s", hook_event_name: "sessionStart" }, { storageRoot: cwd });
         await Promise.race([contended.promise, hook.then(() => { throw new Error("Cursor skipped the lock"); })]);
+        // Asked before the lock, so parallel hooks of one session wait for the daemon together.
+        expect(asked).toHaveBeenCalledOnce();
         vi.advanceTimersByTime(29_000);
         return { hook };
-      });
+      }), asked);
       const output = await hook;
       const rules = await presentedSessionNoteRules({ host: "cursor", sessionId: "s", cwd });
       expect(output).toEqual({ additional_context: sessionStartNote(await dashboardOrigin(cwd), "cursor", "s", rules) });
