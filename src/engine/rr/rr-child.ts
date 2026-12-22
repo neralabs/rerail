@@ -15,7 +15,6 @@ import { Worker } from "node:worker_threads";
 import { loadNativeBinding, type NativeRrSession, type RrRunRequest, type RrRunResult } from "../native/native.js";
 import { SENSITIVE_FILE_NAMES, SENSITIVE_FOLDER_NAMES } from "../path-boundary.js";
 import { defaultRerailHome } from "../storage/rerail-home.js";
-import { restoreImage } from "./programs/rr-program-image.js";
 import type { RrChildRequest, RrChildResult, RrMemoryReport, RrSessionAnswer, RrSessionRequest } from "./rr-messages.js";
 
 /** How often the child reports its resident memory: often enough that a run growing by gigabytes a second is caught. */
@@ -179,6 +178,8 @@ async function serveSession(directory: string | undefined): Promise<never> {
   let owner: NativeRrSession | undefined;
   process.on("message", async (request: RrSessionRequest) => {
     if ("openProgram" in request) {
+      // Loaded here alone: a describing child, started for each read of the rules, never opens a stored program.
+      const { restoreImage } = await import("./programs/rr-program-image.js");
       const slot = join(directory, `store-${programs.size}`);
       const copy = await restoreImage(defaultRerailHome(), request.openProgram, slot);
       programs.set(request.openProgram, openSession(copy ?? slot));

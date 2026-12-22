@@ -1,0 +1,21 @@
+import { build } from "esbuild";
+import { expect, it } from "vitest";
+import { scriptBundleOptions } from "../../support/build/script-bundle.js";
+
+const CHILD = "src/engine/rr/rr-child.ts";
+
+/**
+ * Every read of a `.rerail` rule starts a describing child (`rr-child.ts`), and only a session child opens a stored
+ * program. A child evaluates as it starts the modules its entry reaches by static imports: a module reached only by
+ * `import()` stays unevaluated in the bundle until it is asked for.
+ */
+it("starts a describing child without the stored program modules", async () => {
+  const { metafile } = await build({ ...await scriptBundleOptions("build:ts", CHILD, "."), write: false, metafile: true, logLevel: "silent" });
+  const started = new Set([CHILD]);
+  for (const path of started) {
+    for (const edge of metafile.inputs[path]?.imports ?? []) {
+      if (edge.kind === "import-statement" && edge.external !== true) started.add(edge.path);
+    }
+  }
+  expect([...started].filter(path => path.startsWith("src/engine/rr/programs/"))).toEqual([]);
+}, 60_000);
