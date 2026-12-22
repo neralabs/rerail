@@ -298,6 +298,16 @@ class PendingEdits extends Map<string, StoredEdit> {
     return new Set([...this.values()].map(stored => stored.revision));
   }
 }
+/**
+ * A source's preimage whose lines no steer carried (`#unreported`): an edit a later one superseded or left unreported,
+ * or one whose steer was skipped or discarded before queueing.
+ */
+type UnpublishedBase = KeptBase & { readonly published: false; readonly revision?: undefined; ifDelivered?: undefined };
+/**
+ * A source's preimage whose findings went out as a steer at `revision`, which a later revision may drop before delivery.
+ * Where it is delivered, an earlier write before a tie or a later failed edit can still need reporting (`ifDelivered`).
+ */
+type PublishedBase = KeptBase & { readonly published: true; readonly revision: number; ifDelivered?: KeptBase };
 /** What `#repackagedSources` reads an edit's rechecked sources with. */
 type RecheckContext = { packages: ReadonlyMap<string, string>; cache: SourceFactsCache; serverGraph: boolean; overlay: SourceOverlay | undefined };
 /** One apply of several edits (`#applyTogether`): its evaluation, and the sources each edit repackaged. */
@@ -787,13 +797,11 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   readonly #auditFindings = new Map<string, { revision: number; mode: AuditMode; violations: CodeRuleViolation[] }>();
   /**
    * Per source, in ai-output scope, the preimage of its oldest edit whose generated lines may not have reached the agent:
-   * an edit a later one superseded or left unreported (`published: false`), or one whose findings were published as a
-   * steer that a later revision may have dropped before delivery (`published: true`, confirmed by the runtime's
-   * `undelivered`). The source's next edit reports what it generated since then (`#reportBase`). Each keeps the text
-   * that edit left (`written`), which tells whether another program changed the file before the next edit. Even if
-   * delivery succeeded, an earlier write before a tie or a later failed edit can still need reporting (`ifDelivered`).
+   * unpublished, or published as a steer the runtime may say a later revision dropped before delivery. The source's
+   * next edit reports what it generated since then (`#reportBase`). Each keeps the text that edit left (`written`),
+   * which tells whether another program changed the file before the next edit.
    */
-  readonly #unreported = new Map<string, KeptBase & { published: boolean; revision?: number; ifDelivered?: KeptBase }>();
+  readonly #unreported = new Map<string, UnpublishedBase | PublishedBase>();
   /**
    * Applied sources whose repackaged findings were left unpublished (by a superseded manifest edit or a tie's
    * adoption): carried across workspace replacements so replaying them with the new facts on disk never hides them
