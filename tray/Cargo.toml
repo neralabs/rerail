@@ -10,13 +10,13 @@ name = "rerail-tray"
 path = "src/main.rs"
 
 [dependencies]
-serde = { version = "=1.0.229", features = ["derive"] }
+serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 png = "=0.18.1"
 
 # The macOS menu bar item and the Windows notification-area icon.
 [target.'cfg(any(target_os = "macos", windows))'.dependencies]
-muda = { version = "=0.22.0", default-features = false }
+muda = { version = "=0.22.2", default-features = false }
 tao = { version = "=0.38.0", default-features = false }
 tray-icon = { version = "=0.27.0", default-features = false }
 
@@ -28,6 +28,6 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = ["
 
 # The Linux icon, over the StatusNotifierItem D-Bus protocol: no GTK, and no async runtime of ours.
 [target.'cfg(target_os = "linux")'.dependencies]
-ksni = { version = "=0.3.8", default-features = false, features = ["blocking", "async-io"] }
+ksni = { version = "=0.3.9", default-features = false, features = ["blocking", "async-io"] }
 # ksni's own zbus, named only to tell a missing StatusNotifierWatcher from another failure to register with one.
 zbus = { version = "=5.19.0", default-features = false }
