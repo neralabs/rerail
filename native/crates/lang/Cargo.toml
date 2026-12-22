@@ -56,7 +56,7 @@ rerail-observe = { path = "../observe" }
 # The tape's label sets and the language layer's structures lie in blocks (`rerail_blocks::vector::Vector`).
 rerail-blocks = { path = "../blocks" }
 rerail-section = { path = "../section" }
-base64 = "=0.22.1"
+base64 = "=0.23.1"
 ed25519-dalek = { version = "=3.0.0", default-features = false }
 ast-grep-core = "=0.51.0"
 ast-grep-language = { version = "=0.51.0", default-features = false }
