@@ -28,7 +28,11 @@ With eight agent sessions editing at once on an 8-core machine, seeded findings 
    agent's turn end. A check one of whose rules had a file changed since the catalog read it runs no rule: it waits
    for the catalog's next reading of the rules (each event reads them; `rulesChanged`), whether or not that reading's
    version moved (a rule file changed and changed back leaves it as it was), and then runs every rule
-   (`OwedEdits.holds`), so the changed rule checks the edit too. Where that reading left a rule changed (a rule file
+   (`OwedEdits.holds`), so the changed rule checks the edit too. It holds the unchanged rules with it, one event later
+   than they ran before, because the record keeps one preimage and one sent steer per file: running them at once and
+   the changed rule at the reading would need two of each, since a clean first run lets go of the preimage the held
+   rule still measures from, and the runtime keeps a drop per file, lane and revision, so it could not tell which of
+   two steers of a file at one revision dropped. Where that reading left a rule changed (a rule file
    edited by hand under `created-rules/` is read again only at the daemon's start or a change to the rule), the check
    runs the others, as before, rather than wait for good; with none unchanged it waits for the next version, so no
    event records it failed again. A change no session made whose resident run failed is checked again in the resident
