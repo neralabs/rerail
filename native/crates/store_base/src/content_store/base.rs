@@ -211,8 +211,6 @@ pub struct GitTree {
 #[derive(Debug)]
 pub enum StoreError {
     Database(rusqlite::Error),
-    /// An I/O error that names no file: the conversion (`From`) of callers outside the content store.
-    Io(std::io::Error),
     /// An I/O error of the content store: what it was doing (`operation`) and to which `path` (`StoreError::io`).
     File { operation: String, path: std::path::PathBuf, error: std::io::Error },
     Invalid(String),
@@ -234,7 +232,6 @@ impl fmt::Display for StoreError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Database(error) => write!(formatter, "content store database error: {error}"),
-            Self::Io(error) => write!(formatter, "content store I/O error: {error}"),
             Self::File { operation, path, error } => write!(formatter, "content store I/O error: {operation} {}: {error}", path.display()),
             Self::Invalid(message) => write!(formatter, "invalid content store input: {message}"),
             Self::Corrupt(message) => write!(formatter, "corrupt content store: {message}"),
@@ -260,12 +257,6 @@ impl From<rusqlite::Error> for StoreError {
         } else {
             Self::Database(error)
         }
-    }
-}
-
-impl From<std::io::Error> for StoreError {
-    fn from(error: std::io::Error) -> Self {
-        Self::Io(error)
     }
 }
 

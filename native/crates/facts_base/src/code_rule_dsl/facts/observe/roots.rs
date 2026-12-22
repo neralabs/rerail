@@ -58,16 +58,18 @@ fn directory_tree(
 ) -> StoreResult<Option<[u8; 20]>> {
     let mut children: Vec<(String, bool, Option<std::path::PathBuf>)> = Vec::new();
     if let Some(dir) = dir {
-        for entry in std::fs::read_dir(dir)? {
-            let entry = entry?;
+        let list = StoreError::io("list", dir);
+        for entry in std::fs::read_dir(dir).map_err(list)? {
+            let entry = entry.map_err(list)?;
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
-            let kind = entry.file_type()?;
+            let path = entry.path();
+            let kind = entry.file_type().map_err(StoreError::io("stat", &path))?;
             if name == ".git" || kind.is_symlink() {
                 continue;
             }
-            children.push((name, kind.is_dir(), Some(entry.path())));
+            children.push((name, kind.is_dir(), Some(path)));
         }
     }
     // Buffers below this tree that name an entry the disk does not have: a file, or a directory
@@ -103,7 +105,7 @@ fn directory_tree(
                     Ok(bytes) => bytes,
                     // Gone since its folder was listed (or under a folder now a file): no entry (decision 0785).
                     Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => continue,
-                    Err(e) => return Err(e.into()),
+                    Err(e) => return Err(StoreError::io("read", path)(e)),
                 },
                 (None, None) => continue,
             };
@@ -132,7 +134,7 @@ fn directory_tree(
 #[cfg(unix)]
 fn executable(path: &Path) -> StoreResult<bool> {
     use std::os::unix::fs::PermissionsExt as _;
-    Ok(std::fs::metadata(path)?.permissions().mode() & 0o111 != 0)
+    Ok(std::fs::metadata(path).map_err(StoreError::io("stat", path))?.permissions().mode() & 0o111 != 0)
 }
 
 #[cfg(not(unix))]
