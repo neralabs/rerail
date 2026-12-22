@@ -1,0 +1,2066 @@
+.policy "rerail-test-no-hand-rolled-log-dedup" revision 3
+.engine "0.3.3"
+.description "Don't keep a flag, set or map only to stop an error log from repeating; log the failure plainly or use nameOnce."
+.language typescript
+.mode log
+.scope include "src/**/*.ts", "src/**/*.tsx"
+.scope exclude "src/engine/storage/stored-list.ts", "**/*.d.ts", "**/*.test.ts", "**/*.spec.ts", "**/test/**", "**/tests/**", "**/__tests__/**"
+
+// What is reported
+// ----------------
+// LOG_DEDUP reports the write that records "this failure was already logged". Five things must hold.
+//
+// 1. The state outlives the call:
+//      - a `this.x` / `this.#x` field, or a static `Class.#x` field;
+//      - a variable declared outside the function that writes it (at module level, or captured from an enclosing
+//        function).
+//
+// 2. The write records a seen failure: `S.add(k)` / `S.set(k, v)`, a boolean latch `flag = true`
+//    (`flag = false` when the flag starts true), or a last-message latch `last = message` whose gate compares the
+//    state with that same value (`if (message === last) return`).
+//
+// 3. The write sits behind a gate that reads the same state, and the gate guards a log line. Four shapes:
+//      E  `if (S.has(k)) return; S.add(k); log(…)`                early exit, then the write and the log
+//      G  `if (!flag) { flag = true; log(…) }`                    the write and the log inside the gate
+//      A  `if (!flag) log(…); flag = true;`                       the log inside the gate, the write after it
+//      S  `const first = !flag; flag = true; if (first) log(…)`   a snapshot of the state gates the log
+//    Only the log the gate guards counts, never a log in an unrelated sibling statement.
+//
+// 4. The state exists only for the log:
+//      - the gated code does nothing but log (no load, sync, exit, fallback, reconnect or socket write);
+//      - every other mention of the state in the file is a dedup or recovery gate that guards only logs and
+//        bookkeeping, a snapshot that only gates a log, a write, reset or clear, a cleanup loop that only deletes
+//        from it, a parameter default, or log text.
+//
+// 5. The log is about a failure: console.error/warn, arguments that read an error or say something failed (also
+//    through a local message variable), a log inside a catch, a function given an error, state named for a failure,
+//    or a last-message latch on stderr. Tips and notices, and console.log/info/debug lines, are not failures by
+//    their wording alone.
+//
+// What is left alone
+// ------------------
+//   - per-call local state, including a local captured by a .map/.forEach callback;
+//   - thresholds: a comparison gates the log, inline or through a predicate function;
+//   - breakers: the function also counts on state or schedules a timer;
+//   - teardown guards (close, dispose, stop, …) and reentrancy guards reset in `finally` (a flag, or a key deleted
+//     from a set);
+//   - state an early exit also uses to skip real work (a retry flag, a second Ctrl-C that exits);
+//   - a gate that also does work, even work kept in a const or a removal from another collection;
+//   - a header printed once before a list;
+//   - state read elsewhere to decide what runs, and public or exported state other modules may read;
+//   - event emits and stream controller errors;
+//   - nameOnce itself and its module, tests and declaration files.
+
+.violation LOG_DEDUP(at: node)
+    "Remove this flag, set, map or last-message field and log the failure each time, or call nameOnce from src/engine/storage/stored-list.ts to name it once. Keep the state only if it also decides what runs, such as a backoff, a reconnect or a close guard."
+
+// ---- scope -------------------------------------------------------------------------------------------------------
+// dd_skip(d): document d is nameOnce's own module, a declaration file or a test (repeats .scope exclude, and also
+// matches test directories at the repository root).
+.decl dd_skip(d: doc)
+dd_skip(d) :- doc(d, p, _), (glob("src/engine/storage/stored-list.ts", p) ; glob("**/*.d.ts", p) ;
+    glob("**/*.test.ts", p) ; glob("**/*.spec.ts", p) ; glob("**/test/**", p) ; glob("test/**", p) ;
+    glob("**/tests/**", p) ; glob("tests/**", p) ; glob("**/__tests__/**", p)).
+
+// ---- functions ---------------------------------------------------------------------------------------------------
+// dd_fn_kind(k): node kind k is a function; dd_scope_kind(k): k is a function or the whole program.
+.decl dd_fn_kind(k: symbol)
+dd_fn_kind("function_declaration"). dd_fn_kind("function_expression"). dd_fn_kind("function").
+dd_fn_kind("arrow_function"). dd_fn_kind("method_definition").
+dd_fn_kind("generator_function_declaration"). dd_fn_kind("generator_function").
+
+.decl dd_scope_kind(k: symbol)
+dd_scope_kind(k) :- dd_fn_kind(k).
+dd_scope_kind("program").
+
+// Kind tables: a name or member reference; a wrapper around a value; a piece of string text.
+.decl dd_ref_kind(k: symbol)
+dd_ref_kind("identifier"). dd_ref_kind("member_expression").
+.decl dd_wrap_kind(k: symbol)
+dd_wrap_kind("parenthesized_expression"). dd_wrap_kind("as_expression"). dd_wrap_kind("non_null_expression").
+.decl dd_str_kind(k: symbol)
+dd_str_kind("string_fragment"). dd_str_kind("template_string"). dd_str_kind("string").
+
+// dd_fn_name(g, x): function g is called x.
+.decl dd_fn_name(g: node, x: symbol)
+dd_fn_name(g, x) :- (kind(g, "function_declaration") ; kind(g, "method_definition")), field(g, "name", n), text(n, x).
+dd_fn_name(g, x) :- kind(v, "variable_declarator"), field(v, "value", g), kind(g, k), dd_fn_kind(k),
+    field(v, "name", n), text(n, x).
+
+// ---- writes to state ---------------------------------------------------------------------------------------------
+// dd_coll_write(w, o, g): statement w is `o.add(…)` or `o.set(…)`, in function g.
+.decl dd_coll_write(w: node, o: node, g: node)
+dd_coll_write(w, o, g) :- kind(w, "expression_statement"), child(w, c, _), kind(c, "call_expression"),
+    field(c, "function", f), kind(f, "member_expression"), field(f, "property", p),
+    (text(p, "add") ; text(p, "set")), field(f, "object", o), nearest(w, g, dd_fn_kind).
+
+// dd_flag_write(w, o, g, v): statement w is `o = true` or `o = false` (v), in function g.
+.decl dd_flag_write(w: node, o: node, g: node, v: symbol)
+dd_flag_write(w, o, g, v) :- kind(w, "expression_statement"), child(w, a, _), kind(a, "assignment_expression"),
+    field(a, "left", o), field(a, "right", r), (kind(r, "true") ; kind(r, "false")), text(r, v),
+    nearest(w, g, dd_fn_kind).
+
+// dd_eq_raw(g, a, b) / dd_eq_pair(g, a, b): in function g, an if condition compares a === b or a !== b (either order).
+.decl dd_eq_raw(g: node, a: symbol, b: symbol)
+dd_eq_raw(g, a, b) :- kind(i, "if_statement"), field(i, "condition", cnd),
+    has(cnd, cmp, "binary_expression"), op(cmp, q), (q = "===" ; q = "!=="),
+    field(cmp, "left", l), dd_ref_kind(kl), kind(l, kl), text(l, a),
+    field(cmp, "right", r), dd_ref_kind(kr), kind(r, kr), text(r, b),
+    nearest(i, g, dd_fn_kind).
+.decl dd_eq_pair(g: node, a: symbol, b: symbol)
+dd_eq_pair(g, a, b) :- dd_eq_raw(g, a, b).
+dd_eq_pair(g, b, a) :- dd_eq_raw(g, a, b).
+
+// dd_value_write(w, o, g, x): statement w is `o = x` in g where an if in g compares o with x (`===` / `!==`).
+.decl dd_value_write(w: node, o: node, g: node, x: symbol)
+dd_value_write(w, o, g, x) :- dd_eq_pair(g, key, x), kind(w, "expression_statement"), nearest(w, g, dd_fn_kind),
+    child(w, a, _), kind(a, "assignment_expression"),
+    field(a, "left", o), dd_ref_kind(k2), kind(o, k2), text(o, key),
+    field(a, "right", r), dd_ref_kind(k), kind(r, k), text(r, x).
+
+// dd_target(o, g): o is written by a set/map insert, a boolean assignment or a value assignment in function g.
+.decl dd_target(o: node, g: node)
+dd_target(o, g) :- dd_coll_write(_, o, g).
+dd_target(o, g) :- dd_flag_write(_, o, g, _).
+dd_target(o, g) :- dd_value_write(_, o, g, _).
+
+// dd_local(g, x): x is a parameter or a variable of g itself (per-call state).
+.decl dd_local(g: node, x: symbol)
+dd_local(g, x) :- dd_target(o, g), kind(o, "identifier"), text(o, x), docof(o, d),
+    kind(dc, "variable_declarator"), field(dc, "name", nm), text(nm, x), docof(dc, d), within(dc, g).
+dd_local(g, x) :- dd_target(o, g), kind(o, "identifier"), text(o, x), field(g, "parameters", ps),
+    has(ps, id, "identifier"), text(id, x).
+
+// dd_outer_decl(o, dc): identifier o written in g is the variable declared by dc, outside g, in a scope around g.
+.decl dd_outer_decl(o: node, dc: node)
+dd_outer_decl(o, dc) :- dd_target(o, g), kind(o, "identifier"), text(o, x), !dd_local(g, x), docof(o, d),
+    kind(dc, "variable_declarator"), field(dc, "name", nm), text(nm, x), docof(dc, d), !within(dc, g),
+    nearest(dc, s, dd_scope_kind), (kind(s, "program") ; within(g, s)), !dd_iter_cb(g, s).
+
+// dd_iter_cb(g, h): function g is the callback of a `.map/.forEach/…` call made in function h. A variable of h that g
+// writes lives for one call of h (`const reported = new Set(); paths.map(async (path) => … reported.add(…))`).
+.decl dd_iter_cb(g: node, h: node)
+dd_iter_cb(g, h) :- dd_target(_, g), kind(a, "arguments"), child(a, g, _), field(call, "arguments", a),
+    field(call, "function", f), kind(f, "member_expression"), field(f, "property", p),
+    match("(map|forEach|filter|flatMap|some|every|reduce|find|findIndex)", p), nearest(call, h, dd_fn_kind).
+
+// dd_state(o, key, g): o, written in g, is state that outlives a call of g: a `this` field, a field on a capitalized
+// name (a static `Class.#x`), or an outer variable. key is its source text, used to find other mentions of it.
+.decl dd_state(o: node, key: symbol, g: node)
+dd_state(o, key, g) :- dd_target(o, g), kind(o, "member_expression"), field(o, "object", t), kind(t, "this"),
+    text(o, key).
+dd_state(o, key, g) :- dd_target(o, g), kind(o, "member_expression"), field(o, "object", t), kind(t, "identifier"),
+    match("[A-Z][A-Za-z0-9_]*", t), text(o, key).
+dd_state(o, key, g) :- dd_target(o, g), dd_outer_decl(o, _), text(o, key).
+
+// dd_init(o, v): state o starts as the literal v (true or false), from its variable declaration or its class field.
+.decl dd_init(o: node, v: symbol)
+dd_init(o, v) :- dd_outer_decl(o, dc), field(dc, "value", val), (kind(val, "true") ; kind(val, "false")), text(val, v).
+dd_init(o, v) :- dd_state(o, _, _), kind(o, "member_expression"), field(o, "property", p), text(p, x),
+    inside(o, cb, "class_body"), child(cb, fd, _), kind(fd, "public_field_definition"), field(fd, "name", fn),
+    text(fn, x), field(fd, "value", val), (kind(val, "true") ; kind(val, "false")), text(val, v).
+.decl dd_has_init(o: node)
+dd_has_init(o) :- dd_init(o, _).
+
+// dd_write(w, key, g): w records a seen failure in state key: a set/map insert, or a latch that moves the flag away
+// from its starting value (`= false` on a flag that starts true counts; resetting a flag to its start does not). A
+// flag with no literal start counts only when set to true.
+.decl dd_write(w: node, key: symbol, g: node)
+dd_write(w, key, g) :- dd_coll_write(w, o, g), dd_state(o, key, g).
+dd_write(w, key, g) :- dd_flag_write(w, o, g, v), dd_state(o, key, g), dd_init(o, i), i != v.
+dd_write(w, key, g) :- dd_flag_write(w, o, g, "true"), dd_state(o, key, g), !dd_has_init(o).
+// A last-message latch: `last = x` where an if in the same function compares the state with x (`===` / `!==`).
+dd_write(w, key, g) :- dd_value_latch(w, key, g).
+.decl dd_value_latch(w: node, key: symbol, g: node)
+dd_value_latch(w, key, g) :- dd_value_write(w, o, g, _), dd_state(o, key, g).
+
+// dd_latch_value(w, x): last-message latch w stores the value named x.
+.decl dd_latch_value(w: node, x: symbol)
+dd_latch_value(w, x) :- dd_value_latch(w, _, _), dd_value_write(w, _, _, x).
+
+// dd_write_obj(w, o): write w records into o.
+.decl dd_write_obj(w: node, o: node)
+dd_write_obj(w, o) :- dd_write(w, _, _), (dd_coll_write(w, o, _) ; dd_flag_write(w, o, _, _) ; dd_value_write(w, o, _, _)).
+
+// dd_public_state(w): w writes state other modules can read: a public field (`broken = false`, not `#x` or
+// `private x`), or an exported variable. A read elsewhere may decide what runs, which this file cannot see.
+.decl dd_private_field(fd: node)
+dd_private_field(fd) :- kind(fd, "public_field_definition"), child(fd, am, _), kind(am, "accessibility_modifier"),
+    (text(am, "private") ; text(am, "protected")).
+.decl dd_public_state(w: node)
+dd_public_state(w) :- dd_write_obj(w, o), kind(o, "member_expression"), field(o, "object", t), kind(t, "this"),
+    field(o, "property", p), kind(p, "property_identifier"), text(p, x), inside(o, cb, "class_body"), child(cb, fd, _),
+    kind(fd, "public_field_definition"), field(fd, "name", fn), text(fn, x), !dd_private_field(fd).
+// (the declaration itself is exported: `export let x`, not a variable inside an exported function)
+dd_public_state(w) :- dd_write_obj(w, o), dd_outer_decl(o, dc), child(ld, dc, _), child(e, ld, _),
+    kind(e, "export_statement").
+
+// dd_key(key, d): the text of some state that a dedup write in document d records into.
+.decl dd_key(key: symbol, d: doc)
+dd_key(key, d) :- dd_write(w, key, _), docof(w, d).
+
+// ---- gates and logs ----------------------------------------------------------------------------------------------
+// dd_mentions(i, key): if statement i's condition reads state key.
+.decl dd_mentions(i: node, key: symbol)
+dd_mentions(i, key) :- kind(i, "if_statement"), field(i, "condition", cnd),
+    has(cnd, r, dd_ref_kind), text(r, key), docof(i, d), dd_key(key, d).
+
+// dd_early_exit(i): i's consequence returns or continues.
+.decl dd_early_exit(i: node)
+dd_early_exit(i) :- kind(i, "if_statement"), field(i, "consequence", q),
+    (kind(q, "return_statement") ; kind(q, "continue_statement")).
+dd_early_exit(i) :- kind(i, "if_statement"), field(i, "consequence", q), kind(q, "statement_block"), child(q, r, _),
+    (kind(r, "return_statement") ; kind(r, "continue_statement")).
+
+// dd_log(c): c is a log call: a logger callback (`log(…)`, `emit(…)`), a log-named method (`console.warn`,
+// `this.log`), a write to stderr/stdout or a log object, an injected callback field (`this.#write`, `this.emit`), or
+// process.emitWarning. A write to a socket or a file stream is work, not a log. An event emit (`this.emit("error",
+// error)` on an EventEmitter) is protocol, not a log, and so is `controller.error(…)` on a stream controller.
+.decl dd_log(c: node)
+dd_log(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "identifier"),
+    match("(log|warn|emit|report|notify|onError|onWarning|onFailure)[A-Za-z0-9_]*", f), !dd_event_emit(c).
+dd_log(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "member_expression"), field(f, "property", p),
+    match("#?(log|warn)[A-Za-z0-9_]*", p).
+dd_log(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "member_expression"), field(f, "property", p),
+    match("#?(error|info|debug|trace)", p), field(f, "object", o), (text(o, "console") ; dd_log_sink(o)).
+dd_log(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "member_expression"), field(f, "property", p),
+    match("#?write", p), field(f, "object", o), (kind(o, "this") ; dd_log_sink(o)).
+dd_log(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "member_expression"), field(f, "property", p),
+    match("#?(emit|report|notify)[A-Za-z0-9_]*", p), field(f, "object", o), kind(o, "this"), !dd_event_emit(c).
+dd_log(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "member_expression"), field(f, "property", p),
+    text(p, "emitWarning"), field(f, "object", o), text(o, "process").
+
+// dd_log_recv_cand(o): o is the receiver of a `.error/.info/.debug/.trace/.write(…)` call.
+.decl dd_log_recv_cand(o: node)
+dd_log_recv_cand(o) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "member_expression"),
+    field(f, "property", p), match("#?(error|info|debug|trace|write)", p), field(f, "object", o).
+
+// dd_log_sink(o): o names a log: its last name is log, logger, stderr, stdout, …Log or …Logger (`process.stderr`,
+// `this.#log`, `timingLog`; not `catalogFile` or `catalog`). Scoped to log-method receivers.
+.decl dd_log_sink(o: node)
+dd_log_sink(o) :- dd_log_recv_cand(o), kind(o, "identifier"),
+    match("#?(log|logs|logger|stderr|stdout|[a-z][A-Za-z0-9_]*(Log|Logger)|[A-Z_]*LOG)", o).
+dd_log_sink(o) :- dd_log_recv_cand(o), kind(o, "member_expression"), field(o, "property", p),
+    match("#?(log|logs|logger|stderr|stdout|[a-z][A-Za-z0-9_]*(Log|Logger)|[A-Z_]*LOG)", p).
+
+// dd_event_emit(c): `emit("error", …)` / `this.emit("close")`: an event name, not a log line.
+.decl dd_event_emit(c: node)
+dd_event_emit(c) :- kind(c, "call_expression"), field(c, "function", f), match("(this\\.)?#?emit", f),
+    field(c, "arguments", a), has(a, s, "string"), match(".[a-z][A-Za-z]*.", s).
+
+// dd_early_gate(w, i, key, g, b, k): early-exit gate i at index k in block b precedes write w in function g.
+.decl dd_early_gate(w: node, i: node, key: symbol, g: node, b: node, k: number)
+dd_early_gate(w, i, key, g, b, k) :- dd_write(w, key, g), child(b, w, j), child(b, i, k), k < j,
+    dd_mentions(i, key), dd_early_exit(i).
+
+// dd_gated(w, c, i, key, g): write w to state key and log c in function g, both behind gate i that reads key.
+.decl dd_gated(w: node, c: node, i: node, key: symbol, g: node)
+// E: `if (seen) return; record; log`
+dd_gated(w, c, i, key, g) :- dd_early_gate(w, i, key, g, b, k), child(b, s, m), m > k, dd_log(c),
+    within(c, s), nearest(c, g, dd_fn_kind).
+// G: `if (!seen) { record; log }`
+dd_gated(w, c, i, key, g) :- dd_write(w, key, g), inside(w, i, "if_statement"), dd_mentions(i, key),
+    field(i, "consequence", q), within(w, q), dd_log(c), within(c, q), nearest(c, g, dd_fn_kind).
+// A: `if (!seen) log; record`
+dd_gated(w, c, i, key, g) :- dd_write(w, key, g), child(b, w, j), child(b, i, k), k < j, dd_mentions(i, key),
+    field(i, "consequence", q), dd_log(c), (c = q ; within(c, q)), nearest(c, g, dd_fn_kind).
+// S: `const first = !seen; record; if (first) log`. The snapshot must serve only the gate (and the write itself):
+// `const failures = (m.get(k) ?? 0) + 1` that also feeds a backoff is a counter, not a snapshot.
+// dd_snap_cand(w, c, i, key, g, dc, x): in g, local x (declared by dc) reads state key, w writes key, and if i tests x
+// to guard log c.
+.decl dd_snap_cand(w: node, c: node, i: node, key: symbol, g: node, dc: node, x: symbol)
+dd_snap_cand(w, c, i, key, g, dc, x) :- dd_write(w, key, g), kind(dc, "variable_declarator"), nearest(dc, g, dd_fn_kind),
+    field(dc, "value", val), (has(val, r, "identifier") ; has(val, r, "member_expression") ; r = val), text(r, key),
+    field(dc, "name", nm), text(nm, x), kind(i, "if_statement"), nearest(i, g, dd_fn_kind), field(i, "condition", cnd),
+    has(cnd, id, "identifier"), text(id, x), field(i, "consequence", q), dd_log(c), (c = q ; within(c, q)).
+// dd_snap_other(dc, i, w): the snapshot local is also read outside its declaration, gate i and write w.
+.decl dd_snap_other(dc: node, i: node, w: node)
+dd_snap_other(dc, i, w) :- dd_snap_cand(w, _, i, _, g, dc, x), has(g, id, "identifier"), text(id, x),
+    field(dc, "name", nm), id != nm, field(i, "condition", cnd), !within(id, cnd), !within(id, w).
+// dd_snap_dc(dc): dc declares a snapshot that only gates a log (its read of the state is allowed below).
+.decl dd_snap_dc(dc: node)
+dd_snap_dc(dc) :- dd_snap_cand(w, _, i, _, _, dc, _), !dd_snap_other(dc, i, w).
+dd_gated(w, c, i, key, g) :- dd_snap_cand(w, c, i, key, g, dc, _), !dd_snap_other(dc, i, w).
+
+// dd_strong_log(c): console.error or console.warn. (stderr alone is not enough: notices go there too.)
+.decl dd_strong_log(c: node)
+dd_strong_log(c) :- dd_gated(_, c, _, _, _), field(c, "function", f), field(f, "object", o), text(o, "console"), field(f, "property", p),
+    (text(p, "error") ; text(p, "warn")).
+// dd_stderr_log(c): a write to process.stderr.
+.decl dd_stderr_log(c: node)
+dd_stderr_log(c) :- dd_gated(_, c, _, _, _), field(c, "function", f), field(f, "object", o), text(o, "process.stderr").
+
+// dd_error_val_cand(o): object whose property is read inside a gated log's arguments (including unwrapped inner nodes).
+.decl dd_error_val_cand(o: node)
+dd_error_val_cand(o) :- dd_gated(_, c, _, _, _), field(c, "arguments", a), has(a, m, "member_expression"), field(m, "property", r),
+    match("(?i)(message|stack|code|errno|reason|cause)", r), field(m, "object", o).
+dd_error_val_cand(x) :- dd_error_val_cand(o), dd_wrap_kind(k), kind(o, k), child(o, x, 0).
+
+// dd_error_value(o): o is an error-like value: `error`, `err`, `e`, `cause`, `this.#lastError`, also inside
+// parentheses, `as` or `!` (`(error as Error)`). Scoped to objects inside gated log arguments.
+.decl dd_error_value(o: node)
+dd_error_value(o) :- dd_error_val_cand(o), kind(o, "identifier"), match("(?i)(e|err|error|errors|cause|exception|ex|.*error)", o).
+dd_error_value(o) :- dd_error_val_cand(o), kind(o, "member_expression"), field(o, "property", p), match("(?i)#?(.*error|cause|err)", p).
+dd_error_value(o) :- dd_error_val_cand(o), dd_wrap_kind(k), kind(o, k), child(o, x, 0), dd_error_value(x).
+
+// dd_gated_arg_str(c, s) / dd_gated_var_str(c, s): string node s inside gated log c's arguments, or inside a local
+// variable's initializer passed to c.
+.decl dd_gated_arg_str(c: node, s: node)
+dd_gated_arg_str(c, s) :- dd_gated(_, c, _, _, _), field(c, "arguments", a), has(a, s, dd_str_kind).
+.decl dd_gated_var_str(c: node, s: node)
+dd_gated_var_str(c, v) :- dd_gated(_, c, _, _, g), field(c, "arguments", a), has(a, id, "identifier"), text(id, x),
+    kind(dc, "variable_declarator"), nearest(dc, g, dd_fn_kind), field(dc, "name", nm), text(nm, x),
+    field(dc, "value", v), dd_str_kind(k), kind(v, k).
+dd_gated_var_str(c, s) :- dd_gated(_, c, _, _, g), field(c, "arguments", a), has(a, id, "identifier"), text(id, x),
+    kind(dc, "variable_declarator"), nearest(dc, g, dd_fn_kind), field(dc, "name", nm), text(nm, x),
+    field(dc, "value", v), has(v, s, dd_str_kind).
+
+// dd_fail_str(s): string node inside a gated log (or its local message var) whose wording says something failed.
+.decl dd_fail_str(s: node)
+dd_fail_str(s) :- (dd_gated_arg_str(_, s) ; dd_gated_var_str(_, s)),
+    match("(?i).*(could not|couldn't|cannot|can't|failed|failure|fails|error|does not read|did not|unable|skipping|is skipped|refused|not found|threw|invalid|is gone).*", s).
+
+// dd_error_text(c): log c's arguments read an error: `error`, `String(err)`, `x.message`, `quarantined.reason`, ….
+.decl dd_error_text(c: node)
+dd_error_text(c) :- dd_gated(_, c, _, _, _), field(c, "arguments", a), has(a, r, "identifier"),
+    match("(?i)(err|error|errors|cause|causes|exception)", r).
+// `.message`, `.stack`, `.code`, `.reason`, `.cause` count only on an error-like object (`error.message`, not
+// `release.message` or `consent.reason`).
+dd_error_text(c) :- dd_gated(_, c, _, _, _), field(c, "arguments", a), has(a, m, "member_expression"), field(m, "property", r),
+    match("(?i)(message|stack|code|errno|reason|cause)", r), field(m, "object", o), dd_error_value(o).
+// The line itself says something failed: "could not", "cannot", "failed", "skipping", "is gone", …. Wording alone
+// does not make a tip or a status notice a failure ("tip: pass --errors-only", "skipping vendored folders", "dry
+// run: did not write"): the line must not be a notice and must not go to console.log/info/debug.
+dd_error_text(c) :- dd_gated_arg_str(c, s), !dd_notice_log(c), !dd_notice_text(c), dd_fail_str(s).
+// The same, through a local message variable of the logging function (`const missing = "… is gone …"; log(missing)`).
+dd_error_text(c) :- dd_gated_var_str(c, s), !dd_notice_log(c), !dd_notice_text(c), dd_fail_str(s).
+
+// dd_notice_text(c): the line is a deprecation, tip, hint, dry-run or availability notice, or names a setting that
+// changes the default ("set scan.includeVendored to scan them").
+.decl dd_notice_text(c: node)
+dd_notice_text(c) :- dd_gated_arg_str(c, s),
+    match("(?i).*(deprecat|tip:|hint|available|notice|news|dry run|dry-run|by design|set [A-Za-z0-9_.]+ to ).*", s).
+
+// dd_notice_log(c): console.log / info / debug, the channels of notices and tips.
+.decl dd_notice_kind(p: symbol)
+dd_notice_kind("log"). dd_notice_kind("info"). dd_notice_kind("debug").
+.decl dd_notice_log(c: node)
+dd_notice_log(c) :- dd_gated(_, c, _, _, _), field(c, "function", f), field(f, "object", o), text(o, "console"), field(f, "property", p),
+    text(p, x), dd_notice_kind(x).
+
+// ---- a failure, not a notice -------------------------------------------------------------------------------------
+// dd_error_param(g): function g is given an error (`error`, `cause`, `failure`, or `e` typed as an error).
+.decl dd_error_param(g: node)
+dd_error_param(g) :- dd_gated(_, _, _, _, g), field(g, "parameters", ps), has(ps, id, "identifier"),
+    match("(?i)(err|error|cause|failure|exception)", id).
+dd_error_param(g) :- dd_gated(_, _, _, _, g), field(g, "parameter", id),
+    match("(?i)(err|error|cause|failure|exception)", id).
+// `e` / `ex` is also an event's name: it counts only when typed as an error (`e: unknown`, `ex: Error`).
+dd_error_param(g) :- dd_gated(_, _, _, _, g), field(g, "parameters", ps), child(ps, rp, _), field(rp, "pattern", id),
+    match("(?i)(e|ex)", id), field(rp, "type", ta), match(".*(unknown|any|Error).*", ta).
+
+// dd_failure(w): the log behind write w reports a failure: console.error/warn, error text, a catch, an error
+// parameter, or failure-named state.
+.decl dd_failure(w: node)
+dd_failure(w) :- dd_gated(w, c, _, _, _), dd_strong_log(c).
+dd_failure(w) :- dd_gated(w, c, _, _, _), dd_error_text(c).
+// A log in a catch counts, except a console.log/info/debug notice ("does not exist yet; using the defaults").
+dd_failure(w) :- dd_gated(w, c, _, _, _), inside(c, _, "catch_clause"), !dd_notice_log(c).
+dd_failure(w) :- dd_gated(w, _, _, _, g), dd_error_param(g).
+// A failure-named state counts unless the line goes to console.log/info/debug or is a tip or notice (a
+// `failFastTipShown` tip).
+dd_failure(w) :- dd_gated(w, c, _, key, _), !dd_notice_log(c), !dd_notice_text(c),
+    match("(?i).*(error|errs|fail|broken|cause|refus).*", key).
+// "warned" state counts when the line goes to stderr or console.error/warn (a version mismatch), not for
+// deprecation, tip or availability notices (on stderr or through process.emitWarning).
+dd_failure(w) :- dd_gated(w, c, _, key, _), match("(?i).*warn.*", key), (dd_stderr_log(c) ; dd_strong_log(c)),
+    !dd_notice_text(c).
+// A last-message latch of a reason, message, error or cause on stderr or console.error/warn: a persistent cause said
+// once per change. A latch of a status summary is not a failure.
+dd_failure(w) :- dd_gated(w, c, _, _, _), dd_latch_value(w, x), match("(?i).*(reason|message|error|cause|failure).*", x),
+    (dd_stderr_log(c) ; dd_strong_log(c)), !dd_notice_text(c).
+
+// ---- left alone --------------------------------------------------------------------------------------------------
+// dd_relational(i) / dd_threshold(w): a comparison gates the log: a backlog, size or byte threshold, not a repeated
+// failure.
+.decl dd_relational(i: node)
+dd_relational(i) :- kind(i, "if_statement"), field(i, "condition", cnd), has(cnd, b, "binary_expression"), op(b, o),
+    (o = ">" ; o = ">=" ; o = "<" ; o = "<=").
+// … also through a predicate of the file that only returns a comparison (`if (!belowReserve(free))`).
+dd_relational(i) :- kind(i, "if_statement"), field(i, "condition", cnd), has(cnd, c, "call_expression"),
+    field(c, "function", f), dd_ref_kind(k), kind(f, k), text(f, fx), docof(i, d), dd_pred_fn(x, d),
+    (fx = x ; fx = cat("this.", x)).
+// dd_pred_fn(x, d): function x in document d returns only a comparison.
+.decl dd_pred_fn(x: symbol, d: doc)
+dd_pred_fn(x, d) :- dd_fn_name(g, x), field(g, "body", bd), child(bd, r, _), kind(r, "return_statement"),
+    child(r, b, _), kind(b, "binary_expression"), op(b, o), (o = ">" ; o = ">=" ; o = "<" ; o = "<="),
+    count : { child(bd, s, _), dd_stmt_kind(sk), kind(s, sk) } = 1, docof(g, d).
+dd_pred_fn(x, d) :- dd_fn_name(g, x), field(g, "body", b), kind(b, "binary_expression"), op(b, o),
+    (o = ">" ; o = ">=" ; o = "<" ; o = "<="), docof(g, d).
+// dd_threshold(w): the gate, an if around it, or an earlier if in the same block compares.
+.decl dd_threshold(w: node)
+dd_threshold(w) :- dd_gated(w, _, i, _, _), dd_relational(i).
+dd_threshold(w) :- dd_gated(w, _, _, _, g), inside(w, i2, "if_statement"), within(i2, g), dd_relational(i2).
+dd_threshold(w) :- dd_gated(w, _, i, _, _), child(b, i, k), child(b, i2, k2), k2 < k, dd_relational(i2).
+
+// dd_breaker(g): function g is a breaker: it also counts (on a field, or on a retry/attempt/failure counter) or
+// schedules a timer.
+.decl dd_breaker(g: node)
+dd_breaker(g) :- dd_gated(_, _, _, _, g), has(g, u, "update_expression"), field(u, "argument", a),
+    kind(a, "member_expression").
+dd_breaker(g) :- dd_gated(_, _, _, _, g), has(g, u, "augmented_assignment_expression"), field(u, "left", a),
+    kind(a, "member_expression").
+dd_breaker(g) :- dd_gated(_, _, _, _, g), has(g, u, "update_expression"), field(u, "argument", a),
+    match("(?i).*(retr|attempt|fail|drop|count|backoff).*", a).
+dd_breaker(g) :- dd_gated(_, _, _, _, g), has(g, c, "call_expression"), field(c, "function", f),
+    (text(f, "setTimeout") ; text(f, "setInterval")).
+
+// dd_exempt_fn(g) / dd_teardown_key(w): a teardown guard (by function name or state name), or nameOnce itself.
+.decl dd_exempt_fn(g: node)
+dd_exempt_fn(g) :- dd_gated(_, _, _, _, g), dd_fn_name(g, x),
+    match("(?i)(close|dispose|stop|shutdown|destroy|teardown|end|terminate|kill|nameOnce)", x).
+.decl dd_teardown_key(w: node)
+dd_teardown_key(w) :- dd_gated(w, _, _, key, _),
+    match("(?i).*(closed|closing|disposed|stopped|stopping|shutdown|shuttingdown|destroyed|ended|terminated)", key).
+
+// dd_reentrant(w): a reentrancy guard: the same function resets the flag, or deletes the key from the set, in a `finally`.
+.decl dd_reentrant(w: node)
+dd_reentrant(w) :- dd_gated(w, _, _, key, g), dd_flag_write(w2, o2, g, _), text(o2, key), inside(w2, _, "finally_clause").
+dd_reentrant(w) :- dd_gated(w, _, _, key, g), has(g, c, "call_expression"), dd_mut_call(c), field(c, "function", f),
+    field(f, "object", o), text(o, key), field(f, "property", p), text(p, "delete"), inside(c, _, "finally_clause").
+
+// ---- work: a call that is not logging, message building or set/map bookkeeping ----------------------------------
+// dd_in_log(c): call c sits inside a log call's arguments.
+.decl dd_in_log(c: node)
+dd_in_log(c) :- dd_log(l), has(l, c, "call_expression").
+// dd_mut_call(c): c is `x.add/set/delete/clear(…)`.
+.decl dd_mut_call(c: node)
+dd_mut_call(c) :- kind(c, "call_expression"), field(c, "function", f), kind(f, "member_expression"), field(f, "property", p),
+    (text(p, "add") ; text(p, "set") ; text(p, "delete") ; text(p, "clear")).
+// dd_stmt_kind(k): node kind k is a statement (also used by dd_pred_fn above).
+.decl dd_stmt_kind(k: symbol)
+dd_stmt_kind("lexical_declaration"). dd_stmt_kind("variable_declaration"). dd_stmt_kind("expression_statement").
+dd_stmt_kind("return_statement"). dd_stmt_kind("throw_statement"). dd_stmt_kind("if_statement").
+dd_stmt_kind("for_statement"). dd_stmt_kind("for_in_statement"). dd_stmt_kind("while_statement").
+dd_stmt_kind("do_statement"). dd_stmt_kind("try_statement"). dd_stmt_kind("switch_statement").
+// dd_decl_call(c): c computes a local value (`const message = String(error)`).
+.decl dd_decl_call(c: node)
+dd_decl_call(c) :- kind(c, "call_expression"), nearest(c, s, dd_stmt_kind),
+    (kind(s, "lexical_declaration") ; kind(s, "variable_declaration")).
+// dd_base_work(c): any call that is not a log, inside a log's arguments, or a set/map insert/delete/clear.
+.decl dd_base_work(c: node)
+dd_base_work(c) :- kind(c, "call_expression"), !dd_log(c), !dd_in_log(c), !dd_mut_call(c).
+// dd_work(c): base work that is not building a local message value. A declaration whose call does real work
+// (`const backup = backupCorruptFile(path)`, `const result = native.scan(path)`) is work.
+.decl dd_work(c: node)
+dd_work(c) :- dd_base_work(c), !dd_fmt_decl(c).
+// dd_fmt_decl(c): c builds a local value from text: String(…), JSON.stringify, errorMessage(…), x.slice(…), ….
+.decl dd_fmt_decl(c: node)
+dd_fmt_decl(c) :- dd_decl_call(c), field(c, "function", f), kind(f, "identifier"),
+    match("(?i)(String|Number|Boolean|.*(message|text|cause|reason|describe|format|label|summary|error|name|key|path|string)[A-Za-z0-9_]*)", f).
+dd_fmt_decl(c) :- dd_decl_call(c), field(c, "function", f), kind(f, "member_expression"), field(f, "property", p),
+    match("(?i)#?(stringify|toString|join|slice|substring|trim|replace|replaceAll|map|filter|includes|startsWith|endsWith|padStart|padEnd|toFixed|indexOf|split|keys|values|entries|get|has|at|find|round|floor|ceil|min|max|now|basename|dirname|relative|resolve|.*(message|text|cause|reason|describe|format|label|summary|error|name|key|path|string)[A-Za-z0-9_]*)", p).
+
+// dd_gated_seq(w, key, b, k, j): write w sits at index j in block b, after its gate i at index k (k < j).
+// Factoring out the 2-statement sequence avoids 3-way `child(b, ...)` self-joins in dd_region_work.
+.decl dd_gated_seq(w: node, key: symbol, b: node, k: number, j: number)
+dd_gated_seq(w, key, b, k, j) :- dd_gated(w, _, i, key, _), child(b, i, k), child(b, w, j), k < j.
+.decl dd_gated_between(w: node, s: node)
+dd_gated_between(w, s) :- dd_gated_seq(w, _, b, k, j), child(b, s, m), m > k, m < j.
+.decl dd_gated_after(w: node, s: node)
+dd_gated_after(w, s) :- dd_gated_seq(w, _, b, _, j), child(b, s, m), m > j.
+.decl dd_gated_after_gate(w: node, key: symbol, s: node)
+dd_gated_after_gate(w, key, s) :- dd_gated_seq(w, key, b, k, _), child(b, s, m), m > k.
+
+// dd_region_work(w): the code the gate guards does more than log. A gate that also skips a load, a sync, a write to a
+// socket or file, a fallback switch, an exit or a reconnect is a reentrancy, start, teardown or fallback guard.
+.decl dd_region_work(w: node)
+dd_region_work(w) :- dd_gated(w, _, i, _, _), field(i, "consequence", q), has(q, c, "call_expression"), dd_work(c).
+// an early exit or a log-then-record gate: the statements after the gate, in its block. Before the write, any call
+// counts (`const error = append(…)` is the work); after it, only calls that do not build a local value.
+dd_region_work(w) :- dd_gated_between(w, s), has(s, c, "call_expression"), dd_base_work(c).
+dd_region_work(w) :- dd_gated_after(w, s), has(s, c, "call_expression"), dd_work(c).
+// Setting other state behind the gate is work too: `process.exitCode = 1`, `this.#mode = "poll"`.
+.decl dd_assign_work(a: node)
+dd_assign_work(a) :- (kind(a, "assignment_expression") ; kind(a, "augmented_assignment_expression")),
+    field(a, "left", l), kind(l, "member_expression"), text(l, x), docof(a, d), !dd_key(x, d).
+dd_region_work(w) :- dd_gated(w, _, i, _, _), field(i, "consequence", q), has(q, a, "assignment_expression"),
+    dd_assign_work(a).
+dd_region_work(w) :- dd_gated_after_gate(w, _, s), s != w, has(s, a, "assignment_expression"), dd_assign_work(a).
+// Removing from another collection behind the gate is work: a teardown guard that takes a session out of a shared
+// registry (`this.#sessions.delete(this.#id)`).
+.decl dd_removal(c: node, x: symbol)
+dd_removal(c, x) :- dd_mut_call(c), field(c, "function", f), field(f, "property", p), (text(p, "delete") ; text(p, "clear")),
+    field(f, "object", o), text(o, x).
+dd_region_work(w) :- dd_gated(w, _, i, key, _), field(i, "consequence", q), has(q, c, "call_expression"),
+    dd_removal(c, x), x != key.
+dd_region_work(w) :- dd_gated_after_gate(w, key, s), has(s, c, "call_expression"), dd_removal(c, x), x != key.
+// A gate that returns from its branch selects the path after it, or its else: work there is what the state decides
+// (the first Ctrl-C warns, the second exits).
+dd_region_work(w) :- dd_gated(w, _, i, _, _), dd_early_exit(i), child(b, i, k), child(b, s, m), m > k,
+    has(s, c, "call_expression"), dd_work(c).
+dd_region_work(w) :- dd_gated(w, _, i, _, _), dd_early_exit(i), child(b, i, k), child(b, s, m), m > k,
+    kind(s, "expression_statement"), child(s, c, _), dd_work(c).
+dd_region_work(w) :- dd_gated(w, _, i, _, _), field(i, "alternative", q), has(q, c, "call_expression"), dd_work(c).
+
+// dd_header(w): a header printed once before a list: after the gate, the same block logs every item anyway, so no repeat is
+// suppressed (`if (!headerPrinted) { headerPrinted = true; log(header) } log(item)`).
+.decl dd_header(w: node)
+dd_header(w) :- dd_gated(w, _, i, _, _), !dd_early_exit(i), field(i, "consequence", q), within(w, q),
+    child(b, i, k), child(b, s, m), m > k, kind(s, "expression_statement"), child(s, c, _), dd_log(c).
+
+// ---- the state is used only for the log --------------------------------------------------------------------------
+// A use of the state anywhere in the file that is not one of these means it drives behavior (a filter of what runs, a
+// getter for an exit code, a loop, a retry decision, a send that stops): then it is not log-only state.
+.decl dd_gate_if(i: node)
+dd_gate_if(i) :- dd_gated(_, _, i, _, _).
+// dd_if_work(i): an if that reads state guards work, in its branches or, for an early exit, after it.
+.decl dd_if_work(i: node)
+dd_if_work(i) :- dd_mentions(i, _), field(i, "consequence", q), has(q, c, "call_expression"), dd_work(c).
+dd_if_work(i) :- dd_mentions(i, _), field(i, "alternative", q), has(q, c, "call_expression"), dd_work(c).
+dd_if_work(i) :- dd_mentions(i, _), dd_early_exit(i), child(b, i, k), child(b, s, m), m > k,
+    has(s, c, "call_expression"), dd_work(c).
+.decl dd_if_log(i: node)
+dd_if_log(i) :- dd_mentions(i, _), field(i, "consequence", q), has(q, c, "call_expression"), dd_log(c).
+dd_if_log(i) :- dd_mentions(i, _), field(i, "consequence", q), child(q, c, _), dd_log(c).
+dd_if_log(i) :- dd_mentions(i, _), field(i, "consequence", q), kind(q, "expression_statement"), child(q, c, _), dd_log(c).
+dd_if_log(i) :- dd_mentions(i, _), dd_early_exit(i), child(b, i, k), child(b, s, m), m > k,
+    has(s, c, "call_expression"), dd_log(c).
+// dd_quiet_if(i): a recovery or dedup gate: it guards logs and state bookkeeping only.
+.decl dd_quiet_if(i: node)
+dd_quiet_if(i) :- dd_if_log(i), !dd_if_work(i).
+
+// dd_mention(m, key, d): m mentions state key in document d; dd_ok_mention(m): that mention keeps it log-only;
+// dd_used(key, d): some other mention makes the state drive behavior.
+.decl dd_mention(m: node, key: symbol, d: doc)
+dd_mention(m, key, d) :- dd_key(key, d), dd_ref_kind(k), kind(m, k), text(m, key), docof(m, d).
+.decl dd_ok_mention(m: node)
+// written, reset, inserted into, deleted from, cleared
+dd_ok_mention(m) :- dd_mention(m, _, _), field(a, "left", m), kind(a, "assignment_expression").
+dd_ok_mention(m) :- dd_mention(m, _, _), field(f, "object", m), kind(f, "member_expression"), field(c, "function", f),
+    dd_mut_call(c).
+// its declaration, a parameter default, the text of a log line
+dd_ok_mention(m) :- dd_mention(m, _, _), field(dc, "name", m).
+dd_ok_mention(m) :- dd_mention(m, _, _), inside(m, _, "formal_parameters").
+// (inside the text: a template substitution; a payload such as `notifyParent({ degraded: this.#degraded })` is a use)
+dd_ok_mention(m) :- dd_mention(m, _, _), inside(m, l, "call_expression"), dd_log(l), inside(m, t, "template_string"),
+    within(t, l).
+// read in a dedup gate, a recovery gate, or a snapshot that only gates a log
+dd_ok_mention(m) :- dd_mention(m, _, _), inside(m, i, "if_statement"), field(i, "condition", cnd), within(m, cnd),
+    (dd_gate_if(i) ; dd_quiet_if(i)).
+dd_ok_mention(m) :- dd_mention(m, _, _), dd_snap_dc(dc), field(dc, "value", v), (m = v ; within(m, v)).
+// the collection a cleanup loop walks only to delete some of its keys
+// (`for (const key of this.#seen) if (under(root, key)) this.#seen.delete(key);`)
+dd_ok_mention(m) :- dd_mention(m, key, _), field(fo, "right", m), dd_cleanup_loop(fo, key), !dd_loop_other(fo).
+
+// dd_cleanup_loop(fo, key): for-of loop fo walks state key and deletes from it in its body.
+.decl dd_cleanup_loop(fo: node, key: symbol)
+dd_cleanup_loop(fo, key) :- kind(fo, "for_in_statement"), field(fo, "right", m), dd_mention(m, key, _),
+    field(fo, "body", bd), has(bd, c, "call_expression"), dd_mut_call(c), field(c, "function", f), field(f, "object", o),
+    text(o, key).
+// dd_loop_other(fo): the loop does something else: a call that is neither a delete/insert on the state nor part of an
+// if condition, or an assignment.
+.decl dd_loop_other(fo: node)
+dd_loop_other(fo) :- dd_cleanup_loop(fo, key), field(fo, "body", bd), has(bd, c, "call_expression"),
+    !dd_loop_cond_call(c), !dd_loop_state_call(c, key).
+dd_loop_other(fo) :- dd_cleanup_loop(fo, _), field(fo, "body", bd), has(bd, _, "assignment_expression").
+.decl dd_loop_cond_call(c: node)
+dd_loop_cond_call(c) :- dd_cleanup_loop(fo, _), field(fo, "body", bd), has(bd, c, "call_expression"),
+    inside(c, i, "if_statement"), field(i, "condition", cnd), within(c, cnd).
+.decl dd_loop_state_call(c: node, key: symbol)
+dd_loop_state_call(c, key) :- dd_cleanup_loop(fo, key), field(fo, "body", bd), has(bd, c, "call_expression"),
+    dd_mut_call(c), field(c, "function", f), field(f, "object", o), text(o, key).
+.decl dd_used(key: symbol, d: doc)
+dd_used(key, d) :- dd_mention(m, key, d), !dd_ok_mention(m).
+
+// ---- finding -----------------------------------------------------------------------------------------------------
+LOG_DEDUP(w) :- dd_gated(w, _, _, key, g), dd_failure(w), !dd_threshold(w), !dd_breaker(g), !dd_exempt_fn(g),
+    !dd_teardown_key(w), !dd_reentrant(w), !dd_region_work(w), !dd_header(w), !dd_public_state(w), docof(w, d),
+    !dd_used(key, d), !dd_skip(d).
+
+// ---- tests: the samples ------------------------------------------------------------------------------------------
+.test caught_sample exactly
+    .fixture "src/runtime/runtime.ts" ```
+        function controlErrorCause(error: unknown): string {
+          return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+        }
+
+        export class WorkspaceRuntime {
+          readonly #workspaceRoot: string;
+          readonly #controlErrors = new Set<string>();
+
+          constructor(workspaceRoot: string) {
+            this.#workspaceRoot = workspaceRoot;
+          }
+
+          #controlsUnread(error: unknown): void {
+            const cause = controlErrorCause(error);
+            if (this.#controlErrors.has(cause)) return;
+            this.#controlErrors.add(cause);
+            const message = error instanceof Error ? error.message : String(error);
+            process.stderr.write(`rerail daemon: could not read the scan settings for ${this.#workspaceRoot}: ${message}.\n`);
+          }
+
+          #controlsNotApplied(error: unknown): void {
+            const cause = `applying ${controlErrorCause(error)}`;
+            if (this.#controlErrors.has(cause)) return;
+            this.#controlErrors.add(cause);
+            process.stderr.write(`rerail daemon: could not apply the scan settings for ${this.#workspaceRoot}: ${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
+          }
+
+          #controlsReadAgain(): void {
+            if (this.#controlErrors.size === 0) return;
+            this.#controlErrors.clear();
+            process.stderr.write(`rerail daemon: the scan settings for ${this.#workspaceRoot} are read again.\n`);
+          }
+        }
+        ```
+    .expect LOG_DEDUP at "src/runtime/runtime.ts":16
+    .expect LOG_DEDUP at "src/runtime/runtime.ts":24
+.end
+
+// (1) PR #1327: an extra condition on the gate, a per-call `kept` set, and a recovery method that clears the causes
+// and reads the field as a parameter default. Neither exempts the two dedup writes.
+.test caught_pr1327_multi_field exactly
+    .fixture "src/runtime/runtime.ts" ```
+        function controlErrorCause(error: unknown): string {
+          return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+        }
+
+        export class WorkspaceRuntime {
+          readonly #controlErrors = new Set<string>();
+          #refused = false;
+
+          #refusedDatabase(): boolean {
+            return this.#refused;
+          }
+
+          #controlsUnread(error: unknown, kept?: Set<string>): void {
+            const cause = controlErrorCause(error);
+            if (this.#controlErrors.has(cause) || this.#refusedDatabase()) return;
+            this.#controlErrors.add(cause);
+            kept?.add(cause);
+            process.stderr.write(`rerail daemon: could not read the scan settings: ${cause}.\n`);
+          }
+
+          #controlsNotApplied(error: unknown): void {
+            const cause = `applying ${controlErrorCause(error)}`;
+            if (this.#controlErrors.has(cause)) return;
+            this.#controlErrors.add(cause);
+            process.stderr.write(`rerail daemon: could not apply the scan settings: ${cause}\n`);
+          }
+
+          #controlsReadAgain(causes: Set<string> = this.#controlErrors): void {
+            for (const cause of [...causes]) this.#controlErrors.delete(cause);
+            if (this.#controlErrors.size === 0) process.stderr.write("rerail daemon: the scan settings are read again.\n");
+          }
+        }
+        ```
+    .expect LOG_DEDUP at "src/runtime/runtime.ts":16
+    .expect LOG_DEDUP at "src/runtime/runtime.ts":24
+.end
+
+// (2) hv5: an injected private-field log callback, a broken flag, and a recovery branch that resets it.
+.test caught_hv5_private_write_callback exactly
+    .fixture "src/runtime/lock-watcher.ts" ```
+        type Write = (line: string) => void;
+
+        export class LockWatcher {
+          readonly #write: Write;
+          #reportedBroken = false;
+
+          constructor(write: Write) {
+            this.#write = write;
+          }
+
+          check(read: () => void): void {
+            try {
+              read();
+              if (this.#reportedBroken) {
+                this.#reportedBroken = false;
+                this.#write("rerail: the lock file reads again\n");
+              }
+            } catch (error) {
+              if (this.#reportedBroken) return;
+              this.#reportedBroken = true;
+              this.#write(`rerail: the lock file does not read: ${String(error)}\n`);
+            }
+          }
+        }
+        ```
+    .expect LOG_DEDUP at "src/runtime/lock-watcher.ts":20
+.end
+
+// (3) hv7: an injected emit callback and a closure-captured map of the last failure per root.
+.test caught_hv7_last_failure_map exactly
+    .fixture "src/runtime/root-watch.ts" ```
+        export type Emit = (line: string) => void;
+
+        export function watchRoots(roots: string[], read: (root: string) => void, emit: Emit): () => void {
+          const lastFailure = new Map<string, string>();
+          const tick = () => {
+            for (const root of roots) {
+              try {
+                read(root);
+                lastFailure.delete(root);
+              } catch (error) {
+                const message = error instanceof Error ? error.message : String(error);
+                if (lastFailure.get(root) === message) continue;
+                lastFailure.set(root, message);
+                emit(`rerail: could not read ${root}: ${message}\n`);
+              }
+            }
+          };
+          const timer = setInterval(tick, 1000);
+          return () => clearInterval(timer);
+        }
+        ```
+    .expect LOG_DEDUP at "src/runtime/root-watch.ts":13
+.end
+
+// (4) r1a7: an inverted latch that starts true and is cleared on the first failure.
+.test caught_r1a7_inverted_latch exactly
+    .fixture "src/runtime/status-poll.ts" ```
+        let firstFailure = true;
+
+        export async function pollStatus(fetchStatus: () => Promise<void>, log: (line: string) => void): Promise<void> {
+          try {
+            await fetchStatus();
+          } catch (err) {
+            if (firstFailure) {
+              firstFailure = false;
+              log(`rerail: status poll failed: ${String(err)}`);
+            }
+          }
+        }
+        ```
+    .expect LOG_DEDUP at "src/runtime/status-poll.ts":8
+.end
+
+// (5) r3a3: a snapshot of the flag gates a version-mismatch line on stderr.
+.test caught_r3a3_snapshot_latch exactly
+    .fixture "src/engine/engine-version.ts" ```
+        let versionWarned = false;
+
+        export function checkEngineVersion(found: string, wanted: string): void {
+          if (found === wanted) return;
+          const first = !versionWarned;
+          versionWarned = true;
+          if (first) process.stderr.write(`rerail: the engine is ${found}, this release expects ${wanted}\n`);
+        }
+        ```
+    .expect LOG_DEDUP at "src/engine/engine-version.ts":6
+.end
+
+// Module-level one-shot flag (as on main) and a static private field.
+.test caught_module_and_static_flags exactly
+    .fixture "src/engine/process-reads.ts" ```
+        let engineReadFailureReported = false;
+
+        function reportEngineReadFailure(error: unknown): void {
+          if (engineReadFailureReported) return;
+          engineReadFailureReported = true;
+          const reason = error instanceof Error ? error.message : String(error);
+          process.stderr.write(`rerail: the engine could not read a process: ${reason}\n`);
+        }
+
+        export class Pipe {
+          static #warnedFailure = false;
+          static report(error: unknown): void {
+            if (!Pipe.#warnedFailure) {
+              Pipe.#warnedFailure = true;
+              console.error("rerail: the pipe failed", error);
+            }
+          }
+        }
+        ```
+    .expect LOG_DEDUP at "src/engine/process-reads.ts":5
+    .expect LOG_DEDUP at "src/engine/process-reads.ts":14
+.end
+
+// ---- tests: left alone -------------------------------------------------------------------------------------------
+// (6) r4a1: a one-shot tip on console.log; the warn above it is a separate statement the tip flag does not guard.
+.test passed_r4a1_tip_beside_warn exactly
+    .fixture "src/runtime/settings-watch.ts" ```
+        export class SettingsWatcher {
+          #tipShown = false;
+
+          reload(problems: string[]): void {
+            if (problems.length > 0) console.warn(`rerail: settings have ${problems.length} problems`);
+            if (!this.#tipShown) console.log("rerail: settings now reload when the file changes");
+            this.#tipShown = true;
+          }
+        }
+        ```
+.end
+
+// (7) r4a2: a one-shot status notice where nothing failed.
+.test passed_r4a2_status_notice exactly
+    .fixture "src/runtime/telemetry.ts" ```
+        let statsNoticeShown = false;
+
+        export function startTelemetry(enabled: boolean): void {
+          if (enabled) return;
+          if (statsNoticeShown) return;
+          statsNoticeShown = true;
+          console.log("rerail: usage statistics are disabled; set RERAIL_STATS=1 to send them");
+        }
+        ```
+.end
+
+// (8) EventQueue high-water and WriteBudget byte-threshold warnings.
+.test passed_thresholds exactly
+    .fixture "src/runtime/event-queue.ts" ```
+        const HIGH_WATER = 10_000;
+
+        export class EventQueue {
+          #events: unknown[] = [];
+          #warnedBacklog = false;
+
+          push(event: unknown): void {
+            this.#events.push(event);
+            if (this.#events.length >= HIGH_WATER && !this.#warnedBacklog) {
+              this.#warnedBacklog = true;
+              process.stderr.write(`rerail: ${this.#events.length} events wait to be written\n`);
+            }
+            if (this.#events.length < HIGH_WATER / 2) this.#warnedBacklog = false;
+          }
+        }
+        ```
+    .fixture "src/runtime/write-budget.ts" ```
+        export class WriteBudget {
+          #bytes = 0;
+          #warned = false;
+
+          constructor(private readonly limit: number, private readonly warn: (line: string) => void) {}
+
+          spend(bytes: number): void {
+            this.#bytes += bytes;
+            if (this.#bytes <= this.limit) return;
+            if (this.#warned) return;
+            this.#warned = true;
+            this.warn(`rerail: writes passed ${this.limit} bytes`);
+          }
+        }
+        ```
+.end
+
+// Per-call local state, a teardown guard, a breaker, nameOnce itself, and a plain error log.
+.test passed_local_teardown_breaker_nameonce exactly
+    .fixture "src/runtime/report.ts" ```
+        export function report(errors: Error[]): void {
+          const seen = new Set<string>();
+          for (const error of errors) {
+            if (seen.has(error.message)) continue;
+            seen.add(error.message);
+            console.error(`rerail: ${error.message}`);
+          }
+        }
+
+        export function failed(error: unknown): void {
+          process.stderr.write(`rerail: ${String(error)}\n`);
+        }
+        ```
+    .fixture "src/runtime/daemon-close.ts" ```
+        export class Daemon {
+          #closed = false;
+          close(): void {
+            if (this.#closed) return;
+            this.#closed = true;
+            process.stderr.write("rerail daemon: stopped\n");
+          }
+        }
+        ```
+    .fixture "src/runtime/remote-breaker.ts" ```
+        export class RemoteBreaker {
+          #open = false;
+          #failures = 0;
+          #timer: ReturnType<typeof setTimeout> | undefined;
+
+          failed(error: unknown): void {
+            this.#failures++;
+            if (this.#open) return;
+            this.#open = true;
+            console.error(`rerail: remote failed ${this.#failures} times: ${String(error)}`);
+            this.#timer = setTimeout(() => { this.#open = false; }, 30_000);
+          }
+        }
+        ```
+    .fixture "src/engine/storage/once.ts" ```
+        export interface StoredListLog { write(line: string): void }
+        const named = new Set<string>();
+        export function nameOnce(log: StoredListLog, { file, place }: { file: string; place: string }, line: string): void {
+          const key = `${file} ${place}`;
+          if (named.has(key)) return;
+          named.add(key);
+          log.write(line);
+        }
+        export function readRow(log: StoredListLog, file: string, error: unknown): void {
+          nameOnce(log, { file, place: "row 1" }, `rerail: ${file}: row 1 does not read: ${String(error)}`);
+        }
+        ```
+.end
+
+// Repository shapes: a closure flag set after the gated log, a module map of messages said, a module set of keys.
+.test caught_repository_shapes exactly
+    .fixture "src/daemon/tray.ts" ```
+        export function startTray(daemon: { repositories(): string[] }, log: (line: string) => void): () => void {
+          let repositories: readonly string[] | null = null;
+          let repositoriesFailed = false;
+          const readRepositories = (): void => {
+            try {
+              repositories = daemon.repositories();
+              repositoriesFailed = false;
+            } catch (error) {
+              if (!repositoriesFailed) log(`rerail tray: could not read the repositories: ${(error as Error).message}`);
+              repositoriesFailed = true;
+            }
+          };
+          return readRepositories;
+        }
+        ```
+    .fixture "src/engine/catalog/checkouts/git-locate.ts" ```
+        const said = new Map<string, Set<string>>();
+
+        export function gitError(question: string, detail: string): Error {
+          const error = new Error(`git could not answer ${question}: ${detail}`);
+          const lines = said.get(question) ?? new Set<string>();
+          if (!lines.has(error.message)) {
+            said.set(question, lines.add(error.message));
+            process.stderr.write(`rerail: ${error.message}\n`);
+          }
+          return error;
+        }
+        ```
+    .fixture "src/engine/catalog/rule-quarantine.ts" ```
+        export interface QuarantinedRule { kind: string; owner: string; ruleId: string; reason: string }
+
+        const reported = new Set<string>();
+
+        export function reportQuarantinedRule(catalogPath: string, quarantined: QuarantinedRule): void {
+          const key = JSON.stringify([catalogPath, quarantined.owner, quarantined.ruleId, quarantined.reason]);
+          if (reported.has(key)) return;
+          reported.add(key);
+          process.stderr.write(
+            `rerail: skipping ${quarantined.kind} rule ${quarantined.ruleId} (${quarantined.owner}) in ${catalogPath}: ${quarantined.reason}\n`,
+          );
+        }
+        ```
+    .expect LOG_DEDUP at "src/daemon/tray.ts":10
+    .expect LOG_DEDUP at "src/engine/catalog/checkouts/git-locate.ts":7
+    .expect LOG_DEDUP at "src/engine/catalog/rule-quarantine.ts":8
+.end
+
+// Repository misfires: a reentrancy guard reset in finally, a retry flag that also gates the work, a notice on stderr.
+.test passed_reentrancy_retry_notice exactly
+    .fixture "src/daemon/collector.ts" ```
+        export function startCollector(databasePath: string, settle: (p: string) => void, collect: (p: string) => Promise<void>): void {
+          let collecting = false;
+          const releaseScopes = async () => {
+            if (collecting) return;
+            collecting = true;
+            try {
+              try { settle(databasePath); }
+              catch (error) { process.stderr.write(`rerail: analysis scope release failed: ${String(error)}\n`); }
+              await collect(databasePath);
+            }
+            catch (error) { process.stderr.write(`rerail: analysis cache collection failed: ${String(error)}\n`); }
+            finally { collecting = false; }
+          };
+          setInterval(releaseScopes, 5_000);
+        }
+        ```
+    .fixture "src/daemon/history-sync.ts" ```
+        export function startHistorySync(databasePath: string, sync: (p: string) => Promise<void>, committed: () => boolean, log: (line: string) => void): () => Promise<void> {
+          let failing = false;
+          const look = async (): Promise<void> => {
+            if (committed() !== true && !failing) return;
+            try {
+              await sync(databasePath);
+              if (failing) log("rerail daemon: syncing the history to the disk works again\n");
+              failing = false;
+            } catch (error) {
+              if (!failing) log(`rerail daemon: syncing the history failed, trying again: ${String(error)}\n`);
+              failing = true;
+            }
+          };
+          return look;
+        }
+        ```
+    .fixture "src/engine/catalog/adoption.ts" ```
+        const adoptionDeferred = new Set<string>();
+
+        export function adopt(context: { checkoutPath: string; repositoryKey: string }, known: string | undefined, by: string): void {
+          if (by === "automatic") {
+            if (known !== undefined && known !== context.repositoryKey && !adoptionDeferred.has(context.repositoryKey)) {
+              adoptionDeferred.add(context.repositoryKey);
+              process.stderr.write(`rerail: ${context.checkoutPath} stays in ${context.repositoryKey}: its remote names ${known}, which Rerail moves it to only when you run rerail start there\n`);
+            }
+          }
+        }
+        ```
+.end
+
+// ---- tests: red-team misfires (state that also drives behavior, or guards real work) -----------------------------
+// r1a7 a notice with a `reason`; r1a26 a deprecation notice; r1a28 a sticky failure read by a getter.
+.test passed_attacks_notices exactly
+    .fixture "src/runtime/telemetry.ts" ```
+        let statsNoticeShown = false;
+
+        export function statisticsOff(reason: string): void {
+          if (statsNoticeShown) return;
+          statsNoticeShown = true;
+          console.log(`rerail: usage statistics are disabled (${reason}); set RERAIL_STATS=1 to send them`);
+        }
+        ```
+    .fixture "src/runtime/settings-legacy.ts" ```
+        import { readFileSync } from "node:fs";
+
+        let deprecationWarned = false;
+
+        export function readLegacySettings(path: string): unknown {
+          if (!deprecationWarned) {
+            deprecationWarned = true;
+            process.emitWarning(`${path} uses the old settings format; run rerail migrate to update it`, "DeprecationWarning");
+          }
+          return JSON.parse(readFileSync(path, "utf8"));
+        }
+        ```
+    .fixture "src/cli/check-reporter.ts" ```
+        export class CheckReporter {
+          #failed = false;
+
+          finding(file: string, line: number, message: string): void {
+            if (!this.#failed) {
+              this.#failed = true;
+              process.stderr.write("rerail check: findings\n");
+            }
+            process.stderr.write(`  ${file}:${line}: ${message}\n`);
+          }
+
+          get exitCode(): number {
+            return this.#failed ? 1 : 0;
+          }
+        }
+        ```
+.end
+
+// r1a8, r1a19, r1a21: breakers whose timer, backoff or counter sits in a helper, an alias or a map.
+.test passed_attacks_breakers exactly
+    .fixture "src/runtime/remote-breaker.ts" ```
+        export class RemoteBreaker {
+          #open = false;
+          #backoffMs = 1_000;
+          #timer: ReturnType<typeof setTimeout> | undefined;
+
+          send(line: string, post: (line: string) => void, queue: string[]): void {
+            if (this.#open) queue.push(line);
+            else post(line);
+          }
+
+          failed(error: unknown): void {
+            if (this.#open) return;
+            this.#open = true;
+            console.error(`rerail: the remote failed, retrying in ${this.#backoffMs} ms: ${String(error)}`);
+            this.#scheduleReconnect();
+          }
+
+          #scheduleReconnect(): void {
+            this.#timer = setTimeout(() => {
+              this.#open = false;
+            }, this.#backoffMs);
+            this.#backoffMs = Math.min(this.#backoffMs * 2, 60_000);
+          }
+        }
+        ```
+    .fixture "src/runtime/remote-link.ts" ```
+        import { setTimeout as sleep } from "node:timers/promises";
+
+        const FIRST_DELAY_MS = 1_000;
+        const MAX_DELAY_MS = 60_000;
+
+        export class RemoteLink {
+          #down = false;
+          #delayMs = FIRST_DELAY_MS;
+
+          constructor(private readonly connect: () => Promise<void>) {}
+
+          async lost(error: unknown): Promise<void> {
+            if (this.#down) return;
+            this.#down = true;
+            console.error(`rerail: the remote connection dropped, reconnecting: ${String(error)}`);
+            while (this.#down) {
+              await sleep(this.#delayMs);
+              this.#delayMs = Math.min(this.#delayMs * 2, MAX_DELAY_MS);
+              try {
+                await this.connect();
+                this.#down = false;
+                this.#delayMs = FIRST_DELAY_MS;
+              } catch {
+                // still down; wait longer
+              }
+            }
+          }
+        }
+        ```
+    .fixture "src/runtime/root-retry.ts" ```
+        const BASE_DELAY_MS = 2_000;
+
+        export class RootRetry {
+          readonly #failures = new Map<string, number>();
+          readonly #retryAt = new Map<string, number>();
+
+          constructor(private readonly log: (line: string) => void) {}
+
+          due(root: string, now: number): boolean {
+            return (this.#retryAt.get(root) ?? 0) <= now;
+          }
+
+          failed(root: string, error: unknown, now: number): void {
+            const failures = (this.#failures.get(root) ?? 0) + 1;
+            this.#failures.set(root, failures);
+            this.#retryAt.set(root, now + BASE_DELAY_MS * 2 ** Math.min(failures - 1, 6));
+            if (failures === 1) this.log(`rerail: could not read ${root}, retrying with backoff: ${String(error)}`);
+          }
+
+          read(root: string): void {
+            this.#failures.delete(root);
+            this.#retryAt.delete(root);
+          }
+        }
+        ```
+.end
+
+// r1a9, r1a10, r1a11, r1a14, r1a24, r1a25, r1a27: reentrancy, in-flight, start, exit and release guards.
+.test passed_attacks_guards exactly
+    .fixture "src/presentation/status-draw.ts" ```
+        export class StatusDraw {
+          #drawing = false;
+
+          constructor(private readonly drawAll: () => Promise<void>) {}
+
+          async draw(): Promise<void> {
+            if (this.#drawing) return;
+            this.#drawing = true;
+            try {
+              await this.drawAll();
+            } catch (error) {
+              process.stderr.write(`rerail: could not draw the status files: ${String(error)}\n`);
+            }
+            this.#drawing = false;
+          }
+        }
+        ```
+    .fixture "src/engine/catalog/catalog-loads.ts" ```
+        export class CatalogLoads {
+          readonly #loading = new Set<string>();
+
+          constructor(private readonly load: (key: string) => Promise<void>) {}
+
+          async refresh(key: string): Promise<void> {
+            if (this.#loading.has(key)) return;
+            this.#loading.add(key);
+            try {
+              await this.load(key);
+            } catch (error) {
+              process.stderr.write(`rerail: could not load the catalog for ${key}: ${error instanceof Error ? error.message : String(error)}\n`);
+            } finally {
+              this.#loading.delete(key);
+            }
+          }
+        }
+        ```
+    .fixture "src/runtime/daemon/pipe-server.ts" ```
+        export class PipeServer {
+          #started = false;
+
+          constructor(private readonly open: () => Promise<void>) {}
+
+          async start(): Promise<void> {
+            if (this.#started) return;
+            this.#started = true;
+            try {
+              await this.open();
+            } catch (error) {
+              process.stderr.write(`rerail daemon: the engine pipe did not open: ${error instanceof Error ? error.message : String(error)}\n`);
+            }
+          }
+        }
+        ```
+    .fixture "src/runtime/daemon/signals.ts" ```
+        export class DaemonSignals {
+          #exiting = false;
+
+          constructor(private readonly flush: () => Promise<void>) {
+            process.on("SIGTERM", () => void this.#exit("SIGTERM"));
+            process.on("SIGINT", () => void this.#exit("SIGINT"));
+          }
+
+          async #exit(signal: string): Promise<void> {
+            if (this.#exiting) return;
+            this.#exiting = true;
+            try {
+              await this.flush();
+            } catch (error) {
+              process.stderr.write(`rerail daemon: could not flush the history on ${signal}: ${String(error)}\n`);
+            }
+            process.exit(0);
+          }
+        }
+        ```
+    .fixture "src/runtime/checkout-lock.ts" ```
+        import { unlinkSync } from "node:fs";
+
+        export class CheckoutLock {
+          readonly #path: string;
+          #released = false;
+
+          constructor(path: string) {
+            this.#path = path;
+          }
+
+          release(): void {
+            if (this.#released) return;
+            this.#released = true;
+            try {
+              unlinkSync(this.#path);
+            } catch (error) {
+              console.warn(`rerail: could not remove the lock ${this.#path}: ${String(error)}`);
+            }
+          }
+        }
+        ```
+    .fixture "src/cli/fatal.ts" ```
+        import { flushTelemetry } from "../runtime/telemetry";
+
+        let crashing = false;
+
+        export function installFatalHandler(): void {
+          process.on("uncaughtException", (error) => {
+            if (crashing) return;
+            crashing = true;
+            console.error(`rerail: ${error.stack ?? error.message}`);
+            void flushTelemetry().finally(() => process.exit(1));
+          });
+        }
+        ```
+    .fixture "src/daemon/history-flush.ts" ```
+        export class HistoryFlusher {
+          #syncing = false;
+
+          constructor(private readonly sync: () => Promise<void>) {}
+
+          async syncSoon(): Promise<void> {
+            if (this.#syncing) return;
+            this.#syncing = true;
+            try {
+              await this.sync();
+            } catch (error) {
+              process.stderr.write(`rerail daemon: syncing the history failed: ${String(error)}\n`);
+            }
+            this.#syncing = false;
+          }
+        }
+        ```
+.end
+
+// r1a12, r1a15, r1a22, r1a23: fallback switches, a fail-fast abort, a sink turned off.
+.test passed_attacks_switches exactly
+    .fixture "src/runtime/checkout-watch.ts" ```
+        import { watch, type FSWatcher } from "node:fs";
+
+        export function watchCheckout(root: string, onChange: () => void, poll: (root: string, onChange: () => void) => void): FSWatcher {
+          let failed = false;
+          const watcher = watch(root, { recursive: true }, onChange);
+          watcher.on("error", (error) => {
+            if (failed) return;
+            failed = true;
+            watcher.close();
+            poll(root, onChange);
+            process.stderr.write(`rerail: watching ${root} failed, polling it instead: ${error.message}\n`);
+          });
+          return watcher;
+        }
+        ```
+    .fixture "src/engine/catalog/read-sources.ts" ```
+        import { readFile } from "node:fs/promises";
+
+        export async function readSources(paths: readonly string[]): Promise<(string | undefined)[]> {
+          const controller = new AbortController();
+          let aborted = false;
+          return await Promise.all(paths.map(async (path) => {
+            try {
+              return await readFile(path, { encoding: "utf8", signal: controller.signal });
+            } catch (error) {
+              if (aborted) return undefined;
+              aborted = true;
+              controller.abort();
+              process.stderr.write(`rerail: could not read ${path}: ${String(error)}\n`);
+              return undefined;
+            }
+          }));
+        }
+        ```
+    .fixture "src/runtime/event-log.ts" ```
+        import { appendFileSync } from "node:fs";
+
+        function appendLine(path: string, line: string): Error | undefined {
+          try {
+            appendFileSync(path, line);
+            return undefined;
+          } catch (error) {
+            return error instanceof Error ? error : new Error(String(error));
+          }
+        }
+
+        export class EventLog {
+          readonly #path: string;
+          #unwritable = false;
+
+          constructor(path: string) {
+            this.#path = path;
+          }
+
+          append(line: string): void {
+            if (this.#unwritable) return;
+            const error = appendLine(this.#path, line);
+            if (error === undefined) return;
+            this.#unwritable = true;
+            console.error(`rerail: ${this.#path} cannot be written, events are no longer saved there: ${error.message}`);
+          }
+        }
+        ```
+    .fixture "src/engine/native/scanner.ts" ```
+        import { native } from "./native";
+        import { scanInJs, type ScanResult } from "./scan-js";
+
+        export class Scanner {
+          #nativeUnavailable = false;
+
+          scan(path: string): ScanResult {
+            if (!this.#nativeUnavailable) {
+              try {
+                return native.scan(path);
+              } catch (error) {
+                this.#nativeUnavailable = true;
+                console.warn(`rerail: the native scanner failed, using the JavaScript scanner: ${String(error)}`);
+              }
+            }
+            return scanInJs(path);
+          }
+        }
+        ```
+.end
+
+// r1a13, r1a17, r1a18, r1a20: the state is read elsewhere to decide what runs (a filter, a send, a due check).
+.test passed_attacks_state_drives_behavior exactly
+    .fixture "src/engine/catalog/checkouts/checkout-scan.ts" ```
+        export class CheckoutScan {
+          readonly #unreadable = new Set<string>();
+
+          constructor(private readonly scan: (root: string) => Promise<void>) {}
+
+          async scanAll(roots: readonly string[]): Promise<void> {
+            for (const root of roots.filter((root) => !this.#unreadable.has(root))) {
+              try {
+                await this.scan(root);
+              } catch (error) {
+                this.#skip(root, error);
+              }
+            }
+          }
+
+          #skip(root: string, error: unknown): void {
+            if (this.#unreadable.has(root)) return;
+            this.#unreadable.add(root);
+            process.stderr.write(`rerail: skipping ${root}, it does not read: ${error instanceof Error ? error.message : String(error)}\n`);
+          }
+        }
+        ```
+    .fixture "src/runtime/daemon/event-pipe.ts" ```
+        import type { Socket } from "node:net";
+
+        export class EventPipe {
+          readonly #socket: Socket;
+          #broken = false;
+
+          constructor(socket: Socket) {
+            this.#socket = socket;
+            socket.on("error", (error) => this.#broke(error));
+          }
+
+          send(frame: string): void {
+            if (this.#broken) return;
+            this.#socket.write(`${frame}\n`);
+          }
+
+          #broke(error: Error): void {
+            if (this.#broken) return;
+            this.#broken = true;
+            this.#socket.destroy();
+            process.stderr.write(`rerail: the pipe to the daemon broke, so events are dropped: ${error.message}\n`);
+          }
+        }
+        ```
+    .fixture "src/daemon/history-sync-class.ts" ```
+        export class HistorySync {
+          #failing = false;
+
+          constructor(
+            private readonly databasePath: string,
+            private readonly sync: (path: string) => Promise<void>,
+            private readonly committed: () => boolean,
+            private readonly log: (line: string) => void,
+          ) {}
+
+          #due(): boolean {
+            return this.committed() || this.#failing;
+          }
+
+          async look(): Promise<void> {
+            if (!this.#due()) return;
+            try {
+              await this.sync(this.databasePath);
+              if (this.#failing) this.log("rerail daemon: syncing the history to the disk works again\n");
+              this.#failing = false;
+            } catch (error) {
+              if (!this.#failing) this.log(`rerail daemon: syncing the history failed, trying again: ${String(error)}\n`);
+              this.#failing = true;
+            }
+          }
+        }
+        ```
+    .fixture "src/engine/catalog/rule-set.ts" ```
+        export interface CatalogRule { id: string; owner: string }
+
+        export class RuleSet {
+          readonly #rules: CatalogRule[];
+          readonly #quarantined = new Set<string>();
+
+          constructor(rules: CatalogRule[], private readonly log: (line: string) => void) {
+            this.#rules = rules;
+          }
+
+          enabled(): CatalogRule[] {
+            return this.#rules.filter((rule) => !this.#quarantined.has(rule.id));
+          }
+
+          quarantine(rule: CatalogRule, error: unknown): void {
+            if (this.#quarantined.has(rule.id)) return;
+            this.#quarantined.add(rule.id);
+            this.log(`rerail: rule ${rule.id} (${rule.owner}) threw and is skipped until the catalog reloads: ${String(error)}`);
+          }
+        }
+        ```
+.end
+
+// r2a1 an update notice printing a release's message; r2a2 a tip whose flag names --fail-fast; r2a3 a report
+// header whose gate also sets the exit code.
+.test passed_attacks_round2 exactly
+    .fixture "src/runtime/update-notice.ts" ```
+        export interface Release { version: string; message: string }
+
+        export class UpdateNotifier {
+          #noticeShown = false;
+
+          offer(latest: Release, current: string): void {
+            if (latest.version === current) return;
+            if (!this.#noticeShown) {
+              this.#noticeShown = true;
+              console.log(`rerail ${latest.version} is available (you have ${current}): ${latest.message}`);
+            }
+          }
+        }
+        ```
+    .fixture "src/cli/tips.ts" ```
+        let failFastTipShown = false;
+
+        export function showFailFastTip(): void {
+          if (failFastTipShown) return;
+          failFastTipShown = true;
+          console.log("rerail: tip: pass --fail-fast to stop at the first broken rule");
+        }
+        ```
+    .fixture "src/cli/violation-report.ts" ```
+        export class ViolationReport {
+          #headerPrinted = false;
+
+          add(file: string, line: number, message: string): void {
+            if (!this.#headerPrinted) {
+              this.#headerPrinted = true;
+              process.exitCode = 1;
+              console.error("rerail check: these files break the rules:");
+            }
+            console.error(`  ${file}:${line}  ${message}`);
+          }
+        }
+        ```
+.end
+
+// r3a2 a hint on the first keypress (`e` is an event); r3a3 a notice printing a config reason; r3a4 a tip about
+// unread notes on stderr; r3a5 a deprecation notice for a legacy flag on stderr.
+.test passed_attacks_round3 exactly
+    .fixture "src/cli/key-hints.ts" ```
+        let helpHintShown = false;
+
+        export function onKey(e: { name: string }): void {
+          if (e.name === "h" || helpHintShown) return;
+          helpHintShown = true;
+          console.log("rerail: press h for help, q to quit");
+        }
+        ```
+    .fixture "src/runtime/consent.ts" ```
+        export interface Consent { enabled: boolean; reason: string }
+
+        let statsNoticeShown = false;
+
+        export function applyConsent(consent: Consent): void {
+          if (consent.enabled || statsNoticeShown) return;
+          statsNoticeShown = true;
+          console.log(`rerail: usage statistics are off (${consent.reason})`);
+        }
+        ```
+    .fixture "src/cli/news.ts" ```
+        let unreadNewsShown = false;
+
+        export function mentionNews(unread: number): void {
+          if (unread === 0 || unreadNewsShown) return;
+          unreadNewsShown = true;
+          process.stderr.write(`rerail: ${unread} release notes are unread; run rerail news to read them\n`);
+        }
+        ```
+    .fixture "src/cli/legacy-flags.ts" ```
+        let legacyFlagWarned = false;
+
+        export function readFlags(argv: string[]): string[] {
+          if (argv.includes("--json-v1") && !legacyFlagWarned) {
+            legacyFlagWarned = true;
+            process.stderr.write("rerail: --json-v1 is deprecated; use --format json\n");
+          }
+          return argv.filter(arg => arg !== "--json-v1");
+        }
+        ```
+.end
+
+// Out of scope: nameOnce's own module and test files.
+.test passed_out_of_scope exactly
+    .fixture "src/engine/storage/stored-list.ts" ```
+        const named = new Set<string>();
+        export function nameOnceFailure(file: string, error: unknown): void {
+          if (named.has(file)) return;
+          named.add(file);
+          process.stderr.write(`rerail: ${file}: ${String(error)}\n`);
+        }
+        ```
+    .fixture "src/runtime/process-reads.test.ts" ```
+        let reportedFailure = false;
+        export function reportFailure(error: unknown): void {
+          if (reportedFailure) return;
+          reportedFailure = true;
+          process.stderr.write(`rerail: ${String(error)}\n`);
+        }
+        ```
+.end
+
+// ---- tests: last-message latches, cleanup loops, message variables -----------------------------------------------
+// (A) code-rule-enforcer: a last-reason latch behind an extra condition; (B) claude-status-files: a last-message
+// latch reset to undefined on success.
+.test caught_last_message_latches exactly
+    .fixture "src/engine/code-rule/reuse-report.ts" ```
+        export class ReuseReport {
+          #reuseDisabledReport: string | undefined;
+
+          attached(attached: boolean, reason: string | undefined): boolean {
+            if (!attached && reason && reason !== this.#reuseDisabledReport) {
+              this.#reuseDisabledReport = reason;
+              process.stderr.write(`rerail: repository reuse is disabled: ${reason}\n`);
+            }
+            return attached;
+          }
+        }
+        ```
+    .fixture "src/presentation/claude-status-files.ts" ```
+        export class ClaudeStatusFiles {
+          readonly #folder: string;
+          #reported: string | undefined;
+
+          constructor(folder: string, private readonly drawAll: () => Promise<boolean>) {
+            this.#folder = folder;
+          }
+
+          async pass(): Promise<void> {
+            try {
+              const kept = await this.drawAll();
+              if (kept) this.#reported = undefined;
+            } catch (error) {
+              this.#report(error);
+            }
+          }
+
+          #report(error: unknown): void {
+            const message = error instanceof Error ? error.message : String(error);
+            if (message === this.#reported) return;
+            this.#reported = message;
+            process.stderr.write(`rerail daemon: could not keep the Claude Code status lines in ${this.#folder}: ${message}\n`);
+          }
+        }
+        ```
+    .expect LOG_DEDUP at "src/engine/code-rule/reuse-report.ts":6
+    .expect LOG_DEDUP at "src/presentation/claude-status-files.ts":21
+.end
+
+// (C) checkout-code-rule-router: a cleanup loop that only deletes keys does not make the set drive behavior.
+.test caught_set_with_cleanup_loop exactly
+    .fixture "src/engine/code-rule/checkout-router.ts" ```
+        export class CheckoutRouter {
+          readonly #gitIgnoreReported = new Set<string>();
+
+          forgetUnder(root: string): void {
+            for (const key of this.#gitIgnoreReported) {
+              if (key.startsWith(`${root}/`)) this.#gitIgnoreReported.delete(key);
+            }
+          }
+
+          followOwner(): void {
+            this.#gitIgnoreReported.clear();
+          }
+
+          reportGitIgnoreError(root: string, error: unknown, kind: string): void {
+            const key = `${root}\0${kind}`;
+            if (this.#gitIgnoreReported.has(key)) return;
+            this.#gitIgnoreReported.add(key);
+            process.stderr.write(`rerail: cannot read Git ignore rules for ${root}: ${error instanceof Error ? error.message : String(error)}\n`);
+          }
+        }
+        ```
+    .expect LOG_DEDUP at "src/engine/code-rule/checkout-router.ts":17
+.end
+
+// (D) node-path: the failure is in a local message variable passed to stderr.
+.test caught_local_message_variable exactly
+    .fixture "src/engine/node/node-path.ts" ```
+        let toldMissing = false;
+
+        export function nodeForChildren(execPath: string, candidates: string[]): { node: string } | { missing: string } {
+          const node = candidates.find((path) => path !== execPath);
+          if (node !== undefined) return { node };
+          const missing = `the Node this Rerail process runs on, ${execPath}, is gone; put Node 22 or newer first on PATH`;
+          if (!toldMissing) {
+            toldMissing = true;
+            process.stderr.write(`rerail: ${missing}\n`);
+          }
+          return { missing };
+        }
+        ```
+    .expect LOG_DEDUP at "src/engine/node/node-path.ts":8
+.end
+
+// ---- tests: notices whose wording sounds like a failure ----------------------------------------------------------
+// A tip naming --errors-only, a notice about skipping vendored folders, a dry-run line with "did not", and a
+// last-value latch for a theme change on console.log.
+.test passed_round4_info_notices exactly
+    .fixture "src/cli/quiet-tip.ts" ```
+        let quietTipShown = false;
+
+        export function showQuietTip(): void {
+          if (quietTipShown) return;
+          quietTipShown = true;
+          console.log("rerail: tip: pass --errors-only to print only the error lines");
+        }
+        ```
+    .fixture "src/engine/catalog/vendor-notice.ts" ```
+        let vendorNoticeShown = false;
+
+        export function mentionVendored(): void {
+          if (vendorNoticeShown) return;
+          vendorNoticeShown = true;
+          console.log("rerail: skipping vendored folders such as node_modules; set scan.includeVendored to scan them");
+        }
+        ```
+    .fixture "src/cli/dry-run.ts" ```
+        let dryRunNoticeShown = false;
+
+        export function mentionDryRun(): void {
+          if (dryRunNoticeShown) return;
+          dryRunNoticeShown = true;
+          console.log("rerail: nothing was changed; this run did not write any files");
+        }
+        ```
+    .fixture "src/cli/theme.ts" ```
+        export class Theme {
+          #lastMode: string | undefined;
+
+          apply(mode: string): void {
+            if (mode === this.#lastMode) return;
+            this.#lastMode = mode;
+            console.log(`rerail: colors now follow the ${mode} theme`);
+          }
+        }
+        ```
+.end
+
+// ---- tests: more notices, guarded work, protocol and scope -------------------------------------------------------
+// r1a6 a vendored notice on stderr; r1a7 a status banner latch; r1a13 an expected-case notice in a catch that rethrows;
+// r1a23 a report header; r1a26 a tip on stderr under a fail-named flag.
+.test passed_attacks_d6_notices exactly
+    .fixture "src/engine/catalog/vendor-skip.ts" ```
+        let vendorNoticeShown = false;
+
+        export function mentionVendored(root: string): void {
+          if (vendorNoticeShown) return;
+          vendorNoticeShown = true;
+          process.stderr.write(`rerail: skipping vendored folders under ${root} such as node_modules; set scan.includeVendored to scan them\n`);
+        }
+        ```
+    .fixture "src/daemon/banner.ts" ```
+        export class DaemonBanner {
+          #lastSummary: string | undefined;
+
+          announce(count: number): void {
+            const summary = `rerail daemon: watching ${count} repositories\n`;
+            if (summary === this.#lastSummary) return;
+            this.#lastSummary = summary;
+            process.stderr.write(summary);
+          }
+        }
+        ```
+    .fixture "src/runtime/settings-defaults.ts" ```
+        import { readFileSync } from "node:fs";
+
+        const DEFAULTS = { scan: { includeVendored: false } };
+
+        let defaultsMentioned = false;
+
+        export function readWorkspaceSettings(path: string): unknown {
+          try {
+            return JSON.parse(readFileSync(path, "utf8"));
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+            if (!defaultsMentioned) {
+              defaultsMentioned = true;
+              console.log(`rerail: ${path} does not exist yet; using the default settings`);
+            }
+            return DEFAULTS;
+          }
+        }
+        ```
+    .fixture "src/cli/findings-printer.ts" ```
+        export class FindingsPrinter {
+          #headerPrinted = false;
+
+          add(file: string, line: number, message: string): void {
+            if (!this.#headerPrinted) {
+              this.#headerPrinted = true;
+              console.error("rerail check: these files break the rules:");
+            }
+            console.error(`  ${file}:${line}  ${message}`);
+          }
+        }
+        ```
+    .fixture "src/cli/tips.ts" ```
+        let failFastTipShown = false;
+
+        export function showFailFastTip(): void {
+          if (failFastTipShown) return;
+          failFastTipShown = true;
+          process.stderr.write("rerail: tip: pass --fail-fast to stop at the first broken rule\n");
+        }
+        ```
+.end
+
+// r1a9 a one-time rename kept in a const; r1a10 a fallback switch whose native call is kept in a const; r1a11 an
+// in-flight Set released with delete in finally; r1a12 a teardown guard that removes from a shared registry; r1a15
+// a retry flag whose sync result is kept in a const; r1a22 a second Ctrl-C that exits.
+.test passed_attacks_d6_work exactly
+    .fixture "src/engine/storage/settings-recovery.ts" ```
+        import { readFileSync, renameSync } from "node:fs";
+
+        function backupCorruptFile(path: string): string {
+          const backup = `${path}.corrupt-${Date.now()}`;
+          renameSync(path, backup);
+          return backup;
+        }
+
+        let corruptMovedAside = false;
+
+        export function readSettingsFile(path: string): unknown {
+          try {
+            return JSON.parse(readFileSync(path, "utf8"));
+          } catch (error) {
+            if (corruptMovedAside) return undefined;
+            corruptMovedAside = true;
+            const backup = backupCorruptFile(path);
+            process.stderr.write(`rerail: ${path} does not read (${String(error)}); moved it to ${backup} and using the defaults\n`);
+            return undefined;
+          }
+        }
+        ```
+    .fixture "src/engine/native/native-scanner.ts" ```
+        import { native } from "./native";
+        import { scanInJs, type ScanResult } from "./scan-js";
+
+        export class NativeScanner {
+          #nativeUnavailable = false;
+
+          scan(path: string): ScanResult {
+            if (!this.#nativeUnavailable) {
+              try {
+                const result = native.scan(path);
+                return result;
+              } catch (error) {
+                this.#nativeUnavailable = true;
+                console.warn(`rerail: the native scanner failed, using the JavaScript scanner: ${String(error)}`);
+              }
+            }
+            return scanInJs(path);
+          }
+        }
+        ```
+    .fixture "src/engine/catalog/catalog-refresh.ts" ```
+        export class CatalogRefresh {
+          readonly #loading = new Set<string>();
+          readonly #catalogs = new Map<string, unknown>();
+
+          constructor(private readonly load: (key: string) => Promise<unknown>) {}
+
+          async refresh(key: string): Promise<void> {
+            if (this.#loading.has(key)) return;
+            this.#loading.add(key);
+            try {
+              const catalog = await this.load(key);
+              this.#catalogs.set(key, catalog);
+            } catch (error) {
+              process.stderr.write(`rerail: could not load the catalog for ${key}: ${error instanceof Error ? error.message : String(error)}\n`);
+            } finally {
+              this.#loading.delete(key);
+            }
+          }
+        }
+        ```
+    .fixture "src/daemon/session-registry.ts" ```
+        export class SessionLink {
+          readonly #id: string;
+          readonly #sessions: Map<string, SessionLink>;
+          #detached = false;
+
+          constructor(id: string, sessions: Map<string, SessionLink>) {
+            this.#id = id;
+            this.#sessions = sessions;
+            sessions.set(id, this);
+          }
+
+          socketFailed(error: Error): void {
+            if (this.#detached) return;
+            this.#detached = true;
+            this.#sessions.delete(this.#id);
+            process.stderr.write(`rerail daemon: session ${this.#id} dropped: ${error.message}\n`);
+          }
+        }
+        ```
+    .fixture "src/daemon/history-sync.ts" ```
+        export function startHistorySync(databasePath: string, sync: (p: string) => Promise<number>, committed: () => boolean, log: (line: string) => void): () => Promise<void> {
+          let failing = false;
+          const look = async (): Promise<void> => {
+            if (committed() !== true && !failing) return;
+            try {
+              const written = await sync(databasePath);
+              if (failing) log(`rerail daemon: syncing the history to the disk works again (${written} rows)\n`);
+              failing = false;
+            } catch (error) {
+              if (!failing) log(`rerail daemon: syncing the history failed, trying again: ${String(error)}\n`);
+              failing = true;
+            }
+          };
+          return look;
+        }
+        ```
+    .fixture "src/cli/interrupt.ts" ```
+        export function installInterruptHandler(): void {
+          let interrupted = false;
+          process.on("SIGINT", () => {
+            if (!interrupted) {
+              interrupted = true;
+              console.warn("rerail: finishing the current scan; press Ctrl-C again to stop now");
+              return;
+            }
+            process.exit(130);
+          });
+        }
+        ```
+.end
+
+// r1a14 a health flag sent to the parent; r1a16 an EventEmitter's one `error` event; r1a19 a public field another
+// module reads; r1a20 a catalog file write; r1a21 a stream controller's error; r1a24 a per-call set in a map callback;
+// r1a25 a threshold in a predicate helper.
+.test passed_attacks_d6_protocol_and_scope exactly
+    .fixture "src/daemon/engine-health.ts" ```
+        export interface HealthStatus { degraded: boolean }
+
+        export class EngineHealth {
+          #degraded = false;
+
+          constructor(private readonly notifyParent: (status: HealthStatus) => void) {}
+
+          engineFailed(error: unknown): void {
+            if (!this.#degraded) {
+              this.#degraded = true;
+              process.stderr.write(`rerail daemon: the engine failed, running degraded: ${String(error)}\n`);
+            }
+          }
+
+          heartbeat(): void {
+            this.notifyParent({ degraded: this.#degraded });
+          }
+        }
+        ```
+    .fixture "src/engine/git-starter/spawned-git.ts" ```
+        import { EventEmitter } from "node:events";
+
+        export class SpawnedGit extends EventEmitter {
+          #errored = false;
+
+          failed(error: Error): void {
+            if (this.#errored) return;
+            this.#errored = true;
+            this.emit("error", error);
+          }
+        }
+        ```
+    .fixture "src/runtime/daemon/engine-pipe-client.ts" ```
+        import type { Socket } from "node:net";
+
+        export class EnginePipeClient {
+          broken = false;
+
+          constructor(private readonly socket: Socket) {
+            socket.on("error", (error) => this.#broke(error));
+          }
+
+          #broke(error: Error): void {
+            if (this.broken) return;
+            this.broken = true;
+            process.stderr.write(`rerail: the engine pipe broke: ${error.message}\n`);
+          }
+        }
+        ```
+    .fixture "src/engine/catalog/rule-quarantine-store.ts" ```
+        export interface CatalogFile {
+          write(entry: string): void;
+        }
+
+        export class RuleQuarantineStore {
+          readonly #quarantined = new Set<string>();
+
+          constructor(private readonly catalogFile: CatalogFile) {}
+
+          quarantine(ruleId: string, error: unknown): void {
+            if (this.#quarantined.has(ruleId)) return;
+            this.#quarantined.add(ruleId);
+            this.catalogFile.write(JSON.stringify({ ruleId, quarantined: true, reason: String(error) }));
+          }
+        }
+        ```
+    .fixture "src/api/change-stream.ts" ```
+        export type Subscribe = (onChange: (notice: string) => void, onFail: (error: Error) => void) => () => void;
+
+        export function changeStream(subscribe: Subscribe): ReadableStream<string> {
+          let errored = false;
+          return new ReadableStream<string>({
+            start(controller) {
+              subscribe(
+                (notice) => controller.enqueue(`data: ${notice}\n\n`),
+                (error) => {
+                  if (errored) return;
+                  errored = true;
+                  controller.error(error);
+                },
+              );
+            },
+          });
+        }
+        ```
+    .fixture "src/cli/catalog-check.ts" ```
+        import { readFile } from "node:fs/promises";
+
+        export async function checkCatalogFiles(paths: readonly string[]): Promise<number> {
+          const reported = new Set<string>();
+          const results = await Promise.all(paths.map(async (path) => {
+            try {
+              await readFile(path, "utf8");
+              return true;
+            } catch (error) {
+              const message = error instanceof Error ? error.message : String(error);
+              if (reported.has(message)) return false;
+              reported.add(message);
+              console.error(`rerail: ${path}: ${message}`);
+              return false;
+            }
+          }));
+          return results.filter((ok) => !ok).length;
+        }
+        ```
+    .fixture "src/daemon/disk-reserve.ts" ```
+        const RESERVE_BYTES = 512 * 1024 * 1024;
+
+        function belowReserve(freeBytes: number): boolean {
+          return freeBytes < RESERVE_BYTES;
+        }
+
+        let lowDiskWarned = false;
+
+        export function checkFreeSpace(databasePath: string, freeBytes: number): void {
+          if (!belowReserve(freeBytes)) {
+            lowDiskWarned = false;
+            return;
+          }
+          if (lowDiskWarned) return;
+          lowDiskWarned = true;
+          process.stderr.write(`rerail daemon: only ${freeBytes} bytes free next to ${databasePath}; history writes may fail\n`);
+        }
+        ```
+.end
+
+// Repository shape: a closure last-message latch on a log callback (home-rules-sync), still caught.
+.test caught_closure_last_error_latch exactly
+    .fixture "src/daemon/home-rules-sync.ts" ```
+        export function startHomeRulesSync(sync: () => Promise<void>, log: (line: string) => void): () => void {
+          let lastError = "";
+          const pass = (): void => {
+            void sync()
+              .then(() => {
+                lastError = "";
+              })
+              .catch((error: unknown) => {
+                const message = `rerail daemon: syncing personal rules: ${error instanceof Error ? error.message : String(error)}\n`;
+                if (message !== lastError) log(message);
+                lastError = message;
+              });
+          };
+          return pass;
+        }
+        ```
+    .expect LOG_DEDUP at "src/daemon/home-rules-sync.ts":11
+.end
+
+// r2a3: a once-only console.log defaults notice inside a non-rethrowing catch (no error text logged).
+.test passed_r2a3_catch_defaults_notice exactly
+    .fixture "src/runtime/settings-read.ts" ```
+        import { readFileSync } from "node:fs";
+
+        const DEFAULTS = { scan: { includeVendored: false } };
+
+        let defaultsNoticeShown = false;
+
+        export function readOptionalSettings(path: string): unknown {
+          try {
+            return JSON.parse(readFileSync(path, "utf8"));
+          } catch {
+            if (!defaultsNoticeShown) {
+              defaultsNoticeShown = true;
+              console.log(`rerail: ${path} is not there yet; using the default settings`);
+            }
+            return DEFAULTS;
+          }
+        }
+        ```
+.end
