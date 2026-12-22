@@ -18,7 +18,7 @@ import { defaultRerailDatabasePath } from "../../../src/engine/storage/database.
 import { SqliteAuditStore } from "../../../src/engine/audit/audit-store.js";
 import type { CodeRuleEdit, SteerMetadata } from "../../../src/engine/code-rule/code-rule.js";
 import type { CodeRuleDslCatalog, RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
-import { AUDIT_MAX_SOURCE_BYTES, MAX_SOURCE_BYTES, modulePath, NativeCodeRuleEnforcer } from "../../../src/engine/code-rule/code-rule-enforcer.js";
+import { AUDIT_MAX_SOURCE_BYTES, MAX_PENDING_BYTES, MAX_SOURCE_BYTES, modulePath, NativeCodeRuleEnforcer } from "../../../src/engine/code-rule/code-rule-enforcer.js";
 import { SOURCE_LANGUAGES } from "../../../src/engine/code-rule/code-rule-languages.js";
 import * as generatedLines from "../../../src/engine/code-rule/edit-findings/generated-lines.js";
 import { bundledCodeRuleDslDirectory } from "../../../src/engine/code-rule/code-rule-compile.js";
@@ -1438,7 +1438,8 @@ describe("mechanical code rule regressions", () => {
       });
       await enforcer.settle();
       drops.drop(requestSteer.mock.calls[0]![3], 2);
-      await writeFile(join(root, path), "x".repeat(9 * 1024 * 1024));
+      // A text past the bound the enforcer keeps in memory goes to the spool.
+      await writeFile(join(root, path), "x".repeat(MAX_PENDING_BYTES + 1));
       vi.mocked(writeFile).mockRejectedValueOnce(new Error("spool full"));
       enforcer.turnEnded();
       await enforcer.settle();
@@ -1449,7 +1450,10 @@ describe("mechanical code rule regressions", () => {
       expect(requestSteer.mock.calls.map(call => call[3])).toMatchObject([
         { revision: 1 }, { revision: 2, scope: [path], generatedEdit: { violations: [{ ruleId: "test:needle", path, span: { startLine: 1 } }] } },
       ]);
-    } finally { await enforcer.close(); }
+    } finally {
+      vi.mocked(writeFile).mockReset();
+      await enforcer.close();
+    }
   });
 
   // A check of several where one log edit's stored text cannot be loaded: that edit alone fails, as `#check` fails it,
@@ -2194,7 +2198,7 @@ describe("mechanical code rule regressions", () => {
     try {
       await enforcer.openWorkspace("unknown-overtaken");
       // A large preimage puts the first edit on disk. Fail its read when the next write overtakes it.
-      const before = missing === "stored edit" ? { previousText: "x".repeat(9 * 1024 * 1024) } : { previousReadError: "Source changed outside a tool" };
+      const before = missing === "stored edit" ? { previousText: "x".repeat(MAX_PENDING_BYTES + 1) } : { previousReadError: "Source changed outside a tool" };
       const written = "NEEDLE\nsafe()\n";
       await enforcer.auditGeneratedEdits("unknown-overtaken", {
         revision: 1, checkpoints: ["edit"], edits: [{ path: "api/shell.py", language: "python", ...before, generatedText: written }],
@@ -2207,6 +2211,7 @@ describe("mechanical code rule regressions", () => {
       const shell = [...audits.values()].filter(audit => audit.paths.includes("api/shell.py"));
       expect(shell.map(audit => [audit.revision, audit.result?.status, audit.result?.violations?.length])).toEqual([[1, "superseded", 0], [2, "completed", 1]]);
     } finally {
+      vi.mocked(readFile).mockReset();
       await enforcer.close();
     }
   });

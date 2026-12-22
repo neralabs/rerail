@@ -654,7 +654,7 @@ describe("RerailLocalChecks", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(results).toMatchObject([
       { status: "interrupted" },
-      { status: "failed", failures: [{ code: "adapter-error", message: expect.stringContaining("pool rejected the check") }] },
+      { status: "failed", failures: [{ code: "adapter-error", message: "The .rerail check failed unexpectedly: pool rejected the check" }] },
     ]);
     await checks.turnEnded();
     await vi.advanceTimersByTimeAsync(0);

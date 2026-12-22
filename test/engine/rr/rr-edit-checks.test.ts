@@ -826,7 +826,7 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
       const checking = fake.check(1, written("a.py", "assert a\n", ""));
       expect(await checking.catch((error: unknown) => error)).toBeUndefined();
       await settled(() => expect(fake.runs).toHaveLength(1));
-      expect(fake.finished[0]).toMatchObject({ status: "failed", failures: [{ code: "adapter-error", message: expect.stringContaining(error.message) }] });
+      expect(fake.finished[0]).toMatchObject({ status: "failed", failures: [{ code: "adapter-error", message: "The .rerail check failed unexpectedly: check unavailable" }] });
       fake.runs[0]!(completed([finding("rr-sample-assert", "a.py", 0, 0, 8)]));
       await settled(() => expect(fake.steers).toHaveLength(1));
       const violations = [{ ruleId: "rr-sample-assert", path: "a.py", span: { startLine: 0 } }];

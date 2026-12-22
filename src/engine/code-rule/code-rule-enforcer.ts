@@ -81,7 +81,8 @@ export { SOURCE_LANGUAGES };
 
 /** The largest source file the repository walk reads. */
 export const MAX_SOURCE_BYTES = 32_000_000;
-const MAX_PENDING_BYTES = 8 * 1024 * 1024;
+/** The most bytes of edit text the enforcer keeps in memory for its checks; an edit past it is kept in a spool file. */
+export const MAX_PENDING_BYTES = 8 * 1024 * 1024;
 const AUDIT_BATCH_FILES = 32;
 const AUDIT_CHUNK_BYTES = 1024 * 1024;
 const AUDIT_MAX_DURATION_MS = 5 * 60_000;

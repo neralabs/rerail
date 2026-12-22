@@ -23,8 +23,8 @@ it("delivers a writer's earlier finding once after a tie", { timeout: 60_000 }, 
     expect(s.auditsOf(file)).toMatchObject([{ sessionId: "b" }, { attribution: "tie", ruleIds: [] }]);
 
     const replies = [await b.write(file, `${tied}print(3)\n`), await b.next()];
-    const lines = replies.flatMap(reply => reply.steers).flatMap(line => line.match(/src\/app\.py:\d+:\d+/gu) ?? []);
-    expect(lines.sort()).toEqual(["src/app.py:1:1", "src/app.py:3:1"]);
+    const lines = replies.flatMap(reply => reply.steers);
+    expect(lines.sort()).toEqual(["- `src/app.py:1:1` — No print [test:print]", "- `src/app.py:3:1` — No print [test:print]"]);
   } finally {
     await s.close();
   }
