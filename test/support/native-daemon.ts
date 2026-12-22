@@ -11,25 +11,43 @@ function httpExchange(message: unknown) {
   return { request: message.request, response: message.response };
 }
 
-/** Count both listeners in this process: events on the engine socket and reads on the dashboard port. */
+/** Stands in a list of a daemon's answers for one whose connection closed before Node had handed all of it over. */
+export const UNFINISHED = "closed unfinished";
+
+/** The status of `response` once Node has handed all of it to the connection, or {@link UNFINISHED} when it closed first. */
+function finishedAnswer(response: ServerResponse): Promise<number | typeof UNFINISHED> {
+  // Node emits "close" after "finish" for an answer it finished, so the first of the two decides.
+  return new Promise(resolve => {
+    response.once("finish", () => resolve(response.statusCode));
+    response.once("close", () => resolve(UNFINISHED));
+  });
+}
+
+/**
+ * Count both listeners in this process: events on the engine socket and reads on the dashboard port. Each event's
+ * answer is read once its response finishes or closes: over a Windows pipe a hook can have its whole reply before
+ * the daemon's write of it completes.
+ */
 export async function daemonRequests<T>(run: () => Promise<T>, onEvent?: (incoming: IncomingMessage) => void) {
   const requests: string[] = [];
-  const eventAnswers: number[] = [];
+  const answers: Array<Promise<number | typeof UNFINISHED>> = [];
   const count = (message: unknown): void => {
     const { request, response } = httpExchange(message) ?? {};
     if (!(request instanceof IncomingMessage) || !(response instanceof ServerResponse)) return;
     requests.push(`${request.method} ${request.url?.split("?")[0]}`);
     if (request.url === "/events") {
-      response.once("finish", () => eventAnswers.push(response.statusCode));
+      answers.push(finishedAnswer(response));
       onEvent?.(request);
     }
   };
   subscribe("http.server.request.start", count);
+  let result: T;
   try {
-    return { result: await run(), requests, eventAnswers };
+    result = await run();
   } finally {
     unsubscribe("http.server.request.start", count);
   }
+  return { result, requests, eventAnswers: await Promise.all(answers) };
 }
 
 export const eventRequests = process.platform === "win32" ? ["POST /proof", "POST /events"] : ["POST /events"];

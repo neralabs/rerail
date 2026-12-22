@@ -24,7 +24,7 @@ import { removeFolder } from "../../support/platform/remove-folder.js";
 import { startChurn } from "../../support/processes/churn.js";
 import { denyAccess, restoreAccess } from "../../support/platform/deny-access.js";
 import { editSteer, steeredRules } from "../../support/steers.js";
-import { closeNativeTestDaemons, daemonRequests, eventRequests, startNativeTestDaemon } from "../../support/native-daemon.js";
+import { closeNativeTestDaemons, daemonRequests, eventRequests, startNativeTestDaemon, UNFINISHED } from "../../support/native-daemon.js";
 import { testEngineEndpoint } from "../../support/platform/engine-endpoint.js";
 
 /**
@@ -266,7 +266,7 @@ describe("Claude Code hook with a daemon that misses its health probe", () => {
 
   it.each([
     { when: "the daemon record has no hookAddress", daemon: "older", first: "GET /api/presentation", answers: [200] },
-    { when: "the start check gets no 102 in time", daemon: "silent", first: "POST /events", answers: [200] },
+    { when: "the start check gets no 102 in time", daemon: "silent", first: "POST /events", answers: [UNFINISHED, 200] },
     { when: "the start check gets a 401", daemon: 401, first: "POST /events", answers: [401, 200] },
     { when: "the start check gets a 400", daemon: 400, first: "POST /events", answers: [400, 200] },
   ] as const)("sends the event once through the ordinary lookup when $when", async ({ daemon, first, answers }) => {

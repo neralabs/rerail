@@ -83,14 +83,14 @@ it("leaves Codex's waiting patch alone on a 204 without reading the start state 
   expect(await readFile(patches)).toEqual(before);
 });
 
-/** A POST /events to the test daemon; with `pid`, its headers ask the start check first. */
-async function postEvent(pid?: number) {
+/** A POST /events to the test daemon; with `pid`, its headers ask the start check first; without `access`, no capability. */
+async function postEvent(pid?: number, access = true) {
   const state = await readDaemonState(join(process.env.RERAIL_HOME!, "daemon.json"));
   if (state?.accessToken === undefined) throw new Error("No daemon record");
   const start = pid === undefined ? {} : { "x-rerail-hook-start": new URLSearchParams({ pid: String(pid), repository: cwd }).toString() };
   return request({
     socketPath: state.kernelSocketPath, method: "POST", path: "/events", agent: false,
-    headers: { [DAEMON_ACCESS_HEADER]: state.accessToken, ...start },
+    headers: { ...(access ? { [DAEMON_ACCESS_HEADER]: state.accessToken } : {}), ...start },
   });
 }
 
@@ -106,28 +106,33 @@ it("refuses a start check for another pid before asking for an event", async () 
   expect([...statuses, answer.statusCode]).toEqual([400]);
 });
 
+// `cutMs` counts from the headers; with no `firstByteMs` the sender never sends a byte of its body.
 it.each([
-  { request: "an ordinary event", from: "its headers", pid: undefined, idleMs: 0 },
-  { request: "an event after its start check", from: "its first byte", pid: process.pid, idleMs: 29_000 },
-])("cuts off $request that stops arriving 30 seconds after $from", async ({ pid, idleMs }) => {
-  const sent = await postEvent(pid);
+  { request: "an ordinary event late to its body", from: "its headers", pid: undefined, access: true, firstByteMs: 29_000, cutMs: 30_000 },
+  { request: "a request that stops after its headers", from: "its headers", pid: undefined, access: true, firstByteMs: undefined, cutMs: 30_000 },
+  { request: "a request refused with 401", from: "its headers", pid: undefined, access: false, firstByteMs: undefined, cutMs: 30_000 },
+  { request: "an event after its start check", from: "its first byte", pid: process.pid, access: true, firstByteMs: 29_000, cutMs: 59_000 },
+])("cuts off $request 30 seconds after $from", async ({ pid, access, firstByteMs, cutMs }) => {
+  const sent = await postEvent(pid, access);
   sent.on("error", () => {}); // The daemon will close the unfinished request.
   const arrived = Promise.withResolvers<IncomingMessage>();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
-    const { result: incoming } = await daemonRequests(() => {
+    await daemonRequests(async () => {
       sent.flushHeaders();
-      return arrived.promise;
+      const incoming = await arrived.promise;
+      if (firstByteMs !== undefined) {
+        vi.advanceTimersByTime(firstByteMs);
+        const body = once(incoming, "readable");
+        sent.write("{");
+        await body;
+        await setImmediate();
+      }
+      vi.advanceTimersByTime(cutMs - (firstByteMs ?? 0) - 1);
+      expect(incoming.destroyed).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(incoming.destroyed).toBe(true);
     }, arrived.resolve);
-    vi.advanceTimersByTime(idleMs);
-    const body = once(incoming, "readable");
-    sent.write("{");
-    await body;
-    await setImmediate();
-    vi.advanceTimersByTime(29_999);
-    expect(incoming.destroyed).toBe(false);
-    vi.advanceTimersByTime(1);
-    expect(incoming.destroyed).toBe(true);
   } finally {
     vi.useRealTimers();
     sent.destroy();
