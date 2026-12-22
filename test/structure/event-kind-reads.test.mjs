@@ -1,7 +1,9 @@
 // SQLite takes the partial index events_session_kind_sequence only for a query that holds the index's condition, which
 // eventsOfKind adds. A row filter on events.kind may leave it out when it can match a kind the index leaves out, since no
 // spelling of that read can use the index, or when its SQL writes `+kind`, which keeps SQLite on session order. The check
-// reads what each filter compares, wherever it is written: projections, grouping and ordering select no rows.
+// reads what each comparison on the events table's kind column, under any name the file gives the table, and each raw
+// SQL filter over events in a string or a sql template compares; projections, grouping and ordering select no rows. It
+// misses a kind column held in a variable of its own and a filter passed to sql.raw.
 import { existsSync, globSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import ts from "typescript";
