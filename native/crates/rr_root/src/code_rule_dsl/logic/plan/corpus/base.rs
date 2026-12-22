@@ -413,7 +413,7 @@ pub(in crate::code_rule_dsl::logic::plan::corpus) fn changes_of_checked(programs
         // When an earlier phase ran unscoped over files excluded by the outer program's `.scope` (e.g. `.pyi` stubs
         // read by `py_names` for a `**/*.py` policy), verify no new unscoped file of the language appeared either.
         if has_phase_docs {
-            let label = corpus_language(language.as_deref(), typing, &all);
+            let label = corpus_language_for(&prog, language.as_deref(), typing, &all);
             let known: std::collections::HashSet<&str> = consulted
                 .iter()
                 .filter(|c| (c.0 == "doc" && !Path::new(&c.1).is_absolute()) || c.0 == "phase_doc")
@@ -427,7 +427,7 @@ pub(in crate::code_rule_dsl::logic::plan::corpus) fn changes_of_checked(programs
             }
         }
         let found = scoped(all, &prog, options);
-        let label = corpus_language(language.as_deref(), typing, &found);
+        let label = corpus_language_for(&prog, language.as_deref(), typing, &found);
         found.of(label)
     };
     let docs: Vec<&(String, String, String)> = consulted.iter().filter(|c| c.0 == "doc").collect();
@@ -2387,7 +2387,7 @@ pub fn supplied_documents(supplied: &serde_json::Value, root: &Path, prog: &(imp
         let at = names.at(root);
         files.retain(|p| !at.withholds(p));
     }
-    let label = supplied_label(language, &files)?;
+    let label = if language.is_none() && is_text_only(prog) { TEXT_LANGUAGE } else { supplied_label(language, &files)? };
     let doc_scopes = prog.doc_scopes().or_else(|| json_scopes(&prog.policies()));
     if doc_scopes.is_some() {
         let scopes = front::resolve_scopes(&doc_scopes, options);
@@ -2667,6 +2667,67 @@ pub fn run_fact_image_planned(source: &str, root: &Path, options: &serde_json::V
 pub fn read_key(read: &Arc<crate::code_rule_dsl::logic::program_image::Version>) -> Result<String> {
     let version = super::super::body::Placed::whole(Arc::clone(read));
     Ok(format!("rerail.read-program {}", crate::content_store::observe::hex(&super::super::choices::key(&version))))
+}
+
+/// Grammar label for `.language`-less pure-text runs: every selected file is read as text (`core::text`),
+/// Phase 1 (`sources.rerail`) is skipped, and pure-text policies never fuse with `"python"` or `"rust"`.
+pub const TEXT_LANGUAGE: &str = "text";
+
+/// Whether `text_glob` soundly covers every path that `include_glob` can match.
+fn text_glob_covers(text_glob: &str, include_glob: &str) -> bool {
+    if text_glob == include_glob || text_glob == "**" || text_glob == "**/*" {
+        return true;
+    }
+    if let Some(prefix) = text_glob.strip_suffix("/**/*").or_else(|| text_glob.strip_suffix("/**"))
+        && !prefix.is_empty()
+        && !prefix.contains(['*', '?', '[', '{'])
+        && include_glob.starts_with(prefix)
+        && include_glob.as_bytes().get(prefix.len()) == Some(&b'/')
+    {
+        return true;
+    }
+    if let Some(ext) = text_glob.strip_prefix("**/*")
+        && ext.starts_with('.')
+        && !ext.contains(['*', '?', '[', '{', '/'])
+        && include_glob.ends_with(ext)
+    {
+        return true;
+    }
+    false
+}
+
+/// Whether `prog` is a `.language`-less pure-text program: it omits `.language`, declares `.scope text` globs,
+/// and either matches every file as text (`**` / `**/*`) or every `.scope include` glob in its `doc_scopes` is
+/// covered by `.scope text`.
+///
+/// Classification is scope-based so it runs uniformly on rule headers (`rr::Text::header`), full versions, and
+/// `Summary` records: rules that query syntax-tree predicates must declare `.language`, and hidden files follow
+/// `.scope text`'s non-hidden rule (`policies_scope`). A `.language`-less program with narrow `.scope text` globs
+/// (e.g. `**/*.md`) and no `.scope include` returns `false` and keeps default grammar detection.
+pub fn is_text_only(prog: &(impl ProgramFields + ?Sized)) -> bool {
+    if !prog.setting_values("language").is_empty() {
+        return false;
+    }
+    let text_globs = prog.text_globs();
+    if text_globs.is_empty() {
+        return false;
+    }
+    if text_globs.iter().any(|t| t == "**" || t == "**/*") {
+        return true;
+    }
+    let Some(scopes) = prog.doc_scopes() else {
+        return false;
+    };
+    !scopes.is_empty() && scopes.iter().all(|(within, _)| !within.is_empty() && within.iter().all(|g| text_globs.iter().any(|t| text_glob_covers(t, g))))
+}
+
+/// The grammar label a corpus run reads for `prog`: [`TEXT_LANGUAGE`] for `.language`-less pure-text programs
+/// ([`is_text_only`]), else [`corpus_language`].
+pub fn corpus_language_for(prog: &(impl ProgramFields + ?Sized), language: Option<&str>, typing: &Typing, found: &CorpusFiles) -> &'static str {
+    if language.is_none() && is_text_only(prog) {
+        return TEXT_LANGUAGE;
+    }
+    corpus_language(language, typing, found)
 }
 
 pub fn corpus_language(language: Option<&str>, typing: &Typing, found: &CorpusFiles) -> &'static str {
