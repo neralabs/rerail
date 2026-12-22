@@ -2680,7 +2680,7 @@ fn text_glob_covers(text_glob: &str, include_glob: &str) -> bool {
     }
     if let Some(prefix) = text_glob.strip_suffix("/**/*").or_else(|| text_glob.strip_suffix("/**"))
         && !prefix.is_empty()
-        && !prefix.contains(['*', '?', '['])
+        && !prefix.contains(['*', '?', '[', '{'])
         && include_glob.starts_with(prefix)
         && include_glob.as_bytes().get(prefix.len()) == Some(&b'/')
     {
@@ -2688,7 +2688,7 @@ fn text_glob_covers(text_glob: &str, include_glob: &str) -> bool {
     }
     if let Some(ext) = text_glob.strip_prefix("**/*")
         && ext.starts_with('.')
-        && !ext.contains(['*', '?', '[', '/'])
+        && !ext.contains(['*', '?', '[', '{', '/'])
         && include_glob.ends_with(ext)
     {
         return true;
@@ -2700,8 +2700,10 @@ fn text_glob_covers(text_glob: &str, include_glob: &str) -> bool {
 /// and either matches every file as text (`**` / `**/*`) or every `.scope include` glob in its `doc_scopes` is
 /// covered by `.scope text`.
 ///
-/// A `.language`-less program with `.scope text "**/*.md"` and no `.scope include` (a legacy mixed Python/Rust
-/// program that also reads Markdown as text) returns `false` and keeps default grammar detection.
+/// Classification is scope-based so it runs uniformly on rule headers (`rr::Text::header`), full versions, and
+/// `Summary` records: rules that query syntax-tree predicates must declare `.language`, and hidden files follow
+/// `.scope text`'s non-hidden rule (`policies_scope`). A `.language`-less program with narrow `.scope text` globs
+/// (e.g. `**/*.md`) and no `.scope include` returns `false` and keeps default grammar detection.
 pub fn is_text_only(prog: &(impl ProgramFields + ?Sized)) -> bool {
     if !prog.setting_values("language").is_empty() {
         return false;

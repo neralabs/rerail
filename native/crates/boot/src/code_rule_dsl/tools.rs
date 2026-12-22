@@ -866,24 +866,24 @@ fn kept(found: Vec<serde_json::Value>, dropped: &mut Vec<serde_json::Value>) -> 
 }
 
 /// Maximum policies fused into a single `PolicyGroup` (`policy_groups`): bounds per-pack preparation and
-/// relation memory as defense-in-depth (e.g. a 320-rule Python pack splits cleanly into bounded packs of <= 50
-/// instead of fusing into one multi-GB group).
+/// relation memory; each extra pack re-reads the corpus and recomputes shared libraries.
 const MAX_POLICY_GROUP_MEMBERS: usize = 50;
 
 /// Normalized `.scope include`/`.scope exclude` entries (`(within, out)`), each glob list sorted & deduped.
 type NormalizedScopes = Option<Vec<(Vec<String>, Vec<String>)>>;
 
 /// Scope compatibility for pack grouping (`policy_groups`):
-/// - `Exact`: pure-text policies (`corpus::TEXT_LANGUAGE`) and any policy with `.scope text` globs only fuse
-///   with policies having the exact same normalized `(doc_scopes, text_globs)`, preventing disjoint or
-///   narrow-vs-wide text scopes from unioning in `corpus::combine` and multiplying staged re-parses.
-/// - `Globs`: language policies without `.scope text` globs may share libraries across overlapping scopes
-///   (decision 0788), but never fuse with a policy whose `.scope include` globs are disjoint (including
-///   `.scope tool_calls`'s empty `Some([])` scope vs file-reading scopes).
+/// - `Exact`: pure-text policies (`corpus::TEXT_LANGUAGE`) only fuse with policies having the exact same
+///   normalized `(doc_scopes, text_globs)`, preventing disjoint or narrow-vs-wide text scopes from unioning in
+///   `corpus::combine` and multiplying staged re-parses.
+/// - `Language`: language policies may share libraries across overlapping scopes (decision 0788) when they share
+///   the same normalized `.scope text` globs (even if `.scope exclude` differs), but never fuse with a policy
+///   whose `.scope include` globs are disjoint (including `.scope tool_calls`'s empty `Some([])` scope vs
+///   file-reading scopes).
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ScopeKey {
     Exact { doc_scopes: NormalizedScopes, text_globs: Vec<String> },
-    Globs(NormalizedScopes),
+    Language { doc_scopes: NormalizedScopes, text_globs: Vec<String> },
 }
 
 fn normalize_globs(mut globs: Vec<String>) -> Vec<String> {
@@ -907,7 +907,7 @@ fn normalize_scopes(scopes: NormalizedScopes) -> NormalizedScopes {
 /// Literal directory prefix of a glob before its first glob metacharacter (e.g. `"src/a/"` for `"src/a/**/*.ts"`),
 /// or `""` when the first segment already has a wildcard.
 fn glob_dir_prefix(glob: &str) -> &str {
-    let meta = glob.find(['*', '?', '[']).unwrap_or(glob.len());
+    let meta = glob.find(['*', '?', '[', '{']).unwrap_or(glob.len());
     match glob[..meta].rfind('/') {
         Some(slash) => &glob[..=slash],
         None => "",
@@ -920,7 +920,7 @@ fn glob_extension(glob: &str) -> Option<&str> {
     let file = glob.rsplit('/').next().unwrap_or(glob);
     let dot = file.rfind('.')?;
     let ext = &file[dot..];
-    if ext.len() > 1 && !ext.contains(['*', '?', '[']) { Some(ext) } else { None }
+    if ext.len() > 1 && !ext.contains(['*', '?', '[', '{']) { Some(ext) } else { None }
 }
 
 /// Whether two `.scope include` globs can match a common path.
@@ -931,7 +931,7 @@ fn globs_may_overlap(a: &str, b: &str) -> bool {
     if a.starts_with(crate::code_rule_dsl::logic::front::OPTION_GLOB) || b.starts_with(crate::code_rule_dsl::logic::front::OPTION_GLOB) {
         return true;
     }
-    if !a.contains(['*', '?', '[']) && !b.contains(['*', '?', '[']) {
+    if !a.contains(['*', '?', '[', '{']) && !b.contains(['*', '?', '[', '{']) {
         return a == b;
     }
     let (pa, pb) = (glob_dir_prefix(a), glob_dir_prefix(b));
@@ -983,7 +983,10 @@ impl PolicyGroup {
     fn scope_compatible(&self, scope: &ScopeKey) -> bool {
         match scope {
             ScopeKey::Exact { .. } => self.scopes.first() == Some(scope),
-            ScopeKey::Globs(mine) => self.scopes.iter().all(|s| matches!(s, ScopeKey::Globs(other) if scopes_may_overlap(other, mine))),
+            ScopeKey::Language { doc_scopes: mine, text_globs: mine_text } => self
+                .scopes
+                .iter()
+                .all(|s| matches!(s, ScopeKey::Language { doc_scopes: other, text_globs: other_text } if other_text == mine_text && scopes_may_overlap(other, mine))),
         }
     }
 }
@@ -1061,10 +1064,10 @@ impl Joined {
         let metadata = rr::metadata(&*own).ok()?;
         let doc_scopes = normalize_scopes(ProgramFields::doc_scopes(&*own));
         let text_globs = normalize_globs(ProgramFields::text_globs(&*own));
-        let scope = if language == corpus::TEXT_LANGUAGE || !text_globs.is_empty() {
+        let scope = if language == corpus::TEXT_LANGUAGE {
             ScopeKey::Exact { doc_scopes, text_globs }
         } else {
-            ScopeKey::Globs(doc_scopes)
+            ScopeKey::Language { doc_scopes, text_globs }
         };
         own.output_names().iter().any(|o| rr::is_diagnostic(o)).then_some(Joined { language, dialects, id, metadata, asks, libraries, scope, alone })
     }
@@ -4509,6 +4512,19 @@ mod pack_grouping_tests {
         let overlap_members: Vec<&[usize]> = overlap_groups.iter().map(|g| g.members.as_slice()).collect();
         assert_eq!(overlap_members, vec![&[0, 1][..]], "overlapping **/* and **/*.py scopes must still fuse");
 
+        // Language policies sharing `.scope text` globs still fuse even when `.scope exclude` differs (e.g. SQL migrations),
+        // and brace globs are treated as glob syntax rather than literal path segments.
+        let sql_a = ".policy \"t:sql-a\" revision 1\n.language sql\n.scope include \"**/*.sql\", \"**/*.prisma\"\n.scope exclude \"a/**\"\n.scope text \"**/*.prisma\"\n.violation Sa(at: place) code \"sa\" \"sa\"\nSa(@place(p, 1)) :- doc(_, p, _).\n";
+        let sql_b = ".policy \"t:sql-b\" revision 1\n.language sql\n.scope include \"**/*.sql\", \"**/*.prisma\"\n.scope exclude \"b/**\"\n.scope text \"**/*.prisma\"\n.violation Sb(at: place) code \"sb\" \"sb\"\nSb(@place(p, 1)) :- doc(_, p, _).\n";
+        let sql_paths = [write_policy(tmp.path(), "sql_a", sql_a), write_policy(tmp.path(), "sql_b", sql_b)];
+        let sql_refs: Vec<&std::path::Path> = sql_paths.iter().map(std::path::PathBuf::as_path).collect();
+        let sql_texts = program_texts(&sql_refs).unwrap();
+        let sql_groups = policy_groups(&sql_texts, &root, &serde_json::Value::Null);
+        let sql_members: Vec<&[usize]> = sql_groups.iter().map(|g| g.members.as_slice()).collect();
+        assert_eq!(sql_members, vec![&[0, 1][..]], "language policies with matching text_globs and different excludes must still fuse");
+        assert!(globs_may_overlap("src/{a,b}/**", "src/a/**"));
+        assert!(globs_may_overlap("**/*.{py,pyi}", "**/*.py"));
+
         // End-to-end `run_policies` over the 4 text rules: `[2, 2, 1, 1]` and identical findings to running alone.
         let text_paths = &all_paths[0..4];
         let batch = run_policies(text_paths, &root, &tmp.path().join("batch"), &serde_json::Value::Null).unwrap();
@@ -4557,5 +4573,54 @@ mod pack_grouping_tests {
             .collect();
         expected_findings.sort();
         assert_eq!(sorted_findings(&batch), expected_findings, "{batch:#}");
+    }
+
+    /// Pure-text rules also resolve to `TEXT_LANGUAGE` through `inputFiles` (`supplied_documents`) and whole-run
+    /// reuse (`changes_of_checked`): a `.py` file passed via `inputFiles` is read as text without Phase 1, and a
+    /// repeat run against the same persistent store reuses the kept frame.
+    #[test]
+    fn languageless_pure_text_rule_with_input_files_and_reuse() {
+        use super::super::logic::plan::corpus;
+        use super::super::typing::file_local::Binding;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        std::fs::create_dir_all(root.join("scripts")).unwrap();
+        std::fs::write(root.join("scripts/deploy.py"), "TOKEN = \"AKIA1234567890ABCDEF\"\n").unwrap();
+
+        let txt = ".policy \"t:text-input-files\" revision 1\n.scope include \"scripts/**\"\n.scope text \"scripts/**\"\n.violation AwsKey(at: place) code \"aws-key\" \"key\"\nAwsKey(m) :- document_line(_, sp), line_regex_match(\"AKIA[A-Z0-9]{16}\", sp, m).\n";
+        let policy = write_policy(tmp.path(), "text_input_files", txt);
+        let texts = program_texts(&[policy.as_path()]).unwrap();
+
+        // Explicit `inputFiles` path with a `.py` file: skips Phase 1 and emits the finding.
+        let input_opts = serde_json::json!({"inputFiles": ["scripts/deploy.py"]});
+        let input_out = tmp.path().join("input-out");
+        let input_report = corpus::run_with_options(&[texts[0].as_str()], &root, None, &input_out, "program", Binding::Cpu, 1 << 18, &Default::default(), &input_opts).unwrap();
+        assert!(!input_report.phase_runs.iter().any(|p| p.name == "sources"), "inputFiles text run must skip Phase 1");
+        let input_diags = diagnostics(&input_out).unwrap();
+        assert_eq!(input_diags.len(), 1, "{input_diags:?}");
+        assert_eq!(input_diags[0]["path"], "scripts/deploy.py");
+
+        // Whole-run reuse (`changes_of_checked`) on a full corpus run with a persistent store.
+        let store = tmp.path().join("store.sqlite");
+        let reuse_opts = serde_json::json!({"reuse": true});
+        corpus::with_tape_cache_path(&store, None, || {
+            let out1 = tmp.path().join("reuse-1");
+            let r1 = corpus::run_with_options(&[texts[0].as_str()], &root, None, &out1, "program", Binding::Cpu, 1 << 18, &Default::default(), &reuse_opts).unwrap();
+            assert!(!r1.phase_runs.iter().any(|p| p.name == "sources"));
+            assert_eq!(diagnostics(&out1).unwrap().len(), 1);
+
+            let out2 = tmp.path().join("reuse-2");
+            let r2 = corpus::run_with_options(&[texts[0].as_str()], &root, None, &out2, "program", Binding::Cpu, 1 << 18, &Default::default(), &reuse_opts).unwrap();
+            assert!(r1.frame.is_some() && r2.frame == r1.frame, "repeat run should reuse the kept frame: r1={:?} r2={:?}", r1.frame, r2.frame);
+            assert!(
+                r1.chunks > 0 && r2.chunks == 0 && r2.phases.iter().any(|(name, ..)| name.contains("outputs kept")),
+                "reused run should hit the kept frame: r1.chunks={} r2.chunks={} r2.phases={:?}",
+                r1.chunks,
+                r2.chunks,
+                r2.phases
+            );
+            assert_eq!(r2.files, r1.files);
+            assert_eq!(diagnostics(&out2).unwrap(), diagnostics(&out1).unwrap());
+        });
     }
 }

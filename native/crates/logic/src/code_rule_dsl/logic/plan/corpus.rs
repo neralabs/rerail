@@ -2866,10 +2866,11 @@ fn run_observed_within(
     })?;
     let dialect = if label == TEXT_LANGUAGE {
         // Pure-text runs read every file as `core::text` and never parse a syntax tree, so lowering only needs
-        // any built dialect's catalog (preferring Python when built).
-        crate::code_rule_dsl::language::dialect_by_label("python")
-            .filter(|d| d.built())
-            .or_else(|| crate::code_rule_dsl::language::CodeRuleLanguage::ALL.into_iter().flat_map(|l| l.dialects().iter().copied()).find(|d| d.built()))
+        // any built dialect's catalog from the registry.
+        crate::code_rule_dsl::language::CodeRuleLanguage::ALL
+            .into_iter()
+            .flat_map(|l| l.dialects().iter().copied())
+            .find(|d| d.built())
             .ok_or_else(|| Error::Plan("no grammar dialect is built".to_owned()))?
     } else {
         let dialect = crate::code_rule_dsl::language::dialect_by_label(label).ok_or_else(|| Error::Plan(format!("no dialect {label}")))?;
