@@ -9177,6 +9177,38 @@ Doc(@place(p, 1)) :- doc(_, p, _).
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn test_fails_when_fixture_is_binary_and_dropped() {
+    let dir = crate::code_rule_dsl::fixtures::temp().with_extension("rr-binary-fixture");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("rule.rerail");
+    std::fs::write(&file, r#".policy "t:binary" revision 1
+.language python
+.scope include "**/*.py"
+.violation Call(at: node) code "C1" "a call"
+Call(c) :- kind(c, "call").
+.test binary_fixture
+    .fixture "binary.py" from "binary.py"
+    .expect count C1 = 0
+.end
+.test binary_fixture_dot_slash
+    .fixture "./binary.py" from "binary.py"
+    .expect count C1 = 0
+.end
+"#).unwrap();
+    std::fs::write(dir.join("binary.py"), b"f()\x00\xff\n").unwrap();
+    let tests = super::testing::tests(&file).unwrap();
+    for (idx, test) in tests.iter().enumerate() {
+        let outcome = super::testing::run(&file, test, &dir.join(format!("work-{idx}"))).unwrap();
+        assert!(
+            outcome.failures.iter().any(|f| f.contains("binary.py") && f.contains("Binary source cannot be evaluated")),
+            "expected source-incomplete failure for dropped binary fixture {}, got {outcome:?}",
+            test.name
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// eslint-sort-imports' fix: an atom computing an argument from the clause's aggregates is no binding of a context
 /// that leaves the aggregates out.
 #[test]

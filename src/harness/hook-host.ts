@@ -4,7 +4,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import type { AdapterDelivery, AdapterEvent, AdapterSession, EventAnswerFacts, EventHandover, RerailHost } from "../engine/adapter-contract.js";
 import { steers } from "../engine/catalog/rule-mode.js";
 import { resolveSessionPaths } from "../runtime/session-paths.js";
-import { readHookRepositoryState } from "../runtime/daemon/hook-presentation.js";
+import { readRepositoryState } from "../presentation/hook-presentation.js";
 import {
   engineLink,
   engineRequestBody,
@@ -113,7 +113,7 @@ export async function hookRerailStarted(
   host: RerailHost, workspace: string, databasePath?: string, readStarted: ReadLocalStart = readHookStart,
 ): Promise<boolean> {
   if (databasePath === undefined && await daemonLeftEventUntaken() === undefined) {
-    const answered = await readHookRepositoryState(workspace, host);
+    const answered = await readRepositoryState(workspace, host);
     if (answered !== null) return rerailRunsIn(answered);
   }
   return await readStarted(workspace, databasePath);

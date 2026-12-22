@@ -17,6 +17,7 @@ import { physicalPath } from "../catalog/checkout-control.js";
 import { checkoutRecords } from "../catalog/checkouts/checkout-removal.js";
 import { CheckoutOwners, type CheckoutOwner } from "../catalog/checkout-owner.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../storage/database.js";
+import { borrowConnection } from "../storage/record-writes.js";
 import { reportQuarantinedRule, type QuarantinedRule } from "../catalog/rule-quarantine.js";
 import { languageNotSupportedOf } from "./code-rule-language-support.js";
 import { loadNativeBinding, type NativeCompiledCodeRuleDsl } from "../native/native.js";
@@ -1200,12 +1201,25 @@ export function startingCheckout(owners: CheckoutOwners, cwd: string): CheckoutO
   return owners.ownerOf(cwd) ?? { checkoutRoot: physicalPath(cwd), path: "" };
 }
 
-/** The conversation rules of a session starting in `cwd`, over a connection of their own that `close()` releases. */
+/** A native session reads its rule signature on the record writer's connection at every event. */
 export function openCheckoutConversationRules(databasePath: string, cwd: string): ConversationRuleSource {
-  const catalogs = new CheckoutCatalogs(databasePath);
   const start = startingCheckout(new CheckoutOwners(), cwd);
-  const source = catalogs.conversationRules(start.checkoutRoot, start.path);
-  return { signature: source.signature, readings: source.readings, rules: source.rules, toolCallRules: source.toolCallRules, close: () => catalogs.close() };
+  const connection = borrowConnection(databasePath, "checked");
+  let catalogs: CheckoutCatalogs | undefined;
+  function close(): void {
+    try {
+      catalogs?.close();
+    } finally {
+      connection.close();
+    }
+  }
+  try {
+    catalogs = new CheckoutCatalogs(databasePath, { database: connection.database });
+    return { ...catalogs.conversationRules(start.checkoutRoot, start.path), close };
+  } catch (error) {
+    close();
+    throw error;
+  }
 }
 
 /**

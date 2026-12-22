@@ -1,27 +1,22 @@
 import type { Agent, ClientRequest } from "node:http";
-import { createRequire } from "node:module";
 import type { AdapterDelivery, AdapterEvent } from "../../engine/adapter-contract.js";
 import { DAEMON_ACCESS_HEADER, ENGINE_ANSWER_WAIT_MS, type EngineEndpoint } from "../daemon-control.js";
+import { nodeHttp } from "./http.js";
 import {
   decodeEngineRefusal,
   decodeRerailEventResult,
-  encodeEngineRequest,
-  encodeReceiptRequest,
+  EngineRequestSchema,
   EVENT_ANSWER_HEADER,
   EVENT_ANSWER_WITH_UNACCEPTED_NOTE,
+  ReceiptRequestSchema,
+  RERAIL_EVENT_MAX_FRAME_BYTES,
   type EngineRuntimeConfiguration,
   type RerailEventErrorCode,
   type RerailEventSuccessFrame,
   type SteerReceipt,
-} from "./event-wire.js";
+} from "../event-protocol.js";
 
 export type { EngineRuntimeConfiguration };
-
-const require = createRequire(import.meta.url);
-let httpModule: typeof import("node:http") | undefined;
-function nodeHttp(): typeof import("node:http") {
-  return (httpModule ??= require("node:http") as typeof import("node:http"));
-}
 
 /** The path a hook posts its event to (`ingestEngineEvent`). */
 export const EVENTS_PATH = "/events";
@@ -30,7 +25,9 @@ export const RECEIPTS_PATH = "/receipts";
 
 /** The body that hands `event` to the engine service: over its socket, or left untaken in the home (`untaken-events.ts`). */
 export function engineRequestBody(event: AdapterEvent, configuration?: EngineRuntimeConfiguration): string {
-  return encodeEngineRequest(event, configuration);
+  const body = JSON.stringify(EngineRequestSchema.parse({ event, configuration }));
+  if (Buffer.byteLength(body) > RERAIL_EVENT_MAX_FRAME_BYTES) throw new RangeError("Kernel event exceeds frame limit");
+  return body;
 }
 
 /**
@@ -158,7 +155,7 @@ async function handEngineReceipt(
   configuration: EngineRuntimeConfiguration | undefined,
   signal?: AbortSignal,
 ): Promise<boolean> {
-  const { sent, answer } = post(RECEIPTS_PATH, encodeReceiptRequest(receipt, configuration));
+  const { sent, answer } = post(RECEIPTS_PATH, JSON.stringify(ReceiptRequestSchema.parse({ receipt, configuration })));
   const drop = (): void => void sent.destroy(new Error("The hook stopped waiting for the Rerail daemon"));
   signal?.addEventListener("abort", drop, { once: true });
   try {

@@ -1,9 +1,10 @@
 # 0808. A canary reaches downstream consumers, and its core reaches `next`, only through the release journeys
 
-Status: decided (2026-12-18) by a maintainer. Amends 0806: a canary run now runs the release journeys after it
-publishes, sends its downstream notice only once they pass, and a newer run waits for an older run's journeys. Replaces
-the nightly journeys on a build of `main` (`journeys-nightly.yml`). Adds a gate before `next` to `release.yml`; the
-promotion from `next` to `latest` is unchanged.
+Status: decided (2026-12-18) by a maintainer; amended (2026-12-20) so downstream canary consumers (staging/dev) are
+notified immediately on publish while the full release journeys continue to run on every canary and gate `next`.
+Amends 0806: a canary run now runs the release journeys after it publishes and a newer run waits for an older run's
+journeys. Replaces the nightly journeys on a build of `main` (`journeys-nightly.yml`). Adds a gate before `next` to
+`release.yml` and `release-packs.yml`; the promotion from `next` to `latest` is unchanged.
 
 ## Intro
 
@@ -37,13 +38,13 @@ the gate before `latest`.
    (`setTag`), so a run on an older canary tests that canary, not npm's newest. Core takes `canary` as a dist-tag as it
    takes `next` and `latest`.
 
-3. **Downstream only after a pass.** `notify-downstream` dispatches only when the journeys job succeeded, and sends the
-   core the journeys tested, unless npm's `canary` has moved past it: a re-run of an older run whose journeys failed at
-   first must not send its canary after a newer one, so it warns and sends nothing (`overtakenNotice`). A failed,
-   cancelled or skipped journeys run on a canary the run published sends nothing:
-   the canary stays on npm's `canary` tag, and `withhold-downstream` fails the run, its summary saying the canary is
-   published but not sent downstream because the journeys failed, with the run's link and its journey review
-   (`canary-dispatch.mjs withhold`). A manual run goes through the same gate.
+3. **Downstream notified on publish (amended 2026-12-20).** Downstream canary consumers stop at dev/staging (not
+   production) and have their own smoke and pack-compatibility checks, while npm's `canary` dist-tag is already live as
+   soon as `dist-tags` / `prove` succeed. Waiting ~2.5 hours on cross-OS and live-agent journeys delayed staging
+   rollout without protecting `canary` installs or production. `notify-downstream` therefore dispatches as soon as
+   `dist-tags` (for a core publish, after the pack jobs finish) or `prove` (for a pack-only publish) passes, running in
+   parallel with `journeys`. It still checks npm's `canary` dist-tag so a re-run of an older run never sends an older
+   canary after a newer one (`overtakenNotice`). Full journeys remain the strict gate before `next`.
 
 4. **Supersede.** A run that has published is never cancelled (0806 §2), so its journeys run to the end; a newer run's
    gate waits for them and for the notice before it plans, which keeps notices in order. The gate's time limit rises
@@ -90,21 +91,20 @@ the gate before `latest`.
    needs the protected `release` approval. An unpublished stable pack version can receive canary builds after its
    changesets were consumed, so a Release merge that raises its peer floor can get that fresh pass.
 
-9. **A retried downstream notice checks the full set again.** A separate `dispatch-set` job resolves the canary set
-   and requires both its recorded canary-channel pass and the hash the journeys tested. It has no environment and only
-   read permissions; dependency code runs in neither the job holding the release App key nor the job minting the
-   dispatch token. A pack-only publish invalidates the older notice even if core's version stayed unchanged.
-   The check records its workflow attempt, which the notice verifies before minting any token. A failed-notice-only
-   retry cannot reuse an older successful check; it fails visibly and asks for the check to be re-run, which also
-   re-runs its dependent notice. Re-running planning jobs instead can skip the already-published canary or publish a
-   new one. These checks govern the workflows, not direct npm installs or other deployment paths.
+9. **Out-of-order notice guard (amended 2026-12-20).** Because `notify-downstream` runs immediately after `dist-tags` /
+   `prove` rather than after `journeys`, the separate `dispatch-set` and `withhold-downstream` jobs are removed.
+   `notify-downstream` still installs no npm dependencies beside the release App key and still checks npm's `canary`
+   dist-tag (`overtakenNotice`) so re-running an older run never sends a superseded canary. These checks govern the
+   workflows, not direct npm installs or other deployment paths.
 
 ## Consequences
 
-- canary → journeys pass → downstream consumers; a passed canary's core + a person's approval → `next`; `next` →
-  journeys on the set npm holds + a person's approval → `latest`.
-- A canary reaches the consumers about 2.5 hours later than before, and one that breaks a journey never does. It stays
-  on npm's `canary` tag all the same: anyone who installs `canary` themselves gets it.
+- canary publish → downstream dev/staging consumers immediately, and full release journeys in parallel; a passed
+  canary's core/packs + a person's approval → `next`; `next` → journeys on the set npm holds + a person's approval →
+  `latest`.
+- Dev and staging consumers stay in lockstep with npm's `canary` tag instead of lagging by ~2.5 hours or stalling on
+  unrelated cross-OS/agent journey flakes, while `next` and `latest` (and production) remain strictly gated by full
+  release journeys.
 - Each night builds Rerail once, not twice: the canary, or nothing on a quiet night, when the journeys run on the newest
   core npm holds on `canary`, `next` or `latest` with the canary pack set.
 - The journeys on a canary record no pass for a release's own set: the promotion to `latest` still needs its own run

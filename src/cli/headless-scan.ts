@@ -48,7 +48,7 @@ import { loadNativeBinding, type GitPathIdentity, type GitPathSkipReason, type N
 import { acquireDirectoryAnalysisRegistration, acquireNamedAnalysisRun, analysisScopeHome, finishNamedAnalysisRegistration, scanContentStore } from "../engine/native/analysis-scope.js";
 import { assertContentStoreOwner } from "../engine/native/main-instance.js";
 import { SOURCE_LANGUAGES, SOURCE_NAMES } from "../engine/code-rule/code-rule-languages.js";
-import { runGit, runGitBytes, runGitWithoutBlockingBytes } from "../engine/git.js";
+import { runGit, runGitBytes, runGitWithoutBlockingBytes, type GitQuestion } from "../engine/git.js";
 import { isUtf8 } from "node:buffer";
 import { parseJsonWithoutDuplicateKeys } from "../engine/json-duplicate-keys.js";
 import { compareDeterministicStrings, ruleDocumentDigest, stableJsonText } from "../engine/stable-json.js";
@@ -205,7 +205,7 @@ export interface HeadlessScanOptions {
    * so a remote that receives the scan gets them from here.
    */
   ruleDocuments?: Map<string, RuleDocument>;
-  /** Installs the published packs the tree's `.rerail` configuration lists into a scan's own home; npm (`npmPackStore`) by default. */
+  /** Installs the published packs the tree lists, separately from the home's installed packs; npm (`npmPackStore`) by default. */
   packStore?: (home: string) => PackStore;
   /**
    * The caller's channel (`--channel`, or `RERAIL_CHANNEL`; Decision 0807), for a configuration that names none;
@@ -220,13 +220,13 @@ const SCAN_GIT_BUFFER = 256 * 1024 * 1024;
 /** Maximum skipped folders printed individually in human-readable `rerail scan` output; `--json` lists all. */
 const MAX_DESCRIBED_SKIPPED_FOLDERS = 10;
 
-function gitBytes(cwd: string, args: readonly string[]): Buffer {
-  return answered(args, runGitBytes(cwd, args, { maxBuffer: SCAN_GIT_BUFFER }));
+function gitBytes(cwd: string, args: readonly string[], question: GitQuestion): Buffer {
+  return answered(args, runGitBytes(cwd, args, { maxBuffer: SCAN_GIT_BUFFER, question }));
 }
 
 /** {@link gitBytes} without blocking: a diff asks a checkout's submodules at once, within the call's one time limit. */
-async function gitBytesWithoutBlocking(cwd: string, args: readonly string[]): Promise<Buffer> {
-  return answered(args, await runGitWithoutBlockingBytes(cwd, args, { maxBuffer: SCAN_GIT_BUFFER }));
+async function gitBytesWithoutBlocking(cwd: string, args: readonly string[], question: GitQuestion): Promise<Buffer> {
+  return answered(args, await runGitWithoutBlockingBytes(cwd, args, { maxBuffer: SCAN_GIT_BUFFER, question }));
 }
 
 /** The stdout of Git's `args`, which gave `result`; throws how it failed. */
@@ -236,13 +236,13 @@ function answered<T>(args: readonly string[], result: { status: number | null; s
   return result.stdout;
 }
 
-function gitMaybe(cwd: string, args: readonly string[]): string | null {
-  const result = runGit(cwd, args);
+function gitMaybe(cwd: string, args: readonly string[], question: GitQuestion): string | null {
+  const result = runGit(cwd, args, { question });
   return result.status === 0 ? result.stdout.replace(/\n$/u, "") : null;
 }
 
 function checkoutRef(root: string): Pick<ScanReport["checkout"], "ref" | "refHex"> {
-  const result = runGitBytes(root, ["symbolic-ref", "--quiet", "HEAD"]);
+  const result = runGitBytes(root, ["symbolic-ref", "--quiet", "HEAD"], { question: "read-head" });
   if (result.status !== 0) return { ref: null };
   const bytes = result.stdout.at(-1) === 10 ? result.stdout.subarray(0, -1) : result.stdout;
   return isUtf8(bytes) ? { ref: bytes.toString("utf8") } : { ref: null, refHex: bytes.toString("hex") };
@@ -259,7 +259,7 @@ async function diffPaths(root: string, against: string): Promise<{ paths: string
     ["diff", "--name-only", "--no-renames", "--relative", "--diff-filter=ACMRTUXB", "-z", against, "--"],
     ["ls-files", "--others", "--exclude-standard", "-z", "--"],
   ]) {
-    const bytes = await gitBytesWithoutBlocking(root, args);
+    const bytes = await gitBytesWithoutBlocking(root, args, "list-changed-files");
     let start = 0;
     for (let end = bytes.indexOf(0); end >= 0; end = bytes.indexOf(0, start)) {
       const name = bytes.subarray(start, end);
@@ -555,9 +555,9 @@ function scanRoot(options: HeadlessScanOptions): { root: string; requested: stri
     throw new Error("--analysis-scope requires --revision");
   }
   const requested = textRealPath(resolve(options.repo));
-  const top = gitMaybe(requested, ["rev-parse", "--show-toplevel"]);
+  const top = gitMaybe(requested, ["rev-parse", "--show-toplevel"], "locate-checkout");
   if (options.revision !== undefined && options.scope !== "repository") throw new Error("--revision applies only to --scope repository");
-  const bare = options.revision !== undefined && top === null && gitMaybe(requested, ["rev-parse", "--is-bare-repository"]) === "true";
+  const bare = options.revision !== undefined && top === null && gitMaybe(requested, ["rev-parse", "--is-bare-repository"], "locate-checkout") === "true";
   if (top === null && !bare) throw new Error(`${requested} is not inside a Git checkout`);
   const root = top === null ? requested : textRealPath(top);
   if (options.base !== undefined && options.scope !== "git-diff") throw new Error("--base applies only to --scope git-diff");
@@ -643,10 +643,10 @@ async function scanTarget(options: HeadlessScanOptions, root: string, source: Na
   }
   if (options.scope !== "git-diff") return { base: null, paths: null };
   if (options.base === undefined) {
-    const against = gitMaybe(root, ["rev-parse", "--verify", "--quiet", "HEAD"]) ?? gitBytes(root, ["hash-object", "-t", "tree", "--stdin"]).toString("ascii").trim();
+    const against = gitMaybe(root, ["rev-parse", "--verify", "--quiet", "HEAD"], "read-head") ?? gitBytes(root, ["hash-object", "-t", "tree", "--stdin"], "read-objects").toString("ascii").trim();
     return { base: null, ...(await diffPaths(root, against)) };
   }
-  const mergeBase = gitMaybe(root, ["merge-base", options.base, "HEAD"]);
+  const mergeBase = gitMaybe(root, ["merge-base", options.base, "HEAD"], "read-history");
   if (mergeBase === null) throw new Error(`--base ${options.base} has no merge base with HEAD in ${root}`);
   return { base: { ref: options.base, mergeBase }, ...(await diffPaths(root, mergeBase)) };
 }
@@ -1004,7 +1004,7 @@ function skippedScanFolders(root: string, paths: readonly string[] | null, audit
     .map(([path, { name, fileCount }]) => ({ path, fileCount, reason: `Rerail skips folders named ${name}` }));
 }
 
-/** `run` with the packs `declared` lists installed in a scratch folder of the scan's own, removed after. */
+/** `run` with declared packs: repository files stay in this scan's scratch folder; immutable npm versions retain their paths. */
 async function withDeclaredPacks<T>(
   root: string, declared: DeclaredPacks | undefined, packStore: HeadlessScanOptions["packStore"], following: ScanChannel,
   run: (packs: DeclaredScanPacks | undefined) => Promise<T>,
@@ -1149,7 +1149,7 @@ async function scanReport(
     repository,
     checkout: {
       path: root,
-      head: gitMaybe(root, ["rev-parse", "--verify", "--quiet", "HEAD"]),
+      head: gitMaybe(root, ["rev-parse", "--verify", "--quiet", "HEAD"], "read-head"),
       ...checkoutRef(root),
     },
     ...(source === undefined || options.revision === undefined ? {} : { source: { revision: options.revision, tree: source.tree, commit: source.commit ?? null } }),

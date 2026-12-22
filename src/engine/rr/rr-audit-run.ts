@@ -13,11 +13,11 @@ import { folderContains } from "../catalog/repository-model.js";
 import type { CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import { turnWaitMs } from "./rr-budgets.js";
-import { rrRunOptions, rrRunPolicies, type RrRun } from "./rr-runner.js";
+import { rrRunOptions, rrRunPolicies, type RrRun, type RrSourceGap } from "./rr-runner.js";
 import { leftRun, PROCESS_SLOTS, type RrRunEnd, type RrRunSlots } from "./rr-run-slots.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { insideAny } from "./rr-rule-scope.js";
-import { rrRunFailures, rrStoppedFailures, rrViolations } from "./rr-violations.js";
+import { rrRunFailures, rrSourceGapFailures, rrStoppedFailures, rrViolations } from "./rr-violations.js";
 
 /** What an audit's `.rerail` run adds to the audit. */
 export interface RrAuditResults {
@@ -131,6 +131,7 @@ export class RrAuditRun {
     const outcomes = await Promise.all(this.#parts.map(part => part.outcome!));
     const violations: CodeRuleViolation[] = [];
     const failures: AuditFailure[] = [];
+    const sourceGaps = new Map<string, RrSourceGap>();
     for (const [index, part] of this.#parts.entries()) {
       const outcome = outcomes[index]!;
       if (leftRun(outcome)) throw new Error("The .rerail run was stopped: its session closed");
@@ -142,8 +143,12 @@ export class RrAuditRun {
       } else {
         violations.push(...rrViolations(outcome.findings, part.rules, path => this.#audits(path)));
         failures.push(...part.changed, ...rrRunFailures(outcome.failures, part.rules));
+        for (const gap of outcome.sourceGaps ?? []) {
+          if (sourceGaps.get(gap.path)?.code !== "source-incomplete") sourceGaps.set(gap.path, gap);
+        }
       }
     }
+    failures.push(...rrSourceGapFailures([...sourceGaps.values()], path => this.#audits(path)));
     return { violations, failures };
   }
 

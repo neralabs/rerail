@@ -123,7 +123,7 @@ export function pendingMigrations(place: DetectionPlace): PendingMigration[] {
 
 /** The top level of the Git checkout `folder` is in, its real path; undefined outside Git. */
 export function repositoryAt(folder: string): string | undefined {
-  const top = runGit(folder, ["rev-parse", "--show-toplevel"]);
+  const top = runGit(folder, ["rev-parse", "--show-toplevel"], { question: "locate-checkout" });
   return top.status === 0 ? textRealPath(top.stdout.replace(/\n$/u, "")) : undefined;
 }
 

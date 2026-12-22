@@ -10,7 +10,7 @@ import { openRerailDatabase, type RerailDatabase } from "../storage/database.js"
 import { openRecordWriter, type RecordWriter } from "../storage/record-writes.js";
 import { isStoredItem, nameOnce, storedList, storedValue } from "../storage/stored-list.js";
 import { apartFromLockWaits } from "../storage/write-lock-wait.js";
-import { runGitWithoutBlocking } from "../git.js";
+import { runGitWithoutBlocking, type GitQuestion } from "../git.js";
 import { processState } from "../process-liveness.js";
 import { checkouts, repositoryAudits, auditRequests, policySessionOwners, auditSettings, sessions, audits, events } from "../storage/schema.js";
 import { isOmittedFailuresSummary, isSourceGap, type AuditFailure } from "./audit.js";
@@ -57,8 +57,8 @@ function hasCodeAndMessage(item: unknown): item is AuditFailure {
 }
 
 /** The paths Git lists for `args` in `workspaceRoot`, asked without blocking the thread; throws how Git failed. */
-async function gitPaths(workspaceRoot: string, args: readonly string[]): Promise<string[]> {
-  const result = await runGitWithoutBlocking(workspaceRoot, args, { maxBuffer: GIT_OUTPUT_LIMIT });
+async function gitPaths(workspaceRoot: string, args: readonly string[], question: GitQuestion): Promise<string[]> {
+  const result = await runGitWithoutBlocking(workspaceRoot, args, { maxBuffer: GIT_OUTPUT_LIMIT, question });
   if (result.error !== undefined) throw result.error;
   if (result.status !== 0) throw new Error(result.stderr.trim() || `git exited with code ${result.status ?? "unknown"}`);
   return result.stdout.split("\0").filter(Boolean);
@@ -75,7 +75,7 @@ function isDirectory(path: string): boolean {
 /** Which of `folders` (relative to `workspaceRoot`) are submodules its index declares: gitlinks, mode 160000. */
 async function declaredSubmodules(workspaceRoot: string, folders: readonly string[]): Promise<Set<string>> {
   if (folders.length === 0) return new Set();
-  return new Set((await gitPaths(workspaceRoot, ["--literal-pathspecs", "ls-files", "--stage", "-z", "--", ...folders]))
+  return new Set((await gitPaths(workspaceRoot, ["--literal-pathspecs", "ls-files", "--stage", "-z", "--", ...folders], "read-submodules"))
     .filter(entry => entry.startsWith("160000 "))
     .map(entry => entry.slice(entry.indexOf("\t") + 1)));
 }
@@ -88,9 +88,9 @@ async function declaredSubmodules(workspaceRoot: string, folders: readonly strin
  */
 async function gitDiffPaths(workspaceRoot: string, isRecordedCheckout: (path: string) => boolean, prefix = ""): Promise<string[]> {
   const entries = new Set([
-    ...await gitPaths(workspaceRoot, ["diff", "--name-only", "--no-renames", "--relative", "--ignore-submodules=none", "--diff-filter=ACMRTUXB", "-z", "--"]),
-    ...await gitPaths(workspaceRoot, ["diff", "--cached", "--name-only", "--no-renames", "--relative", "--ignore-submodules=none", "--diff-filter=ACMRTUXB", "-z", "--"]),
-    ...await gitPaths(workspaceRoot, ["ls-files", "--others", "--exclude-standard", "-z", "--"]),
+    ...await gitPaths(workspaceRoot, ["diff", "--name-only", "--no-renames", "--relative", "--ignore-submodules=none", "--diff-filter=ACMRTUXB", "-z", "--"], "list-changed-files"),
+    ...await gitPaths(workspaceRoot, ["diff", "--cached", "--name-only", "--no-renames", "--relative", "--ignore-submodules=none", "--diff-filter=ACMRTUXB", "-z", "--"], "list-changed-files"),
+    ...await gitPaths(workspaceRoot, ["ls-files", "--others", "--exclude-standard", "-z", "--"], "list-changed-files"),
   ].map(entry => entry.endsWith("/") ? entry.slice(0, -1) : entry));
   const folders = [...entries].filter(path => isDirectory(join(workspaceRoot, path)));
   const submodules = await declaredSubmodules(workspaceRoot, folders);

@@ -1,7 +1,6 @@
 import { staticImports } from "../support/static-imports.js";
 import { build } from "esbuild";
 import { describe, expect, it } from "vitest";
-import { predatesProof } from "../../../src/runtime/daemon-control.js";
 import {
   decodeEngineRefusal,
   decodeRerailEventResult,
@@ -29,11 +28,10 @@ async function bundleInputs(entryPoint: string): Promise<string[]> {
 }
 
 describe("warm hook dependency hygiene", () => {
-  it("keeps zod, semver and src/engine/git.ts out of daemon-control, event-wire, hook-presentation and session-records", async () => {
+  it("keeps zod, semver and src/engine/git.ts out of daemon-control, event-wire and session-records", async () => {
     for (const entry of [
       "src/runtime/daemon-control.ts",
       "src/runtime/daemon/event-wire.ts",
-      "src/runtime/daemon/hook-presentation.ts",
       "src/hosts/claude/claude-hook.ts",
     ]) {
       const inputs = await bundleInputs(entry);
@@ -138,14 +136,5 @@ describe("warm hook dependency hygiene", () => {
     expect(decodeEngineRefusal(encoded)).toEqual({ code: "inactive-session", message: "Inactive session: sess-9" });
     expect(decodeEngineRefusal(JSON.stringify({ error: "plain" }))).toBeUndefined();
     expect(decodeEngineRefusal(JSON.stringify({ error: "bad", code: "unknown-code" }))).toBeUndefined();
-  });
-
-  it("checks pre-proof daemon versions identically to semver without importing semver", () => {
-    for (const version of ["0.1.4", "0.0.9", "0.1.5-rc.1", "0.1.5-0", "0.1.4+build.1", "v0.1.4", " 0.1.4 "]) {
-      expect(predatesProof(version), version).toBe(true);
-    }
-    for (const version of ["0.1.5", "0.1.5+meta", "0.2.0", "1.0.0", "=0.1.4", "01.0.0", "0.1", "bad", ""]) {
-      expect(predatesProof(version), version).toBe(false);
-    }
   });
 });

@@ -338,7 +338,6 @@ export const JOBS = {
       // - fixtures/, packs/, conformance/, languages/, docs/rule-syntax/, gate/: test inputs & pack test-data locks
       // - scripts/profiling/sql-report.mjs + benchmark/sql-profile/: spawned by sql_executor::tests::profiling
       // - scripts/check/ci/{native-test-legs,path-free-builds}.mjs, scripts/s3/, .github/actions/{lfs,pack-test-data}/
-      // - .config/nextest.toml: the known flakes the legs retry once
       // - src/engine/code-rule/code-rule-language-registry.generated.ts: language registry parity
       // - tmp/: git_workspace::tests::discovers_current_repository_without_a_git_process asserts no tracked tmp/ file
       addPrefixes(blobs, paths, [
@@ -356,7 +355,6 @@ export const JOBS = {
       ]);
       for (const single of [
         "src/engine/code-rule/code-rule-language-registry.generated.ts",
-        ".config/nextest.toml",
         "scripts/check/ci/native-test-legs.mjs",
         "scripts/check/ci/path-free-builds.mjs",
         "scripts/profiling/sql-report.mjs",
@@ -367,6 +365,24 @@ export const JOBS = {
       // - `*.rerail` and `*.json`: walked by tape/tests.rs, rr_parser, rr_syntax, parser_tests, rr_aot, simdjson
       // - `*.rs`: scanned repo-wide by scripts/check/ci/path-free-builds.mjs
       addMatching(blobs, paths, (path) => path.endsWith(".rerail") || path.endsWith(".json") || path.endsWith(".rs"));
+      return { paths, extra: [] };
+    },
+  },
+  // Warm-build freshness marker for `rust-tests-build` on `main-warm-only` pushes (`rust` legs and `rust-tests-passed`
+  // skipped): tracks only the inputs that affect compiling the workspace test binaries and sccache store, never
+  // uploading under `rust-tests-checked-*` so PRs never skip Rust tests based on a warm build alone.
+  "rust-tests-warm": {
+    jobs: ["rust-tests-build"],
+    collect(root, blobs) {
+      const paths = basePaths(blobs);
+      const dirs = workspaceCrateDirs(root, blobs);
+      addCrateDirs(root, blobs, paths, dirs);
+      // fixtures/: `oracle!` embeds fixtures at compile time in `#[cfg(test)]`.
+      // languages/: read by native/build.rs.
+      addPrefixes(blobs, paths, [".github/actions/lfs/", "languages/", "fixtures/"]);
+      for (const single of ["scripts/check/ci/native-test-legs.mjs", "scripts/check/ci/path-free-builds.mjs"]) {
+        if (blobs.has(single)) paths.add(single);
+      }
       return { paths, extra: [] };
     },
   },

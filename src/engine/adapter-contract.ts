@@ -1,21 +1,7 @@
-import { createRequire } from "node:module";
+import { createHash, randomUUID } from "./node/crypto.js";
 import { steers, type RuleMode } from "./catalog/rule-mode.js";
 import type { Shell } from "./command-line.js";
 import type { ReportedPreimage } from "./code-rule/tool-result/reported-preimage.js";
-
-const contractCryptoRequire = createRequire(import.meta.url);
-let contractCryptoModule: typeof import("node:crypto") | undefined;
-function contractCrypto(): typeof import("node:crypto") {
-  return (contractCryptoModule ??= contractCryptoRequire("node:crypto") as typeof import("node:crypto"));
-}
-/** node:crypto's, loaded at the first call: a hook process that never steers does not load it. */
-function createHash(algorithm: string): ReturnType<typeof import("node:crypto").createHash> {
-  return contractCrypto().createHash(algorithm);
-}
-/** node:crypto's, loaded at the first call. */
-function randomUUID(): string {
-  return contractCrypto().randomUUID();
-}
 
 /** Every coding agent Rerail works with. */
 export const RERAIL_HOSTS = ["omp", "pi", "claude-code", "codex", "cursor"] as const;

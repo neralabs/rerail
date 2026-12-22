@@ -26,7 +26,7 @@ import {
   type SteerLines,
 } from "../../harness/hook-adapter.js";
 import { conflictLine, headlineText, steerHeadlines, type HeadlineLinkStyle } from "../../engine/code-rule/rerail-steer.js";
-import { hookSessionStartNote, linkedByAnswer, linkHookDeliveries } from "../../runtime/daemon/hook-presentation.js";
+import { linkDeliveries, linkedByAnswer, presentedSessionStartNote } from "../../presentation/hook-presentation.js";
 import { terminalDrawsHyperlinks } from "../../presentation/terminal-hyperlinks.js";
 import { colourDepth, rerailMark } from "../../presentation/rerail-mark.js";
 
@@ -92,7 +92,7 @@ export function claudeHookOutput(hook: string, deliveries: readonly HeldDelivery
  */
 async function sessionNote(hook: string, session: AdapterSession, answered: EventAnswerFacts): Promise<string | undefined> {
   if (hook !== "SessionStart") return undefined;
-  return await hookSessionStartNote(session, answered);
+  return await presentedSessionStartNote(session, answered);
 }
 
 export async function handleClaudeEvent(
@@ -232,6 +232,6 @@ async function answerClaudeHook(
   const mark = rerailMark(colourDepth(env));
   const note = await sessionNote(hook, { host: "claude-code", sessionId, cwd }, answered);
   const routed = await routeDeliveries(path, hook, found, CONTEXT_EVENTS, optionalText(input, "agent_id"), lock);
-  // `linkHookDeliveries` copies each delivery, so a steer the 0.1.2 hook held at `Stop` keeps its `late` mark.
-  return claudeHookOutput(hook, await linkHookDeliveries(routed, cwd, answered), { note, links, mark });
+  // `linkDeliveries` copies each delivery, so a steer the 0.1.2 hook held at `Stop` keeps its `late` mark.
+  return claudeHookOutput(hook, await linkDeliveries(routed, cwd, answered), { note, links, mark });
 }

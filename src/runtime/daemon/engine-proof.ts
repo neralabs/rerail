@@ -1,24 +1,11 @@
+import { createHmac, randomBytes, timingSafeEqual } from "../../engine/node/crypto.js";
 import { once } from "node:events";
 import { closeSync, openSync } from "node:fs";
 import type { RequestOptions } from "node:http";
-import { createRequire } from "node:module";
-import type { Socket } from "node:net";
+import { connect, type Socket } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
+import { nodeHttp } from "./http.js";
 import { isNamedPipe, pipeNameOf } from "./engine-pipe.js";
-
-const require = createRequire(import.meta.url);
-let httpModule: typeof import("node:http") | undefined;
-function nodeHttp(): typeof import("node:http") {
-  return (httpModule ??= require("node:http") as typeof import("node:http"));
-}
-let proofCryptoModule: typeof import("node:crypto") | undefined;
-function proofCrypto(): typeof import("node:crypto") {
-  return (proofCryptoModule ??= require("node:crypto") as typeof import("node:crypto"));
-}
-let proofNetModule: typeof import("node:net") | undefined;
-function proofNet(): typeof import("node:net") {
-  return (proofNetModule ??= require("node:net") as typeof import("node:net"));
-}
 
 /**
  * How a process asks whether the engine on a socket or pipe is this Rerail home's without presenting the home's access
@@ -58,7 +45,7 @@ export function isEngineChallenge(value: unknown): value is string {
  * reads it nothing about the capability. The label keeps it from matching an HMAC made for anything else.
  */
 export function engineProof(accessToken: string, challenge: string): string {
-  return proofCrypto().createHmac("sha256", accessToken).update(`rerail-engine-proof\n${challenge}`).digest("hex");
+  return createHmac("sha256", accessToken).update(`rerail-engine-proof\n${challenge}`).digest("hex");
 }
 
 /**
@@ -70,7 +57,7 @@ export function engineProof(accessToken: string, challenge: string): string {
 function provesChallenge(answer: Buffer, expected: string): boolean {
   try {
     const proof: unknown = (JSON.parse(answer.toString("utf8")) as { proof?: unknown } | null)?.proof;
-    return typeof proof === "string" && PROOF.test(proof) && proofCrypto().timingSafeEqual(Buffer.from(proof, "latin1"), Buffer.from(expected, "latin1"));
+    return typeof proof === "string" && PROOF.test(proof) && timingSafeEqual(Buffer.from(proof, "latin1"), Buffer.from(expected, "latin1"));
   } catch {
     return false;
   }
@@ -143,7 +130,7 @@ type PipeWait = (ms: number) => Promise<void>;
  */
 async function connectPipe(path: string, deadline: number, wait: PipeWait): Promise<Socket | EngineProofAnswer> {
   for (;;) {
-    const socket = proofNet().connect(pipeConnectPath(path));
+    const socket = connect(pipeConnectPath(path));
     const outcome = await connected(socket);
     if (outcome === true) return socket;
     socket.destroy();
@@ -238,7 +225,7 @@ export async function engineCapabilityProof(
   socketPath: string,
   accessToken: string,
   timeoutMs = 2_000,
-  { challenge = proofCrypto().randomBytes(32).toString("hex"), sleep: wait = sleep, waitForInstance = false }: EngineProofOptions = {},
+  { challenge = randomBytes(32).toString("hex"), sleep: wait = sleep, waitForInstance = false }: EngineProofOptions = {},
 ): Promise<EngineProofAnswer> {
   const asked = Date.now();
   const route = await proofRoute(socketPath, asked + (waitForInstance ? INSTANCE_WAIT_MS : timeoutMs), wait);
@@ -256,7 +243,7 @@ export async function engineHoldsCapability(
   socketPath: string,
   accessToken: string,
   timeoutMs = 2_000,
-  challenge: string = proofCrypto().randomBytes(32).toString("hex"),
+  challenge: string = randomBytes(32).toString("hex"),
 ): Promise<boolean> {
   return await engineCapabilityProof(socketPath, accessToken, timeoutMs, { challenge, waitForInstance: true }) === "proved";
 }

@@ -30,7 +30,7 @@ export {
   UNKNOWN_EFFECT,
   writtenFiles,
 } from "./adapter-contract.js";
-export { findGit, trustedPathEntries, trustedProgramOnPath } from "./git.js";
+export { findGit, gitStartCounts, trustedPathEntries, trustedProgramOnPath, type GitQuestion, type GitQuestionCount, type GitStartCounts } from "./git.js";
 export { LOCATE_ARGS } from "./catalog/checkouts/git-locate.js";
 export { auditRequestSchema } from "./audit/audit-control-schema.js";
 export { SqliteAuditControlStore } from "./audit/audit-control.js";
@@ -212,6 +212,7 @@ export {
   resetRepositoryHistory,
   resetRepositoryHistoryIn,
 } from "./storage/database.js";
+export { openRecordWriter } from "./storage/record-writes.js";
 export { DATABASE_RECOVERY_ADVICE } from "./storage/damage/database-damage.js";
 export { defaultRerailHome, STATUS_LINES_FOLDER } from "./storage/rerail-home.js";
 export { launcherRecordedNode } from "./node/launcher-node.js";

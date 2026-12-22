@@ -1,7 +1,6 @@
 import { existsSync } from "node:fs";
 import { lstat, mkdir, unlink } from "node:fs/promises";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
-import { createRequire } from "node:module";
 import { connect, type Socket } from "node:net";
 import { dirname, resolve as resolvePath } from "node:path";
 import { setFlagsFromString } from "node:v8";
@@ -36,6 +35,7 @@ import { isBusy } from "../engine/storage/sqlite-wal.js";
 import { waitForWriteLock } from "../engine/storage/write-lock-wait.js";
 import { openRecordWriter, type RecordWriter } from "../engine/storage/record-writes.js";
 import { DAEMON_ACCESS_HEADER, sameSecret } from "./daemon-control.js";
+import { nodeHttp } from "./daemon/http.js";
 import { ENGINE_CHALLENGE_HEADER, ENGINE_PROOF_PATH, engineHoldsCapability, engineProof, isEngineChallenge } from "./daemon/engine-proof.js";
 import { isNamedPipe } from "./daemon/engine-pipe.js";
 import { KeptRuntimes } from "./memory/kept-runtimes.js";
@@ -1153,12 +1153,6 @@ export function trackConnections(server: Server): ReadonlyMap<Socket, Connection
     });
   });
   return connections;
-}
-
-const require = createRequire(import.meta.url);
-let httpModule: typeof import("node:http") | undefined;
-function nodeHttp(): typeof import("node:http") {
-  return (httpModule ??= require("node:http") as typeof import("node:http"));
 }
 
 type TrackedEngineServer = Server & { readonly states: ReadonlyMap<Socket, ConnectionState> };

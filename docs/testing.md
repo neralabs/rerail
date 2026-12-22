@@ -35,18 +35,6 @@ real-process, host, or UI seam).
   fixed delays (`delay(ms)` / `setTimeout`) to prove "nothing else happened" (`Promise.race` failure-timeout bounds are
   fine).
 
-### Known flakes: one retry, until the fix
-
-A test that fails now and then on a busy runner is a bug to fix, not to retry. Until it is fixed, CI may run it again
-once, and nothing else may:
-
-- Only a test an open issue names gets a retry, one at most, scoped to that test: `{ retry: 1 }` on the vitest case
-  (never in a config), or its `test(=<path>)` in the `retries = 1` override of
-  [`.config/nextest.toml`](../.config/nextest.toml) for Rust. CI's Rust legs run libtest, not nextest, and retry the
-  same names (`scripts/check/ci/native-test-legs.mjs`).
-- Each retry's comment names the issue, and the fix's pull request once there is one.
-- The pull request that fixes the flake removes its retry.
-
 ## 3. Keep tests minimal, readable, and grounded in contracts
 
 - **Collapse uniform permutations into a table.** When testing several input/output variants that share the same setup

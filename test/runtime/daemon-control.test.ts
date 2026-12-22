@@ -1,5 +1,4 @@
 import * as childProcess from "node:child_process";
-import { stubDaemonRequest } from "./support/daemon-request.js";
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { EventEmitter, once } from "node:events";
@@ -12,6 +11,7 @@ import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
+import { stubDaemonRequest } from "./support/daemon-request.js";
 import { defaultEngineSocketPath, RerailDaemon } from "../../src/daemon/index.js";
 import { ENGINE_READER_ANSWER_MS, ENTRY_POINTS, PACKAGE_ROOT } from "../../src/engine/index.js";
 import type * as DaemonWaits from "../../src/runtime/daemon/daemon-waits.js";
@@ -794,8 +794,9 @@ describe("Rerail daemon control", () => {
     expect(lockChecks).toBe(1);
     const launching = new Error("the start went on to launch a daemon");
     const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
-    await expect(startDaemon({ home, packageRoot }, { dev: true, port: 0 }, { ...machine, spawn: () => { throw launching; } }))
-      .rejects.toBe(launching);
+    // The start checks SQLite only after a launch exits early, so the launch itself is where this start shows it went on.
+    const launches = { ...machine, spawn: () => { throw launching; } };
+    await expect(startDaemon({ home, packageRoot }, { dev: true, port: 0 }, launches)).rejects.toBe(launching);
     expect(lockChecks).toBe(2);
   }, 40_000);
 

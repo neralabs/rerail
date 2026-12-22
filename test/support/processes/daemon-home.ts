@@ -247,10 +247,12 @@ const errorsOf = new WeakMap<ChildProcess, Promise<string>>();
 /**
  * A daemon process of this checkout's build in `home`, started as a start launches one, with `args` after its own. Its
  * stdin is ignored, as a start's is, or with `stdin: "pipe"` a pipe from the test, on which {@link watchedExits} holds
- * its exit.
+ * its exit. `entry` is the build's daemon entry unless a test built its own bundle of it.
  */
-export function daemonProcess(home: string, env: NodeJS.ProcessEnv, args: readonly string[] = [], stdin: "ignore" | "pipe" = "ignore"): ChildProcess {
-  const entry = join(packageRoot, "dist", "cli", "daemon-entry.js");
+export function daemonProcess(
+  home: string, env: NodeJS.ProcessEnv, args: readonly string[] = [], stdin: "ignore" | "pipe" = "ignore",
+  entry = join(packageRoot, "dist", "cli", "daemon-entry.js"),
+): ChildProcess {
   const child = spawn(process.execPath, [entry, "--state-file", join(home, DAEMON_STATE_FILE), "--workspace-root", home, "--dev", ...args], {
     cwd: home, env, stdio: [stdin, "ignore", "pipe"], windowsHide: true,
   });
