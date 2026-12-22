@@ -154,7 +154,7 @@ regex-syntax = "=0.8.12"
 # Held at 0.40.2, not main's 0.41.1: 0.41 registers hooks (`progress_handler`, `commit_hook`,
 # `rollback_hook`, `authorizer`) through `&mut Connection`, and the engine installs them on connections its
 # statements share.
-rusqlite = { version = "=0.41.1", features = ["bundled", "column_decltype", "functions", "hooks", "limits", "modern_sqlite", "series", "vtab"] }
+rusqlite = { version = "=0.44.0", features = ["bundled", "column_decltype", "functions", "hooks", "limits", "modern_sqlite", "series", "vtab"] }
 fallible-iterator = "0.3"
 # Native Python grammar validation, pinned to the source oracle version (3.13).
 # `core.rerail`'s `syntax_error` for Python: a parser that follows CPython's grammar (Ruff's), since tree-sitter
@@ -295,7 +295,7 @@ rerail-transducer = { path = "../transducer", default-features = false, features
 rerail-workspace = { path = "../workspace", default-features = false, features = ["test-hooks"] }
 rerail-compiler = { path = "../compiler", features = ["test-hooks"] }
 ast-grep-language = { version = "=0.51.0", default-features = false, features = ["tree-sitter-bash", "tree-sitter-c", "tree-sitter-cpp", "tree-sitter-c-sharp", "tree-sitter-css", "tree-sitter-go", "tree-sitter-html", "tree-sitter-java", "tree-sitter-json", "tree-sitter-kotlin", "tree-sitter-lua", "tree-sitter-php", "tree-sitter-ruby", "tree-sitter-rust", "tree-sitter-scala", "tree-sitter-swift"] }
-rusqlite = { version = "=0.41.1", features = ["bundled", "limits", "hooks", "array"] }
+rusqlite = { version = "=0.44.0", features = ["bundled", "limits", "hooks", "array"] }
 tempfile = "=3.27.0"
 
 [target.'cfg(any(target_os = "macos", target_os = "linux", windows))'.dev-dependencies]
