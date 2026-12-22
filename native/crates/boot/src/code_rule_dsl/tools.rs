@@ -915,12 +915,15 @@ fn glob_dir_prefix(glob: &str) -> &str {
 }
 
 /// Literal file extension suffix of a glob (e.g. `".py"` for `"**/*.py"` or `"src/*.py"`),
-/// or `None` when the trailing filename has wildcards after its last dot or no extension.
+/// or `None` when the trailing filename uses brace expansion or wildcards after its last dot, or has no extension.
 fn glob_extension(glob: &str) -> Option<&str> {
     let file = glob.rsplit('/').next().unwrap_or(glob);
+    if file.contains(['{', '}']) {
+        return None;
+    }
     let dot = file.rfind('.')?;
     let ext = &file[dot..];
-    if ext.len() > 1 && !ext.contains(['*', '?', '[', '{']) { Some(ext) } else { None }
+    if ext.len() > 1 && !ext.contains(['*', '?', '[']) { Some(ext) } else { None }
 }
 
 /// Whether two `.scope include` globs can match a common path.
@@ -4513,17 +4516,23 @@ mod pack_grouping_tests {
         assert_eq!(overlap_members, vec![&[0, 1][..]], "overlapping **/* and **/*.py scopes must still fuse");
 
         // Language policies sharing `.scope text` globs still fuse even when `.scope exclude` differs (e.g. SQL migrations),
-        // and brace globs are treated as glob syntax rather than literal path segments.
+        // while language policies with differing `.scope text` globs stay apart; brace globs are treated as glob syntax.
         let sql_a = ".policy \"t:sql-a\" revision 1\n.language sql\n.scope include \"**/*.sql\", \"**/*.prisma\"\n.scope exclude \"a/**\"\n.scope text \"**/*.prisma\"\n.violation Sa(at: place) code \"sa\" \"sa\"\nSa(@place(p, 1)) :- doc(_, p, _).\n";
         let sql_b = ".policy \"t:sql-b\" revision 1\n.language sql\n.scope include \"**/*.sql\", \"**/*.prisma\"\n.scope exclude \"b/**\"\n.scope text \"**/*.prisma\"\n.violation Sb(at: place) code \"sb\" \"sb\"\nSb(@place(p, 1)) :- doc(_, p, _).\n";
-        let sql_paths = [write_policy(tmp.path(), "sql_a", sql_a), write_policy(tmp.path(), "sql_b", sql_b)];
+        let sql_c = ".policy \"t:sql-c\" revision 1\n.language sql\n.scope include \"**/*.sql\", \"**/*.toml\"\n.scope text \"**/*.toml\"\n.violation Sc(at: place) code \"sc\" \"sc\"\nSc(@place(p, 1)) :- doc(_, p, _).\n";
+        let sql_paths = [
+            write_policy(tmp.path(), "sql_a", sql_a),
+            write_policy(tmp.path(), "sql_b", sql_b),
+            write_policy(tmp.path(), "sql_c", sql_c),
+        ];
         let sql_refs: Vec<&std::path::Path> = sql_paths.iter().map(std::path::PathBuf::as_path).collect();
         let sql_texts = program_texts(&sql_refs).unwrap();
         let sql_groups = policy_groups(&sql_texts, &root, &serde_json::Value::Null);
         let sql_members: Vec<&[usize]> = sql_groups.iter().map(|g| g.members.as_slice()).collect();
-        assert_eq!(sql_members, vec![&[0, 1][..]], "language policies with matching text_globs and different excludes must still fuse");
+        assert_eq!(sql_members, vec![&[0, 1][..], &[2][..]], "language policies must fuse across different excludes when text_globs match, and stay apart when text_globs differ");
         assert!(globs_may_overlap("src/{a,b}/**", "src/a/**"));
         assert!(globs_may_overlap("**/*.{py,pyi}", "**/*.py"));
+        assert!(globs_may_overlap("**/{setup.py,conftest.py}", "**/*.py"));
 
         // End-to-end `run_policies` over the 4 text rules: `[2, 2, 1, 1]` and identical findings to running alone.
         let text_paths = &all_paths[0..4];
@@ -4575,8 +4584,8 @@ mod pack_grouping_tests {
         assert_eq!(sorted_findings(&batch), expected_findings, "{batch:#}");
     }
 
-    /// Pure-text rules also resolve to `TEXT_LANGUAGE` through `inputFiles` (`supplied_documents`) and whole-run
-    /// reuse (`changes_of_checked`): a `.py` file passed via `inputFiles` is read as text without Phase 1, and a
+    /// Pure-text rules also resolve to `TEXT_LANGUAGE` through `inputFiles` (`supplied_documents`) and support
+    /// end-to-end whole-run reuse: a `.py` file passed via `inputFiles` is read as text without Phase 1, and a
     /// repeat run against the same persistent store reuses the kept frame.
     #[test]
     fn languageless_pure_text_rule_with_input_files_and_reuse() {
