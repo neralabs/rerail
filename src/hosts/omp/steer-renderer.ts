@@ -1,4 +1,4 @@
-import type { ExtensionAPI, Theme } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI, ExtensionRows, Theme } from "@oh-my-pi/pi-coding-agent";
 import { isConflictNotice, isSteerRule, RULE_MESSAGE_TYPE, STEER_LINE_MESSAGE_TYPE, type ConflictNotice, type SteerRule } from "../../engine/adapter-contract.js";
 import { STEER_GLYPHS, steerRuleName } from "../../engine/code-rule/rerail-steer.js";
 import { colourDepth, rerailMark } from "../../presentation/rerail-mark.js";
@@ -98,32 +98,158 @@ export function formatOmpSteer(
   return [...rows, ...block.map(line => ({ detail: true, text: theme.fg("dim", terminalText(line)) }))];
 }
 
-type HostComponents = Pick<ExtensionAPI["pi"], "Container" | "Text">;
+const ANSI_ESCAPE = /\u001b(?:\[[0-9:;]*m|\]8;;[^\u0007]*\u0007)/gu;
+const ROW_TOKEN = /\u001b(?:\[[0-9:;]*m|\]8;;[^\u0007]*\u0007)| +|[^\u001b ]+/gu;
+const CLOSE_LINK = "\u001b]8;;\u0007";
+const RESET_SGR = "\u001b[0m";
+
+interface AnsiState {
+  sgr: string;
+  link: string;
+}
+
+interface RowPiece {
+  readonly space: boolean;
+  raw: string;
+  width: number;
+}
+
+function applyEscape(state: AnsiState, escape: string): void {
+  if (escape.startsWith("\u001b]8;;")) {
+    state.link = escape === CLOSE_LINK ? "" : escape;
+    return;
+  }
+  state.sgr = escape === RESET_SGR || escape === "\u001b[m" || escape === "\u001b[39m" || escape === "\u001b[22m"
+    ? ""
+    : escape;
+}
+
+function applyEscapesIn(state: AnsiState, raw: string): void {
+  for (const [escape] of raw.matchAll(ANSI_ESCAPE)) applyEscape(state, escape);
+}
+
+const closeEscapes = (state: AnsiState): string => `${state.link === "" ? "" : CLOSE_LINK}${state.sgr === "" ? "" : RESET_SGR}`;
+const openEscapes = (state: AnsiState): string => `${state.sgr}${state.link}`;
+const visibleLength = (text: string): number => [...text.replace(ANSI_ESCAPE, "")].length;
+
+function tokenizeRow(text: string): RowPiece[] {
+  const pieces: RowPiece[] = [];
+  for (const [token] of text.matchAll(ROW_TOKEN)) {
+    if (token.startsWith(" ")) {
+      pieces.push({ space: true, raw: token, width: token.length });
+      continue;
+    }
+    const width = token.startsWith("\u001b") ? 0 : [...token].length;
+    const previous = pieces.at(-1);
+    if (previous !== undefined && !previous.space) {
+      previous.raw += token;
+      previous.width += width;
+    } else {
+      pieces.push({ space: false, raw: token, width });
+    }
+  }
+  return pieces;
+}
+
+function hardWrapPiece(raw: string, inner: number, pad: string, state: AnsiState, lines: string[]): { current: string; col: number } {
+  let current = `${pad}${openEscapes(state)}`;
+  let col = 0;
+  for (const [part] of raw.matchAll(ROW_TOKEN)) {
+    if (part.startsWith("\u001b")) {
+      applyEscape(state, part);
+      current += part;
+      continue;
+    }
+    for (const char of part) {
+      if (col >= inner) {
+        lines.push(`${current}${closeEscapes(state)}`);
+        current = `${pad}${openEscapes(state)}`;
+        col = 0;
+      }
+      current += char;
+      col += 1;
+    }
+  }
+  return { current, col };
+}
+
+function wrapRow(text: string, indent: number, width: number): string[] {
+  if (Number.isNaN(width) || width <= 0) return [];
+  const cols = Math.floor(width);
+  const left = Math.min(indent, Math.max(0, cols - 1));
+  const right = cols - left > MARGIN ? MARGIN : 0;
+  const inner = Math.max(1, cols - left - right);
+  const pad = " ".repeat(left);
+  if (visibleLength(text) <= inner) return [`${pad}${text}`];
+
+  const state: AnsiState = { sgr: "", link: "" };
+  const lines: string[] = [];
+  let current = pad;
+  let col = 0;
+  let pendingSpace = "";
+  let pendingWidth = 0;
+
+  for (const piece of tokenizeRow(text)) {
+    if (piece.space) {
+      if (col === 0 && lines.length === 0 && piece.width <= inner) {
+        current += piece.raw;
+        col += piece.width;
+      } else if (col > 0) {
+        pendingSpace += piece.raw;
+        pendingWidth += piece.width;
+      }
+      continue;
+    }
+    if (col > 0 && col + pendingWidth + piece.width > inner) {
+      lines.push(`${current}${closeEscapes(state)}`);
+      current = `${pad}${openEscapes(state)}`;
+      col = 0;
+      pendingSpace = "";
+      pendingWidth = 0;
+    } else if (pendingWidth > 0) {
+      current += pendingSpace;
+      col += pendingWidth;
+      pendingSpace = "";
+      pendingWidth = 0;
+    }
+    if (col + piece.width <= inner) {
+      current += piece.raw;
+      col += piece.width;
+      applyEscapesIn(state, piece.raw);
+    } else {
+      ({ current, col } = hardWrapPiece(piece.raw, inner, pad, state, lines));
+    }
+  }
+  if (col > 0 || lines.length === 0) lines.push(current);
+  return lines;
+}
+
+/** Renders `rows` to `width`, padding each line (and wrapped continuations) by its margin and detail indent. */
+export function renderSteerRows(rows: readonly SteerRow[], width: number): string[] {
+  return rows.flatMap(row => wrapRow(row.text, MARGIN + (row.detail ? DETAIL_INDENT : 0), width));
+}
 
 /**
  * Draws `rerail.rule` messages, and the `rerail.steer-line` the person sees for steers that rode a tool result, as the
  * steer's one line per rule instead of OMP's default card, which repeats the whole model-facing block under the message
  * type, and a Merge Assist note as its conflict's line. The model still receives a `rerail.rule` message's full
- * `content`. The components are the host's own (`pi.pi`), never bundled copies; without them, or with neither a rule nor
- * a conflict in the message's details, the renderer declines and OMP's default card shows the content.
+ * `content`. Returns an OMP `ExtensionRows` renderer (`{ render(width) }`), keeping the extension free of bundled TUI
+ * copies; with neither a rule nor a conflict in the message's details, the renderer declines and OMP's default card
+ * shows the content.
  */
 export function registerOmpSteerRenderer(
-  pi: Pick<ExtensionAPI, "registerMessageRenderer"> & { pi?: Partial<HostComponents> },
+  pi: Pick<ExtensionAPI, "registerMessageRenderer">,
   hyperlinks: () => boolean = terminalDrawsHyperlinks,
   mark: () => string = () => rerailMark(colourDepth()),
 ): void {
   for (const customType of [RULE_MESSAGE_TYPE, STEER_LINE_MESSAGE_TYPE]) {
-    pi.registerMessageRenderer(customType, ({ content, details }, { expanded }, theme) => {
-      const { Container, Text } = pi.pi ?? {};
-      if (Container === undefined || Text === undefined) return undefined;
+    pi.registerMessageRenderer(customType, ({ content, details }, { expanded }, theme): ExtensionRows | undefined => {
       const text = typeof content === "string"
         ? content
         : content.flatMap(block => (block.type === "text" ? [block.text] : [])).join("\n");
       const rows = formatOmpSteer(text, detailRules(details), { expanded, hyperlinks: hyperlinks(), mark: mark() }, theme, detailConflict(details));
       if (rows.length === 0) return undefined;
-      const steer = new Container();
-      for (const row of rows) steer.addChild(new Text(row.text, MARGIN + (row.detail ? DETAIL_INDENT : 0), 0));
-      return steer;
+      return { render: width => renderSteerRows(rows, width) };
     });
   }
 }

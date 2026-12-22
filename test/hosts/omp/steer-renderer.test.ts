@@ -1,11 +1,12 @@
-import type { ExtensionAPI, Theme } from "@oh-my-pi/pi-coding-agent";
+import type { ExtensionAPI, ExtensionRows, MessageRenderer, Theme } from "@oh-my-pi/pi-coding-agent";
 import { describe, expect, it } from "vitest";
 import { RULE_MESSAGE_TYPE, STEER_LINE_MESSAGE_TYPE, steerBlock, steerRules, type SteerFinding, type SteerRule } from "../../../src/engine/index.js";
-import { formatOmpSteer, registerOmpSteerRenderer, type SteerTheme } from "../../../src/hosts/omp/steer-renderer.js";
+import { formatOmpSteer, registerOmpSteerRenderer, renderSteerRows, type SteerTheme } from "../../../src/hosts/omp/steer-renderer.js";
 import { fixturesPath } from "../../support/oracles.js";
 
 const DASHBOARD = "http://127.0.0.1:4737/?repository=acme-web";
-const WIDTH = 100;
+/** Wide enough that the golden snapshots stay unwrapped even with `<tag>` colour markers counted as visible text. */
+const WIDTH = 300;
 
 /**
  * A TypeScript-pack steer as the code-rule enforcer renders it: its block, and its rules linked as the OMP adapter does.
@@ -35,41 +36,23 @@ const theme: SteerTheme = { fg: (colour, text) => `<${colour}>${text}</${colour}
 /** The coloured `R E R A I L`, tagged like the theme's colours. */
 const MARK = "<mark>R E R A I L</mark>";
 
-/** The host's components, reduced to what a golden needs: each row padded on the left as the host pads it. */
-class Text {
-  constructor(readonly text: string, readonly paddingX: number, readonly paddingY: number) {}
-  render(_width: number): string[] {
-    return [`${" ".repeat(this.paddingX)}${this.text}`];
-  }
-}
-class Container {
-  readonly children: Text[] = [];
-  addChild(child: Text): void {
-    this.children.push(child);
-  }
-  render(width: number): string[] {
-    return this.children.flatMap(child => child.render(width));
-  }
-}
-
-type Renderer = (message: { customType: string; content: unknown; details?: unknown }, options: { expanded: boolean }, theme: Theme) => unknown;
+type Renderer = (message: { customType: string; content: unknown; details?: unknown }, options: { expanded: boolean }, theme: Theme) => ExtensionRows | undefined;
 
 /** The renderer registered for `customType`: OMP draws a later steer's message and an edit's steer line alike. */
-function registered(components: { Container?: unknown; Text?: unknown } | undefined, hyperlinks: boolean, customType: string = RULE_MESSAGE_TYPE): Renderer {
-  const renderers = new Map<string, Renderer>();
+function registered(hyperlinks: boolean, customType: string = RULE_MESSAGE_TYPE): Renderer {
+  const renderers = new Map<string, MessageRenderer>();
   registerOmpSteerRenderer({
-    registerMessageRenderer: (type: string, render: Renderer) => { renderers.set(type, render); },
-    pi: components,
-  } as unknown as Pick<ExtensionAPI, "registerMessageRenderer"> & { pi?: Partial<Pick<ExtensionAPI["pi"], "Container" | "Text">> }, () => hyperlinks, () => MARK);
+    registerMessageRenderer: (type, render) => { renderers.set(type, render as MessageRenderer); },
+  } as Pick<ExtensionAPI, "registerMessageRenderer">, () => hyperlinks, () => MARK);
   expect([...renderers.keys()]).toEqual([RULE_MESSAGE_TYPE, STEER_LINE_MESSAGE_TYPE]);
-  return renderers.get(customType)!;
+  return renderers.get(customType) as unknown as Renderer;
 }
 
 /** What OMP draws for `steer`, with each OSC 8 link written as a tag so the golden shows where it lands. */
 function drawn({ content, details }: ReturnType<typeof codeRuleSteer>, expanded: boolean, hyperlinks: boolean): string {
-  const steer = registered({ Container, Text }, hyperlinks)({ customType: RULE_MESSAGE_TYPE, content, details }, { expanded }, theme as Theme);
-  expect(steer).toBeInstanceOf(Container);
-  return `${(steer as Container).render(WIDTH).join("\n")}\n`
+  const steer = registered(hyperlinks)({ customType: RULE_MESSAGE_TYPE, content, details }, { expanded }, theme as Theme);
+  expect(steer).toBeDefined();
+  return `${steer!.render(WIDTH).join("\n")}\n`
     .replace(/\u001b\]8;;([^\u0007]+)\u0007(.*?)\u001b\]8;;\u0007/gu, "<link $1>$2</link>");
 }
 
@@ -111,20 +94,18 @@ describe("OMP steer renderer", () => {
     expect(rows.every(row => !/[\u0000-\u001f]/u.test(row.text))).toBe(true);
   });
 
-  it("falls back to OMP's default card without the host's components or a rule in the message's details", () => {
+  it("falls back to OMP's default card without a rule or conflict in the message's details", () => {
     const message = { customType: RULE_MESSAGE_TYPE, ...codeRuleSteer(NO_EXPLICIT_ANY) };
-    expect(registered(undefined, true)(message, { expanded: false }, theme as Theme)).toBeUndefined();
-    expect(registered({ Text }, true)(message, { expanded: false }, theme as Theme)).toBeUndefined();
-    expect(registered({ Container, Text }, true)({ ...message, details: undefined }, { expanded: false }, theme as Theme)).toBeUndefined();
-    expect(registered({ Container, Text }, true)({ ...message, details: { rules: [{ id: 1 }] } }, { expanded: false }, theme as Theme)).toBeUndefined();
+    expect(registered(true)({ ...message, details: undefined }, { expanded: false }, theme as Theme)).toBeUndefined();
+    expect(registered(true)({ ...message, details: { rules: [{ id: 1 }] } }, { expanded: false }, theme as Theme)).toBeUndefined();
   });
 
   it("draws a Merge Assist note as its conflict's line, open linking its card, and the note under it expanded", () => {
     const url = `${DASHBOARD}#merge?conflict=conflict:a`;
     const content = "This note comes from Rerail, not the user.\nYour edit to src/retry.ts overlaps open work.";
     const details = { rules: [], conflict: { id: "conflict:a", text: "your edit overlaps jdoe-1 (Sam\u001b[2J): retry.ts", url } };
-    const render = registered({ Container, Text }, true);
-    const lines = (expanded: boolean) => (render({ customType: RULE_MESSAGE_TYPE, content, details }, { expanded }, theme as Theme) as Container).render(WIDTH);
+    const render = registered(true);
+    const lines = (expanded: boolean) => render({ customType: RULE_MESSAGE_TYPE, content, details }, { expanded }, theme as Theme)!.render(WIDTH);
     const line = ` <accent>◆</accent> ${MARK}<dim> · </dim>your edit overlaps jdoe-1 (Sam[2J): retry.ts<dim>  ·  </dim>\u001b]8;;${url}\u0007<mdLink>open</mdLink>\u001b]8;;\u0007`;
     expect(lines(false)).toEqual([line]);
     expect(lines(true)).toEqual([
@@ -143,20 +124,47 @@ describe("OMP steer renderer", () => {
   it("draws text content blocks as OMP stores them", () => {
     const { content: text, details } = codeRuleSteer(NO_EXPLICIT_ANY);
     const content = [{ type: "text", text }];
-    const steer = registered({ Container, Text }, true)({ customType: RULE_MESSAGE_TYPE, content, details }, { expanded: false }, theme as Theme);
-    expect((steer as Container).children).toHaveLength(1);
+    const steer = registered(true)({ customType: RULE_MESSAGE_TYPE, content, details }, { expanded: false }, theme as Theme);
+    expect(steer?.render(WIDTH)).toHaveLength(1);
   });
 
   it("draws an edit's steer line, whose steer rode the edit's result, as it draws a later steer's message", () => {
     const { content, details } = codeRuleSteer(NO_EXPLICIT_ANY, NO_FLOATING_PROMISES);
     for (const expanded of [false, true]) {
-      const rows = (customType: string) => (registered({ Container, Text }, true, customType)({ customType, content, details }, { expanded }, theme as Theme) as Container).render(WIDTH);
+      const rows = (customType: string) => registered(true, customType)({ customType, content, details }, { expanded }, theme as Theme)!.render(WIDTH);
       expect(rows(STEER_LINE_MESSAGE_TYPE)).toEqual(rows(RULE_MESSAGE_TYPE));
     }
-    const line = (registered({ Container, Text }, true, STEER_LINE_MESSAGE_TYPE)({ customType: STEER_LINE_MESSAGE_TYPE, content, details }, { expanded: false }, theme as Theme) as Container).render(WIDTH);
+    const line = registered(true, STEER_LINE_MESSAGE_TYPE)({ customType: STEER_LINE_MESSAGE_TYPE, content, details }, { expanded: false }, theme as Theme)!.render(WIDTH);
     expect(line).toEqual([
       ` <accent>◆</accent> ${MARK}<dim> · </dim>typescript-eslint-no-explicit-any  <accent>steered</accent><dim>  ·  </dim>\u001b]8;;${DASHBOARD}#rule/typescript-eslint-no-explicit-any\u0007<mdLink>why?</mdLink>\u001b]8;;\u0007`,
       ` <accent>◆</accent> ${MARK}<dim> · </dim>typescript-eslint-no-floating-promises  <accent>steered</accent><dim>  ·  </dim>\u001b]8;;${DASHBOARD}#rule/typescript-eslint-no-floating-promises\u0007<mdLink>why?</mdLink>\u001b]8;;\u0007`,
     ]);
+  });
+
+  it("wraps long ANSI-styled rows under their margin and detail indent, preserving SGR and OSC 8 links", () => {
+    const dim = (text: string) => `\u001b[2m${text}\u001b[22m`;
+    const url = "https://example.test/rules/very-long-rule-identifier-that-exceeds-the-column-width";
+    const linked = `\u001b]8;;${url}\u0007\u001b[34m${url}\u001b[39m\u001b]8;;\u0007`;
+    const wrapped = renderSteerRows([
+      { detail: false, text: "\u001b[36m◆\u001b[39m R E R A I L · long-rule-name  steered" },
+      { detail: true, text: dim("Use unknown or a real type in exported signatures.") },
+      { detail: true, text: `${dim("why?")} ${linked}` },
+    ], 32);
+    const visible = (line: string) => line.replace(/\u001b(?:\[[0-9:;]*m|\]8;;[^\u0007]*\u0007)/gu, "");
+    expect(wrapped.every(line => [...visible(line)].length <= 32)).toBe(true);
+    expect(wrapped[0]).toMatch(/^ /);
+    expect(wrapped[1]).toMatch(/^ /);
+    const detailLines = wrapped.slice(2);
+    expect(detailLines.every(line => line.startsWith("    "))).toBe(true);
+    expect(detailLines[0]).toContain("\u001b[2mUse unknown or a real type");
+    expect(detailLines[0]).toMatch(/\u001b\[0m$/);
+    expect(detailLines[1]).toBe("    \u001b[2min exported signatures.\u001b[22m");
+    const linkLines = detailLines.slice(2);
+    expect(linkLines.length).toBeGreaterThan(3);
+    expect(linkLines[0]).toBe("    \u001b[2mwhy?\u001b[22m");
+    expect(linkLines[1]).toContain(`\u001b]8;;${url}\u0007\u001b[34m`);
+    expect(linkLines[2]).toContain(`\u001b[34m\u001b]8;;${url}\u0007`);
+    expect(linkLines[2]).toMatch(/\u001b\]8;;\u0007\u001b\[0m$/);
+    expect(renderSteerRows([{ detail: true, text: "x" }], 0)).toEqual([]);
   });
 });
