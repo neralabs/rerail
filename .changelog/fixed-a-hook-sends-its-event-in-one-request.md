@@ -1,1 +1,1 @@
-Claude Code, Codex and Cursor hooks skip two requests per tool call when the running daemon comes from the same updated installation. They check whether Rerail is on in your checkout in the request that sends the event.
+Claude Code, Codex and Cursor hooks skip two requests per hook event when the running daemon comes from the same updated installation. They check whether Rerail is on in your checkout in the request that sends the event.
