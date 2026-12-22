@@ -5,7 +5,7 @@ written down (REVIEW.md, CONTEXT.md, `src/README.md`, `docs/`) and has broken be
 repository with `.rerail` rule files or `packs/*/pack.json`; it is a `repository` pack, added for the whole repository (see
 `docs/rule-packs.md`).
 
-The pack ships 85 rules: 48 in Steer mode, which steer the coding agent in the session, and 37 in Log mode, which only
+The pack ships 86 rules: 48 in Steer mode, which steer the coding agent in the session, and 38 in Log mode, which only
 record. A Steer rule matches nothing on `main` today. A rule is in Log when code the maintainers merged still breaks
 it, when the place the code should use does not exist yet, or when it should run a while before it steers. Each Log
 rule's Gaps say which, and what has to land before it can steer. Every rule is a code rule but
@@ -107,6 +107,7 @@ rules, whose files are under `.github/`, come from a copy of the tree. Live chec
 | Testing | `rerail-test-use-stub-user-home` | Direct `HOME` or `USERPROFILE` env stubbing in tests instead of `stubUserHome` | Steer |
 | Code hygiene | `rerail-no-todo-comments` | `TODO`, `FIXME`, `XXX`, `TO-DO` and `TO DO` deferred-work comments in TypeScript, JavaScript and Rust | Steer |
 | Code hygiene | `rerail-test-no-duplicate-blocks` | Runs of 10 or more duplicated implementation lines within or across `src/` files | Log |
+| Code hygiene | `rerail-test-no-hand-rolled-log-dedup` | Bespoke per-module, closure, static, or per-instance state built only to suppress repeated error logs instead of `nameOnce` or a plain log line | Log |
 
 ## Rule details
 
@@ -945,3 +946,19 @@ History: Built on #1547's duplicated helper blocks between `src/engine/rr/rr-edi
 
 Gaps: Log because 17 legacy duplicate copies across 11 files remain under `src/` today. Catches exact normalized Type-1
 copies; copies that rename identifiers or reorder statements wait on Type-2 / Type-3 clone primitives.
+
+### `rerail-test-no-hand-rolled-log-dedup`
+
+Flags bespoke per-module, closure-captured, static, or per-instance flags, sets, maps, and last-message latches under
+`src/` (`*.ts`, `*.tsx`, excluding `src/engine/storage/stored-list.ts`, declaration files, and tests) whose only job is
+to stop an error log from repeating. Reports the write that records "already logged" across early-return gates,
+if-gated writes, log-then-record latches, and snapshot gates, including recovery-logged flags and sets with selective
+cleanup loops. Leaves alone `nameOnce` itself and its callers, plain error logs, per-call local state, one-shot info or
+tip notices on `console.log`, threshold warnings, teardown and reentrancy guards, state that drives behavior elsewhere,
+and genuine circuit or retry breakers managing backoff, counters, or reconnect timers.
+
+History: Built on #813, #974, #1143, and #1327 (`src/runtime/runtime.ts`'s multi-field `#controlErrors` dedup).
+Verified against `packs/rerail/upstream/rerail-test/`.
+
+Gaps: Log because 19 legacy hand-rolled error-log dedup sites remain under `src/` today. Misses check-and-write helper
+indirections, file-local log wrappers whose name is not a log verb, and counter-as-once latches (`#misses += 1`).

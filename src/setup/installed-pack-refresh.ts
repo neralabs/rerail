@@ -17,6 +17,16 @@ export function needsInstalledPackRefresh(args: readonly string[], managedChild 
 }
 
 /**
+ * Records that `coreVersion` has a fresh installed pack set in `home`, so subsequent commands do not re-check npm for
+ * a first-use refresh. Safe to call after installing into an empty pack store or after a successful refresh.
+ */
+export async function recordInstalledPackRefresh(home: string, coreVersion: string): Promise<void> {
+  const receipt = join(home, PACK_REFRESH_FOLDER, `${encodeURIComponent(coreVersion)}.json`);
+  mkdirSync(join(home, PACK_REFRESH_FOLDER), { recursive: true });
+  await replaceFile(receipt, `${JSON.stringify({ coreVersion })}\n`, { mode: 0o600 });
+}
+
+/**
  * The success receipt is per core version, written only after the existing update really succeeded. A failed or
  * offline check leaves no receipt and the next invocation tries again. Explicit packs updates force the same path,
  * so the updater's explicit child records success without an automatic update during install --refresh as well.
@@ -39,8 +49,7 @@ export async function refreshInstalledPacks(
     if (force) await removeWithRetry(receipt);
     const code = await update();
     if (code !== 0) return code;
-    mkdirSync(join(home, PACK_REFRESH_FOLDER), { recursive: true });
-    await replaceFile(receipt, `${JSON.stringify({ coreVersion })}\n`, { mode: 0o600 });
+    await recordInstalledPackRefresh(home, coreVersion);
     return 0;
   });
 }

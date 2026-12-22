@@ -1,7 +1,7 @@
 import { totalmem } from "node:os";
 import { describe, expect, it } from "vitest";
 import { engineCores } from "../../../src/engine/rr/cpu-quota.js";
-import { daemonMemoryBytes, describeBudgets, localWorkerBudgets, localWorkerCount, rrBudgets, rrMemoryBytes } from "../../../src/engine/rr/rr-budgets.js";
+import { daemonMemoryBytes, describeBudgets, localWorkerBudgets, localWorkerColdDeadlineMs, localWorkerCount, rrBudgets, rrMemoryBytes } from "../../../src/engine/rr/rr-budgets.js";
 
 describe("describeBudgets", () => {
   it("reads rule files on every core, for at most 5 minutes", () => {
@@ -26,6 +26,8 @@ describe("describeBudgets", () => {
     expect(budgets.deadlineMs).toBe(60_000);
     expect(budgets.store).toBe(false);
     expect(localWorkerBudgets({ RERAIL_RR_DEADLINE_MS: "12000" }).deadlineMs).toBe(12_000);
+    expect(localWorkerColdDeadlineMs({})).toBe(5 * 60_000);
+    expect(localWorkerColdDeadlineMs({ RERAIL_RR_DEADLINE_MS: "12000" })).toBe(12_000);
     expect(localWorkerCount({})).toBe(Math.max(1, Math.min(4, Math.floor(engineCores() / 4))));
     expect(localWorkerCount({ RERAIL_RR_LOCAL_WORKERS: "3" })).toBe(3);
     expect(() => localWorkerCount({ RERAIL_RR_LOCAL_WORKERS: "0" })).toThrow("RERAIL_RR_LOCAL_WORKERS");

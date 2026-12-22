@@ -1,0 +1,1 @@
+Installing packs into an empty Rerail home now records the core's pack-refresh receipt so later commands do not stall offline re-checking npm; uninstall now recognizes Rerail's `backups`, `created-rules`, `rules`, `rules-conflicts`, and `rules-removed` folders; and file-local `.rerail` workers use a 5-minute cold-compile budget so large packs finish compiling on busy machines.

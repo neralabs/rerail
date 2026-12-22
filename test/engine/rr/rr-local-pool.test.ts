@@ -13,13 +13,13 @@ const OK: RrRunOutcome = { status: "completed", findings: [], failures: [], file
 
 interface FakeWorker {
   readonly session: ResidentRrSession;
-  readonly calls: { root: string; policies: readonly string[]; inputFiles: readonly string[] | undefined }[];
+  readonly calls: { root: string; policies: readonly string[]; inputFiles: readonly string[] | undefined; deadlineMs: number }[];
   closed: boolean;
   forgotten: string[];
   setLost(why: string): void;
 }
 
-function makeWorker(onRun: (root: string, policies: readonly string[], inputFiles: readonly string[] | undefined) => Promise<RrRunOutcome>): FakeWorker {
+function makeWorker(onRun: (root: string, policies: readonly string[], inputFiles: readonly string[] | undefined, deadlineMs: number) => Promise<RrRunOutcome>): FakeWorker {
   let lost: string | undefined;
   const calls: FakeWorker["calls"] = [];
   const forgotten: string[] = [];
@@ -34,9 +34,9 @@ function makeWorker(onRun: (root: string, policies: readonly string[], inputFile
       get lost() {
         return lost;
       },
-      async run(root, run) {
-        calls.push({ root, policies: run.policies, inputFiles: run.inputFiles });
-        return await onRun(root, run.policies, run.inputFiles);
+      async run(root, run, deadlineMs) {
+        calls.push({ root, policies: run.policies, inputFiles: run.inputFiles, deadlineMs });
+        return await onRun(root, run.policies, run.inputFiles, deadlineMs);
       },
       forget(root) {
         forgotten.push(root);
@@ -275,5 +275,83 @@ describe("RrLocalPool", () => {
       await pool.release();
     }
     expect(pool.measuredWallMs(["/a.rerail"], {})).toBeUndefined();
+  });
+
+  it("gives cold policy compiles and warm checks queued behind running or queued cold compiles the cold deadline, and invalidates on fingerprint edits", async () => {
+    vi.useFakeTimers();
+    const gates = new Map<string, PromiseWithResolvers<RrRunOutcome>>();
+    const gate = (key: string): PromiseWithResolvers<RrRunOutcome> => {
+      const created = Promise.withResolvers<RrRunOutcome>();
+      gates.set(key, created);
+      return created;
+    };
+    const workers: FakeWorker[] = [];
+    const pool = new RrLocalPool(
+      () => {
+        const worker = makeWorker(async (_root, policies, inputFiles) => {
+          const key = `${policies[0]}:${inputFiles?.join(",") ?? ""}`;
+          const pending = gates.get(key);
+          if (pending !== undefined) {
+            gates.delete(key);
+            return await pending.promise;
+          }
+          return OK;
+        });
+        workers.push(worker);
+        return worker.session;
+      },
+      new PoolMemory(),
+      () => 1,
+      () => 1_000,
+      () => 5_000,
+    );
+    pool.hold();
+    try {
+      // 1. Warm set A at fingerprint "v1": cold compile gets 5 s, warm measurement gets 1 s.
+      await pool.warm({ root: "/repo", policies: ["/a.rerail"], options: {}, policyFingerprint: "v1" });
+      expect(pool.measuredWallMs(["/a.rerail"], {}, "v1")).toBe(OK.wallMs);
+
+      // 2. Warm check for compiled A queued behind a running cold compile of B does not time out at the 1 s warm deadline.
+      const coldBGate = gate("/b.rerail:b.py");
+      const coldB = pool.run({ root: "/repo", policies: ["/b.rerail"], options: {}, inputFiles: ["b.py"] });
+      const warmBehindRunningCold = pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, policyFingerprint: "v1", inputFiles: ["a1.ts"] });
+      await vi.advanceTimersByTimeAsync(2_000);
+      coldBGate.resolve({ ...OK, wallMs: 2_000 });
+      expect(await coldB).toEqual({ ...OK, wallMs: 2_000 });
+      expect(await warmBehindRunningCold).toEqual(OK);
+
+      // 3. Warm check for compiled A queued behind a *queued* cold compile of C (while worker runs warm A) also gets the cold wait.
+      const warmAGate = gate("/a.rerail:a2.ts");
+      const coldCGate = gate("/c.rerail:c.py");
+      const runningWarmA = pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, policyFingerprint: "v1", inputFiles: ["a2.ts"] });
+      const queuedColdC = pool.run({ root: "/repo", policies: ["/c.rerail"], options: {}, inputFiles: ["c.py"] });
+      const warmBehindQueuedCold = pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, policyFingerprint: "v1", inputFiles: ["a3.ts"] });
+      warmAGate.resolve(OK);
+      await vi.advanceTimersByTimeAsync(2_000);
+      coldCGate.resolve({ ...OK, wallMs: 2_000 });
+      expect(await runningWarmA).toEqual(OK);
+      expect(await queuedColdC).toEqual({ ...OK, wallMs: 2_000 });
+      expect(await warmBehindQueuedCold).toEqual(OK);
+
+      // 4. Editing A's content at the same path changes its fingerprint: invalidates measurement and gets the cold 5 s deadline again.
+      expect(pool.measuredWallMs(["/a.rerail"], {}, "v2")).toBeUndefined();
+      expect(await pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, policyFingerprint: "v2", inputFiles: ["a4.ts"] })).toEqual(OK);
+      expect(await pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, policyFingerprint: "v2", inputFiles: ["a5.ts"] })).toEqual(OK);
+
+      expect(workers).toHaveLength(1);
+      expect(workers[0]!.calls.map(call => ({ policies: call.policies, inputFiles: call.inputFiles, deadlineMs: call.deadlineMs }))).toEqual([
+        { policies: ["/a.rerail"], inputFiles: [], deadlineMs: 5_000 },
+        { policies: ["/a.rerail"], inputFiles: [], deadlineMs: 1_000 },
+        { policies: ["/b.rerail"], inputFiles: ["b.py"], deadlineMs: 5_000 },
+        { policies: ["/a.rerail"], inputFiles: ["a1.ts"], deadlineMs: 1_000 },
+        { policies: ["/a.rerail"], inputFiles: ["a2.ts"], deadlineMs: 1_000 },
+        { policies: ["/c.rerail"], inputFiles: ["c.py"], deadlineMs: 5_000 },
+        { policies: ["/a.rerail"], inputFiles: ["a3.ts"], deadlineMs: 1_000 },
+        { policies: ["/a.rerail"], inputFiles: ["a4.ts"], deadlineMs: 5_000 },
+        { policies: ["/a.rerail"], inputFiles: ["a5.ts"], deadlineMs: 1_000 },
+      ]);
+    } finally {
+      await pool.release();
+    }
   });
 });

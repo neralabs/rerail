@@ -1917,6 +1917,28 @@
           "text": "function collectSummary(rows: { count: number; status: string; name: string }[]) {\n  let total = 0;\n  let failed = 0;\n  const names: string[] = [];\n  for (const row of rows) {\n    total += row.count;\n    if (row.status === \"failed\") {\n      failed += 1;\n      names.push(row.name);\n    }\n  }\n  const ratio = total === 0 ? 0 : failed / total;\n  names.sort();\n  return { total, failed, ratio, names };\n}\n\nexport const summarize = collectSummary;\nexport const digest = collectSummary;\n"
         }
       }
+    },
+    {
+      "id": "rerail-test-no-hand-rolled-log-dedup",
+      "document": "rules/rerail-test-no-hand-rolled-log-dedup.rerail",
+      "title": "Use nameOnce or a plain log line instead of hand-rolled error-log dedup state",
+      "group": "Code hygiene",
+      "tags": ["logging", "error-handling"],
+      "dimensions": {
+        "risk": "maintainability",
+        "layer": "code",
+        "severity": "medium"
+      },
+      "examples": {
+        "caught": {
+          "path": "src/daemon/poller.ts",
+          "text": "export class Poller {\n  #warned = false;\n\n  tick(error: Error): void {\n    if (this.#warned) return;\n    this.#warned = true;\n    process.stderr.write(`rerail: poll failed: ${error.message}\\n`);\n  }\n}\n"
+        },
+        "passes": {
+          "path": "src/daemon/poller.ts",
+          "text": "import { nameOnce } from \"../engine/storage/stored-list.js\";\n\nexport class Poller {\n  tick(file: string, error: Error): void {\n    nameOnce(process.stderr, { file, place: \"poll\" }, `rerail: poll failed: ${error.message}\\n`);\n  }\n}\n"
+        }
+      }
     }
   ]
 }

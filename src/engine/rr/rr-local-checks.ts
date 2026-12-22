@@ -51,6 +51,11 @@ interface LocalCheck {
 /** How much sooner than a boundary's wait the last check must have ended for the next to be waited for (as `rr-checkout-session.ts`). */
 export const QUICK_MARGIN_MS = 150;
 
+/** Content fingerprint of `rules`' files and includes so in-place rule edits invalidate pool warm state and cold budgets. */
+function rrRunPolicyFingerprint(rules: readonly RerailRuleEntry[]): string {
+  return JSON.stringify(rules.map(rule => rule.files.map(file => [file.path, file.sha256])));
+}
+
 /** Whether `rule` is active in at least one folder of the checkout. */
 function isOn(rule: RerailRuleEntry): boolean {
   return rule.placement.some(entry => entry.mode !== null);
@@ -190,7 +195,8 @@ export class RerailLocalChecks {
     // its own hook. A worker that finds no stored program prepares its own copy, which the edit then runs in.
     for (const { key, rules } of checkGroups(home, group)) {
       if (this.#closed) return;
-      await this.#host.pool.warm({ root: this.#host.workspaceRoot, ...localProgram(rules), programKey: key });
+      const policyFingerprint = rrRunPolicyFingerprint(rules);
+      await this.#host.pool.warm({ root: this.#host.workspaceRoot, ...localProgram(rules), policyFingerprint, programKey: key });
     }
   }
 
@@ -259,7 +265,7 @@ export class RerailLocalChecks {
   async #runGroup(check: LocalCheck, rules: readonly RerailRuleEntry[], programKey: string | null): Promise<RrLocalOutcome> {
     const outcome = await this.#host.pool.run({
       root: this.#host.workspaceRoot, programKey,
-      ...localProgram(rules),
+      ...localProgram(rules), policyFingerprint: rrRunPolicyFingerprint(rules),
       inputFiles: check.files.map(file => file.edit.path),
       signal: check.controller.signal,
     });
@@ -275,7 +281,7 @@ export class RerailLocalChecks {
   #groupWallMs(active: readonly RerailRuleEntry[], matching: readonly RerailRuleEntry[]): number | undefined {
     const groups = localGroups(active, matching).flatMap(group => checkGroups(defaultRerailHome(), group, this.#host.pool.canDivide));
     const times = groups.filter(({ rules }) => rules.some(rule => matching.includes(rule)))
-      .map(({ rules }) => this.#host.pool.measuredWallMs?.(rrRunPolicies(rules), rrRunOptions(rules)));
+      .map(({ rules }) => this.#host.pool.measuredWallMs?.(rrRunPolicies(rules), rrRunOptions(rules), rrRunPolicyFingerprint(rules)));
     return times.every((time): time is number => time !== undefined) ? times.reduce((sum, time) => sum + time, 0) : undefined;
   }
 

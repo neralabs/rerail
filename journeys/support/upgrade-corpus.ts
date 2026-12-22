@@ -15,6 +15,7 @@
 import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { describeDeadlineMs } from "../../src/engine/index.js";
+import { auditSettled } from "./audit.js";
 import { daemonClient } from "./daemon-client.js";
 import { pollUntil, type Sandbox } from "./sandbox.js";
 import { scriptedSession, type TurnResult } from "./scripted-agent.js";
@@ -519,13 +520,15 @@ async function scan(sandbox: Sandbox): Promise<StateRecord["scan"]> {
 
 /** A session that writes each file in `breaks` (relative to the repository), and the rules each write was steered by. */
 async function steeredBy(sandbox: Sandbox, sessionId: string, breaks: Record<string, string>): Promise<Record<string, string[]>> {
+  const api = daemonClient(sandbox);
   const session = scriptedSession(sandbox, "claude-code", sessionId);
   await session.start();
   const steered: Record<string, string[]> = {};
   try {
     for (const [path, text] of Object.entries(breaks).sort()) {
       const turns: TurnResult[] = [await session.write(path, text)];
-      // A check may outlast the write's own hooks: the next call carries it.
+      // Wait for cold checks (such as `.rerail` rules after an upgrade) to finish before the next call collects late steers.
+      await auditSettled(api, sessionId);
       turns.push(await session.shell("git status --short"));
       const ids = new Set<string>();
       for (const steer of turns.flatMap((turn) => turn.steers)) {
