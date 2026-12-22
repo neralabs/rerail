@@ -139,6 +139,18 @@ it.each([
   }
 });
 
+it("gives the engine socket's headers 30 seconds and the whole request no Node deadline", async () => {
+  const sent = await postEvent();
+  sent.on("error", () => {}); // Closed below with its body unsent.
+  const arrived = Promise.withResolvers<IncomingMessage>();
+  await daemonRequests(async () => {
+    sent.flushHeaders();
+    const { socket } = await arrived.promise;
+    sent.destroy();
+    expect(socket.server).toMatchObject({ headersTimeout: 30_000, requestTimeout: 0 });
+  }, arrived.resolve);
+});
+
 it("finishes unused requests quietly when subagent hooks have no agent id", async () => {
   const log = vi.spyOn(process.stderr, "write");
   const { requests, eventAnswers } = await daemonRequests(async () => {
