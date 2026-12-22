@@ -39,7 +39,7 @@ import {
   bounded,
   configureHostAuth,
   hostCommand,
-  jsonlFiles,
+  sessionTranscriptFiles,
   removeHostAuth,
   requireBuilt,
   run,
@@ -221,7 +221,7 @@ async function transcripts(
   carriers: (sessionId: string) => readonly string[],
 ): Promise<{ file: string; sessionId: string; steerEntries: string[] }[]> {
   const found = [];
-  for (const file of await jsonlFiles(directory)) {
+  for (const file of await sessionTranscriptFiles(directory)) {
     const lines = (await readFile(file, "utf8")).split("\n").filter(Boolean).map(line => TranscriptLine.parse(JSON.parse(line)));
     const sessionId = lines.find(line => line.type === "session")?.id ?? "?";
     const steerEntries = lines.flatMap((line, index) => {

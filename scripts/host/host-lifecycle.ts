@@ -46,7 +46,7 @@ import {
   upsertLibraryRule,
 } from "../../src/engine/index.js";
 import { setRepositoryStarted, SqliteSessionReader, stopDaemon, type SessionEventRecord } from "../../src/runtime/index.js";
-import { DIST, ensureFresh, jsonlFiles } from "./host-harness.js";
+import { DIST, ensureFresh, sessionTranscriptFiles } from "./host-harness.js";
 
 type Host = "omp" | "pi";
 
@@ -348,7 +348,7 @@ export async function readLedger(root: string, events: readonly SessionEventReco
 
 /** The host's session jsonl under `sessionDir`: the steer entry, and the assistant messages around it. */
 async function readHostTranscript(sessionDir: string, steerContent: string): Promise<HostTranscript> {
-  const files = await jsonlFiles(sessionDir);
+  const files = await sessionTranscriptFiles(sessionDir);
   const lines = (await Promise.all(files.map((file) => readFile(file, "utf8")))).flatMap((text) => text.split("\n").filter(Boolean));
   const entries = lines.map((line) => HostEntry.parse(JSON.parse(line)));
   const steerEntries = entries.flatMap((entry, index) =>

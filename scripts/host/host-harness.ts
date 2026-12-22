@@ -187,6 +187,32 @@ export async function jsonlFiles(directory: string): Promise<string[]> {
   return files.flat();
 }
 
+async function isSessionTranscript(path: string): Promise<boolean> {
+  const text = await unlessMissing(readFile(path, "utf8"));
+  if (text === undefined) return false;
+  // OMP 19+ writes a `type: "title"` slot on line 1 ahead of the `type: "session"` header; Pi puts `type: "session"`
+  // on line 1. Non-transcript sidecars under a session's artifacts directory (`changes.jsonl`) carry no session header.
+  for (const line of text.split("\n").filter((entry) => entry.trim() !== "").slice(0, 2)) {
+    try {
+      const entry: unknown = JSON.parse(line);
+      if (entry !== null && typeof entry === "object" && "type" in entry && entry.type === "session") return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+/**
+ * Session transcript `.jsonl` files below `directory` (files carrying a `type: "session"` header on line 1 or after
+ * OMP 19+'s line-1 `type: "title"` slot). Skips non-transcript sidecars such as `<session>/changes.jsonl`.
+ */
+export async function sessionTranscriptFiles(directory: string): Promise<string[]> {
+  const files = await jsonlFiles(directory);
+  const matched = await Promise.all(files.map(isSessionTranscript));
+  return files.filter((_, index) => matched[index]);
+}
+
 /** The Seatbelt profile `host` runs under: writes only inside `sandbox`. */
 export async function sandboxProfile(sandbox: string, host: RerailHost): Promise<string> {
   const path = join(sandbox, "rerail.sb");

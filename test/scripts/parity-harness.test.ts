@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { sessionTranscriptFiles } from "../../scripts/host/host-harness.js";
 import { leave, readLedger } from "../../scripts/host/host-lifecycle.js";
 import { codexPatchedRoute, hasCompletedViolation, isInconclusive } from "../../scripts/host/host-smoke.js";
 import {
@@ -152,6 +153,26 @@ describe("live harness evidence", () => {
     const patched = [assertion("Codex patched api/route.py", true), assertion("apply_patch hooks recorded", true),
       assertion("steered at the patch's own result", false)];
     expect(isInconclusive(patched, 0)).toBe(false);
+  });
+
+  it("collects only session transcript jsonl files and skips OMP change-journal sidecars", async () => {
+    const root = await mkdtemp(join(tmpdir(), "rerail-transcripts-"));
+    try {
+      const stem = "2026-12-22T15-00-00-000Z_s1";
+      const main = join(root, `${stem}.jsonl`);
+      const artifacts = join(root, stem);
+      const child = join(artifacts, "subagent-1.jsonl");
+      await mkdir(artifacts, { recursive: true });
+      // OMP 19+ writes a `type: "title"` slot on line 1 ahead of `type: "session"`; Pi starts with `type: "session"`.
+      await writeFile(main, '{"type":"title","v":1,"title":"","updatedAt":"2026-12-22T15:00:00.000Z"}\n{"type":"session","id":"s1"}\n{"type":"message","message":{"role":"user","content":"hi"}}\n');
+      await writeFile(child, '{"type":"session","id":"sub-1"}\n');
+      await writeFile(join(artifacts, "changes.jsonl"), '{"type":"change","agent":"Main","path":"api/probe.py"}\n');
+      await writeFile(join(artifacts, "empty.jsonl"), "\n");
+      await writeFile(join(artifacts, "corrupt.jsonl"), "{not json\n");
+      expect((await sessionTranscriptFiles(root)).sort()).toEqual([main, child].sort());
+    } finally {
+      await removeFolder(root);
+    }
   });
 });
 

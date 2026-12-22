@@ -55,7 +55,7 @@ import {
   ensureFresh,
   hostCli,
   hostCommand,
-  jsonlFiles,
+  sessionTranscriptFiles,
   readDeliveries,
   removeHostAuth,
   run,
@@ -291,7 +291,7 @@ function addUsage(total: Usage, usage: z.infer<typeof TranscriptUsage>): void {
 /** The harness's main session file: the one whose first user message is the prompt (subagents may write their own). */
 async function mainTranscript(directory: string, prompt: string): Promise<{ file: string; entries: unknown[] } | undefined> {
   const firstLine = prompt.split("\n")[0] ?? prompt;
-  for (const file of await jsonlFiles(directory)) {
+  for (const file of await sessionTranscriptFiles(directory)) {
     const entries = (await readFile(file, "utf8")).split("\n").filter(Boolean).map((line) => JSON.parse(line) as unknown);
     const user = entries.flatMap((entry) => {
       const message = TranscriptMessage.safeParse(entry).data?.message;
