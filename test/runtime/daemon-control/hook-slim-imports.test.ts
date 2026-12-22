@@ -28,7 +28,7 @@ async function bundleInputs(entryPoint: string): Promise<string[]> {
 }
 
 describe("warm hook dependency hygiene", () => {
-  it("keeps zod, semver and src/engine/git.ts out of event-wire, and zod out of session records and the hook's imports", async () => {
+  it("keeps zod, semver and src/engine/git.ts out of event-wire, zod out of session records and the footer out of the hook", async () => {
     // The daemon client is main's: it loads semver only for a proof check, so a bundle of it holds semver unread.
     const inputs = await bundleInputs("src/runtime/daemon/event-wire.ts");
     const forbidden = inputs.filter(
@@ -38,8 +38,11 @@ describe("warm hook dependency hygiene", () => {
         || file === "src/engine/git.ts",
     );
     expect(forbidden).toEqual([]);
-    const imports = await staticImports("src/runtime/session-records.ts", "src/hosts/claude/claude-hook-adapter.ts", "src/harness/hook-host.ts");
-    expect(imports.filter(path => path.split("/")[0] === "zod" || path === "src/presentation/session-presentation.ts")).toEqual([]);
+    const records = await staticImports("src/runtime/session-records.ts");
+    expect(records.filter(path => path.split("/")[0] === "zod")).toEqual([]);
+    // Main's engine link builds its requests with the zod schemas, so the hook loads zod as main's does; not the footer.
+    const hook = await staticImports("src/hosts/claude/claude-hook-adapter.ts", "src/harness/hook-host.ts");
+    expect(hook.filter(path => path === "src/presentation/session-presentation.ts")).toEqual([]);
   }, 30_000);
 
   it("avoids top-level ESM node:crypto imports in warm hook modules", async () => {
