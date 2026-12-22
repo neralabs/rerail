@@ -98,8 +98,16 @@ export function formatOmpSteer(
   return [...rows, ...block.map(line => ({ detail: true, text: theme.fg("dim", terminalText(line)) }))];
 }
 
+/**
+ * Handles only the escape sequences `formatOmpSteer` emits: single-layer SGR from `theme.fg` / `rerailMark`
+ * (no nested SGR stacks) and BEL-terminated OSC 8 links from `hyperlink`. Column width counts East Asian
+ * Wide/Fullwidth characters and default-presentation emoji as 2 cells, and combining marks / ZWJ / variation
+ * selectors as 0 cells.
+ */
 const ANSI_ESCAPE = /\u001b(?:\[[0-9:;]*m|\]8;;[^\u0007]*\u0007)/gu;
 const ROW_TOKEN = /\u001b(?:\[[0-9:;]*m|\]8;;[^\u0007]*\u0007)| +|[^\u001b ]+/gu;
+const ZERO_WIDTH = /^[\p{Mn}\p{Me}\u200d\ufe00-\ufe0f]$/u;
+const WIDE_EMOJI = /^\p{Emoji_Presentation}$/u;
 const CLOSE_LINK = "\u001b]8;;\u0007";
 const RESET_SGR = "\u001b[0m";
 
@@ -112,6 +120,31 @@ interface RowPiece {
   readonly space: boolean;
   raw: string;
   width: number;
+}
+
+function isEastAsianWide(cp: number): boolean {
+  return (cp >= 0x1100 && cp <= 0x115f)
+    || cp === 0x2329 || cp === 0x232a
+    || (cp >= 0x2e80 && cp <= 0xa4cf && cp !== 0x303f)
+    || (cp >= 0xac00 && cp <= 0xd7a3)
+    || (cp >= 0xf900 && cp <= 0xfaff)
+    || (cp >= 0xfe10 && cp <= 0xfe19)
+    || (cp >= 0xfe30 && cp <= 0xfe6f)
+    || (cp >= 0xff01 && cp <= 0xff60)
+    || (cp >= 0xffe0 && cp <= 0xffe6)
+    || (cp >= 0x20000 && cp <= 0x3fffd);
+}
+
+function charWidth(char: string): number {
+  if (ZERO_WIDTH.test(char)) return 0;
+  const cp = char.codePointAt(0)!;
+  return isEastAsianWide(cp) || WIDE_EMOJI.test(char) ? 2 : 1;
+}
+
+function stringWidth(text: string): number {
+  let width = 0;
+  for (const char of text) width += charWidth(char);
+  return width;
 }
 
 function applyEscape(state: AnsiState, escape: string): void {
@@ -130,7 +163,7 @@ function applyEscapesIn(state: AnsiState, raw: string): void {
 
 const closeEscapes = (state: AnsiState): string => `${state.link === "" ? "" : CLOSE_LINK}${state.sgr === "" ? "" : RESET_SGR}`;
 const openEscapes = (state: AnsiState): string => `${state.sgr}${state.link}`;
-const visibleLength = (text: string): number => [...text.replace(ANSI_ESCAPE, "")].length;
+const visibleWidth = (text: string): number => stringWidth(text.replace(ANSI_ESCAPE, ""));
 
 function tokenizeRow(text: string): RowPiece[] {
   const pieces: RowPiece[] = [];
@@ -139,7 +172,7 @@ function tokenizeRow(text: string): RowPiece[] {
       pieces.push({ space: true, raw: token, width: token.length });
       continue;
     }
-    const width = token.startsWith("\u001b") ? 0 : [...token].length;
+    const width = token.startsWith("\u001b") ? 0 : stringWidth(token);
     const previous = pieces.at(-1);
     if (previous !== undefined && !previous.space) {
       previous.raw += token;
@@ -161,13 +194,14 @@ function hardWrapPiece(raw: string, inner: number, pad: string, state: AnsiState
       continue;
     }
     for (const char of part) {
-      if (col >= inner) {
+      const width = charWidth(char);
+      if (col > 0 && col + width > inner) {
         lines.push(`${current}${closeEscapes(state)}`);
         current = `${pad}${openEscapes(state)}`;
         col = 0;
       }
       current += char;
-      col += 1;
+      col += width;
     }
   }
   return { current, col };
@@ -180,12 +214,13 @@ function wrapRow(text: string, indent: number, width: number): string[] {
   const right = cols - left > MARGIN ? MARGIN : 0;
   const inner = Math.max(1, cols - left - right);
   const pad = " ".repeat(left);
-  if (visibleLength(text) <= inner) return [`${pad}${text}`];
+  if (visibleWidth(text) <= inner) return [`${pad}${text}`];
 
   const state: AnsiState = { sgr: "", link: "" };
   const lines: string[] = [];
   let current = pad;
   let col = 0;
+  let hasContent = false;
   let pendingSpace = "";
   let pendingWidth = 0;
 
@@ -200,10 +235,11 @@ function wrapRow(text: string, indent: number, width: number): string[] {
       }
       continue;
     }
-    if (col > 0 && col + pendingWidth + piece.width > inner) {
-      lines.push(`${current}${closeEscapes(state)}`);
+    if (piece.width > 0 && col + pendingWidth + piece.width > inner) {
+      if (hasContent) lines.push(`${current}${closeEscapes(state)}`);
       current = `${pad}${openEscapes(state)}`;
       col = 0;
+      hasContent = false;
       pendingSpace = "";
       pendingWidth = 0;
     } else if (pendingWidth > 0) {
@@ -215,9 +251,11 @@ function wrapRow(text: string, indent: number, width: number): string[] {
     if (col + piece.width <= inner) {
       current += piece.raw;
       col += piece.width;
+      if (piece.width > 0) hasContent = true;
       applyEscapesIn(state, piece.raw);
     } else {
       ({ current, col } = hardWrapPiece(piece.raw, inner, pad, state, lines));
+      hasContent = col > 0;
     }
   }
   if (col > 0 || lines.length === 0) lines.push(current);

@@ -166,5 +166,18 @@ describe("OMP steer renderer", () => {
     expect(linkLines[2]).toContain(`\u001b[34m\u001b]8;;${url}\u0007`);
     expect(linkLines[2]).toMatch(/\u001b\]8;;\u0007\u001b\[0m$/);
     expect(renderSteerRows([{ detail: true, text: "x" }], 0)).toEqual([]);
+
+    // Wide CJK characters count as 2 columns so rows wrap instead of overflowing, and leading spaces before an
+    // over-long word do not emit a blank first line.
+    const cjk = renderSteerRows([
+      { detail: false, text: "◆ R E R A I L · 変更が競合しています変更が競合しています  ·  open" },
+      { detail: true, text: dim("    /a/very/long/path/that/exceeds/the/narrow/width") },
+    ], 32);
+    const columns = (line: string) => [...visible(line)].reduce((sum, ch) => sum + (/[\u3000-\u9fff]/u.test(ch) ? 2 : 1), 0);
+    expect(cjk.every(line => columns(line) <= 32)).toBe(true);
+    expect(cjk.join("\n")).toContain("open");
+    const indentedPath = cjk.filter(line => line.startsWith("    "));
+    expect(indentedPath.length).toBeGreaterThan(1);
+    expect(visible(indentedPath[0]!).trim()).not.toBe("");
   });
 });
