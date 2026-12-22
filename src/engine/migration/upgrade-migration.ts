@@ -26,6 +26,9 @@ import { RERAIL_DATABASE_FILE, type RerailDatabase } from "../storage/database.j
 /** The schema id of `rerail migrate --json`'s document. */
 export const MIGRATE_SCHEMA = "rerail.migrate/1";
 
+/** In the Rerail home: backups written before `rerail migrate` changes files or the database. */
+export const MIGRATE_BACKUPS_FOLDER = "backups";
+
 /**
  * The steps, in the order they run. This machine's own first: the rules an earlier Rerail kept in its database become
  * files in the Rerail home (`personal-rules`), which Rerail also does on its own at its first run after an update
@@ -558,7 +561,7 @@ export class MigrationBackup {
   private ensureFolder(): string {
     if (this.folder === undefined) {
       const stamp = new Date().toISOString().replace(/[:.]/gu, "-");
-      const folder = join(this.home, "backups", `migrate-${stamp}-${process.pid}-${randomUUID()}`);
+      const folder = join(this.home, MIGRATE_BACKUPS_FOLDER, `migrate-${stamp}-${process.pid}-${randomUUID()}`);
       mkdirSync(join(folder, "files"), { recursive: true, mode: 0o700 });
       this.folder = folder;
     }
