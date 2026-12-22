@@ -369,6 +369,20 @@ fn an_unreadable_atom_block_names_its_path() {
     assert_eq!(error.to_string(), format!("corrupt content store: atoms blocks: open {}: {missing}", dir.join("d1.blk").display()));
 }
 
+/// A capture that cannot put the atoms blocks beside its file: the report names the folder it copies them into.
+#[test]
+fn a_capture_that_cannot_copy_its_atoms_names_the_folder() {
+    let path = path("capture");
+    let store = ContentStore::open(&path).unwrap();
+    let capture = path.with_file_name("capture.sqlite");
+    // A file where the capture's blocks folder goes: the copy cannot clear it.
+    let into = atoms_dir(&capture);
+    std::fs::write(&into, []).unwrap();
+    let error = store.capture_prefilter(&capture, &[]).unwrap_err();
+    let cause = std::fs::remove_dir_all(&into).unwrap_err();
+    assert_eq!(error.to_string(), format!("content store I/O error: copy atoms blocks into {}: {cause}", into.display()));
+}
+
 /// A-R4: atoms appended in a transaction that rolled back are not the store's. A new process reads none of them and
 /// gives their ids out again; this process stores them with its next write.
 #[test]

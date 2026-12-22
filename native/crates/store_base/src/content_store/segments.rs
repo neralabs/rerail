@@ -538,7 +538,7 @@ pub fn write_segments(dir: &Path, entries: &[(&[u8], i64, &[u8; 32])], flush: re
 mod tests {
     use super::*;
 
-    /// A store I/O error says what the store was doing and to which path, after the OS's own words.
+    /// A store I/O error says what the store was doing and to which path, before the OS's own words.
     #[test]
     fn a_store_io_error_names_the_operation_and_path() {
         let tmp = tempfile::tempdir().unwrap();
