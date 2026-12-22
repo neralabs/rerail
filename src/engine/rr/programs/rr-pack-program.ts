@@ -28,6 +28,8 @@ export interface LocalProgram {
   readonly files?: readonly RerailRuleFile[] | undefined;
   /** Keep rule boundaries: a rule's documents, options and library inputs must stay together when split. */
   readonly rules?: readonly LocalRule[];
+  /** Who asks for this selection (`programGroup`): a refusal is kept per group, never in the key. */
+  readonly group?: string | undefined;
 }
 
 /** Order matters to batching. The files include transitive library reads and the directives selecting each grammar. */
@@ -41,8 +43,13 @@ export function programKey(program: LocalProgram, engine = program.files && engi
   return createHash("sha256").update(JSON.stringify(inputs)).digest("hex");
 }
 
-export function localProgram(rules: readonly LocalRule[]): LocalProgram {
-  return { rules, policies: rrRunPolicies(rules), options: rrRunOptions(rules), files: rules.flatMap(rule => rule.files) };
+export function localProgram(rules: readonly LocalRule[], group?: string): LocalProgram {
+  return { rules, policies: rrRunPolicies(rules), options: rrRunOptions(rules), files: rules.flatMap(rule => rule.files), group };
+}
+
+/** One installed pack's defaults (`root` empty), or one checkout's pack or its own rules. */
+export function groupName(root: string, pack: string | undefined): string {
+  return `${root}\0${pack ?? ""}`;
 }
 
 type Grouped = { readonly provenance: { readonly source: { readonly kind: string; readonly packId: string | null } } };
@@ -61,6 +68,11 @@ export function localGroups<Rule extends Grouped>(active: readonly Rule[], match
   const groups = Map.groupBy(active, rule => installedPack(rule) ? rule.provenance.source.packId : null);
   const chosen = new Set(matching);
   return [...groups.values()].filter(group => group.some(rule => chosen.has(rule)));
+}
+
+/** The program a checkout at `root` runs one of its groups (`localGroups`) in, named for its refusals. */
+export function groupProgram(root: string, group: readonly (LocalRule & Grouped)[]): LocalProgram {
+  return localProgram(group, groupName(root, group.find(installedPack)?.provenance.source.packId ?? undefined));
 }
 
 function halves<T>(rules: readonly T[]): T[][] {
@@ -141,7 +153,7 @@ function notPrepared(outcome: RrChildOutcome): string {
   return "the engine did not prepare it";
 }
 
-/** A session opening and the daemon can share a build. An edit never waits for it. */
+/** The one build of each program: the daemon, a session's opening and an edit that ask for it wait for the same one. */
 // not checkout-keyed: Rerail homes, then program keys; each build's own `finally` ends its entry.
 const preparing = new Map<string, Map<string, Promise<boolean>>>();
 
@@ -208,18 +220,27 @@ export async function prepareLocalProgram(home: string, program: LocalProgram, c
 /** Another process holds the home's preparation lock: no failure of this program. */
 class PreparingElsewhere extends Error {}
 
-// not checkout-keyed: suppress consecutive failures of the same selection per home. A different selection ends it,
-// so reverting a rule change can retry a previously refused program.
-const failures = new Map<string, string>();
+// not checkout-keyed: per home, each group's refused selection. That group's next selection ends its refusal, so
+// reverting a rule change can retry a previously refused program; another group's selections leave it.
+const refusals = new Map<string, Map<string, string>>();
+
+/** Ends the refusals of `home` that `ended` names, by group and refused key. */
+function endRefusals(home: string, ended: (group: string, key: string) => boolean): void {
+  const groups = refusals.get(home);
+  for (const [group, key] of groups ?? []) {
+    if (ended(group, key)) groups!.delete(group);
+  }
+  if (groups?.size === 0) refusals.delete(home);
+}
 
 function knownOutcome(home: string, key: string, program: LocalProgram): boolean | undefined {
   if (stored(home, key, program)) {
-    failures.delete(home);
+    endRefusals(home, (_group, refused) => refused === key);
     usedImage(home, key);
     return true;
   }
-  if (failures.get(home) === key) return false;
-  failures.delete(home);
+  if ([...refusals.get(home)?.values() ?? []].includes(key)) return false;
+  endRefusals(home, group => group === (program.group ?? key));
   return undefined;
 }
 
@@ -267,7 +288,7 @@ async function endRemovedPacks(home: string, catalog: RuleCatalog): Promise<void
 }
 
 function failedOnce(home: string, key: string, program: LocalProgram, error: unknown): void {
-  failures.set(home, key);
+  refusals.set(home, (refusals.get(home) ?? new Map<string, string>()).set(program.group ?? key, key));
   const why = error instanceof Error ? error.message : String(error);
   process.stderr.write(`rerail: .rerail: could not store the prepared program of ${program.policies.length} pack rules in `
     + `${join(home, "rr-programs")}: ${why}. A worker without a stored program prepares it before timing the file check.\n`);
@@ -306,6 +327,6 @@ export async function prepareInstalledPacks(home: string, catalog: RuleCatalog, 
   await preparingRules(subject, async () => {
     // Even removing obsolete images can wait for the preparation lock.
     await endRemovedPacks(home, catalog);
-    for (const { id, rules } of packs) await prepareLocalProgram(home, localProgram(rules), { pack: id });
+    for (const { id, rules } of packs) await prepareLocalProgram(home, localProgram(rules, groupName("", id)), { pack: id });
   });
 }

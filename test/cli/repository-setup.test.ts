@@ -16,7 +16,7 @@ import { folderFromAnswer, runSetup, setupPacks, startRerail, startRerailStep } 
 import { workspaceStartState } from "../../src/runtime/index.js";
 import { remoteSessionReason, runSetupCommand, type SetupIo } from "../../src/cli/setup-cli.js";
 import { ManagedUpdater } from "../../src/setup/index.js";
-import { expectStoredProgram, prepareRequestedPrograms } from "../engine/rr/support/stored-program.js";
+import { expectStoredProgram, onPreparationRequest, prepareRequestedPrograms } from "../engine/rr/support/stored-program.js";
 import { directoryPackStore, repositoryPackVersions } from "../support/directory-pack-store.js";
 import { installPack, installPackDirectory, removeInstalledPacks } from "../support/installed-packs.js";
 import { repositoryPath } from "../support/oracles.js";
@@ -70,19 +70,14 @@ describe("set-up and the repository's own lint config", { timeout: SETUP_TIMEOUT
     expect(asked.text()).not.toContain(TSLINT_COMMENT);
 
     const starts: ReturnType<typeof rulesOf>[] = [];
-    const progress = vi.spyOn(process.stderr, "write").mockImplementation(line => {
-      if (line === `Preparing pack rules for ${setup.repo}…\n`) starts.push(rulesOf(setup, [TYPE_DEFINITIONS, TSLINT_COMMENT, TS_COMMENT]));
-      return true;
-    });
+    const requested = onPreparationRequest(() => starts.push(rulesOf(setup, [TYPE_DEFINITIONS, TSLINT_COMMENT, TS_COMMENT])));
     try {
       await runSetup(agentIo(), request(setup, environment, { answer: "start", repo: setup.repo, packs: TYPESCRIPT }));
-      expect(starts).toEqual([]);
       await prepareRequestedPrograms(setup.databasePath);
     } finally {
-      progress.mockRestore();
+      requested.mockRestore();
     }
     await expectStoredProgram(setup.repo, setup.databasePath);
-    // The program must see the lint settings when preparation starts.
     expect(starts).toEqual([{
       [TYPE_DEFINITIONS]: { on: true, config: { option: "type" } },
       [TSLINT_COMMENT]: { on: false, config: null },

@@ -15,7 +15,7 @@ import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit
 import { asWritten, reportScope, type Gathered } from "./rr-edit-runs.js";
 import type { RrLocalOutcome, RrLocalPool } from "./rr-local-pool.js";
 import { defaultRerailHome } from "../storage/rerail-home.js";
-import { checkGroups, localGroups, localProgram, prepareLocalProgram, useProgram, wholePackGroup } from "./programs/rr-pack-program.js";
+import { checkGroups, groupProgram, localGroups, localProgram, prepareLocalProgram, useProgram } from "./programs/rr-pack-program.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { insideAny, takes } from "./rr-rule-scope.js";
@@ -182,16 +182,15 @@ export class RerailLocalChecks {
   }
 
   async #warmGroup(group: RerailRuleEntry[]): Promise<void> {
-    const program = localProgram(group);
+    const program = groupProgram(this.#host.workspaceRoot, group);
     const home = defaultRerailHome();
     this.#programs.push(useProgram(home, program));
-    // On a miss the worker taking the edit prepares its own copy, never a different idle worker.
-    if (!await prepareLocalProgram(home, program) || this.#closed) return;
-    // Keep measuring the checkout's rules for the first hook wait, using the very stores an edit will select.
-    const prepared = wholePackGroup(group);
+    await prepareLocalProgram(home, program);
+    // Measure every program for the first hook's wait, stored or not, so a quick pack's first edit is waited for in
+    // its own hook. A worker that finds no stored program prepares its own copy, which the edit then runs in.
     for (const { key, rules } of checkGroups(home, group)) {
       if (this.#closed) return;
-      await this.#host.pool.warm({ root: this.#host.workspaceRoot, ...localProgram(rules), programKey: key, prepared });
+      await this.#host.pool.warm({ root: this.#host.workspaceRoot, ...localProgram(rules), programKey: key });
     }
   }
 
@@ -223,7 +222,10 @@ export class RerailLocalChecks {
     await this.#checkPrepared(written, owner, active, matching);
   }
 
-  /** A worker opens the stored program or prepares a private one before starting the file's deadline. */
+  /**
+   * Each program waits for its shared preparation (`prepareLocalProgram`: joined where one runs, started where none
+   * does) before a worker opens it under the file's deadline. A program it could not store, the worker prepares itself.
+   */
   async #checkPrepared(written: readonly Gathered[], owner: AuditOwner, active: readonly RerailRuleEntry[], matching: readonly RerailRuleEntry[]): Promise<void> {
     const groups = localGroups(active, matching);
     // Check the file digests, including policies present only to keep a batch stable.
@@ -234,7 +236,10 @@ export class RerailLocalChecks {
       rules: matching.filter(rule => valid.has(rule)), failures: verified.failures.filter(failure => selected.has(failure.ruleId!)),
     });
     if (check.rules.length === 0) return this.#finish(check, { status: "failed", violations: [], failures: check.changed });
-    const ready = groups.flatMap(group => checkGroups(defaultRerailHome(), group.filter(rule => valid.has(rule)), this.#host.pool.canDivide))
+    const home = defaultRerailHome();
+    const programs = groups.map(group => group.filter(rule => valid.has(rule)));
+    await Promise.all(programs.map(group => prepareLocalProgram(home, groupProgram(this.#host.workspaceRoot, group))));
+    const ready = programs.flatMap(group => checkGroups(home, group, this.#host.pool.canDivide))
       .filter(({ rules }) => rules.some(rule => selected.has(rule.id)));
     const outcomes = await Promise.all(ready.map(({ rules, key }) => this.#runGroup(check, rules, key)));
     await this.#settle(check, combined(check, ready.map(part => part.rules), outcomes));

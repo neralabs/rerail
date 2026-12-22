@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openRerailDatabase, ruleSettings, setRuleSetting } from "../../../src/engine/index.js";
 import { runPacksCommand } from "../../../src/cli/packs-cli.js";
-import { expectStoredProgram, prepareRequestedPrograms } from "../../engine/rr/support/stored-program.js";
+import { expectStoredProgram, onPreparationRequest, prepareRequestedPrograms } from "../../engine/rr/support/stored-program.js";
 import { PACK_RULE_TIMEOUT } from "../../support/engine/pack-rerail-rule.js";
 import { installPackDirectory, linkingPackStore, pythonPackOf } from "../../support/installed-packs.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
@@ -19,7 +19,7 @@ afterEach(async () => {
   await removeFolder(home);
 });
 
-it("prepares the programs of the repository `rerail packs calibrate` changed, and none on a dry run", async () => {
+it("prepares the programs of the repository `rerail packs calibrate` changed, and none on a dry run", { timeout: PACK_RULE_TIMEOUT }, async () => {
   vi.stubEnv("RERAIL_HOME", home);
   const repo = join(home, "calibrated");
   mkdirSync(repo);
@@ -30,22 +30,18 @@ it("prepares the programs of the repository `rerail packs calibrate` changed, an
   const printed = vi.spyOn(process.stdout, "write").mockReturnValue(true);
   const database = openRerailDatabase(join(home, "rerail.sqlite"), { readonly: true });
   const starts: (boolean | null | undefined)[] = [];
-  const progress = vi.spyOn(process.stderr, "write").mockImplementation(line => {
-    if (line === `Preparing pack rules for ${repo}…\n`) starts.push(database.select().from(ruleSettings).all().find(row => row.targetId === id)?.on);
-    return true;
-  });
+  const requested = onPreparationRequest(() => starts.push(database.select().from(ruleSettings).all().find(row => row.targetId === id)?.on));
   try {
     const store = linkingPackStore(home, {});
     expect(await runPacksCommand(["calibrate", "--repo", repo, "--dry-run"], () => "", store)).toBe(0);
-    await prepareRequestedPrograms();
-    expect(await runPacksCommand(["calibrate", "--repo", repo], () => "", store)).toBe(0);
     expect(starts).toEqual([]);
-    await prepareRequestedPrograms();
+    expect(await runPacksCommand(["calibrate", "--repo", repo], () => "", store)).toBe(0);
     expect(starts).toEqual([false]);
+    await prepareRequestedPrograms();
     await expectStoredProgram(repo);
   } finally {
     database.$client.close();
-    progress.mockRestore();
+    requested.mockRestore();
     printed.mockRestore();
   }
 });

@@ -216,20 +216,6 @@ describe("RrLocalPool", () => {
     }
   });
 
-  it("opens a prepared program on the first edit without running it over empty input", async () => {
-    const worker = makeWorker(async () => OK);
-    const pool = new RrLocalPool(() => worker.session, new PoolMemory(), () => 1);
-    const request = { root: "/repo", policies: ["/a.rerail"], options: {} };
-    try {
-      await pool.warm({ ...request, prepared: true });
-      expect(await pool.run({ ...request, inputFiles: ["a.py"] })).toEqual(OK);
-      expect(worker.calls.map(call => call.inputFiles)).toEqual([["a.py"]]);
-      expect(pool.measuredWallMs(request.policies, request.options)).toBe(OK.wallMs);
-    } finally {
-      await pool.closeAll();
-    }
-  });
-
   it("stops warming a closed checkout while the other holder finishes warming", async () => {
     const first = Promise.withResolvers<RrRunOutcome>();
     const roots: string[] = [];

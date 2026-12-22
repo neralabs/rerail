@@ -146,28 +146,39 @@ function checkout(root: string, catalogs: CheckoutCatalogs, pool: RrLocalPool, o
   return { runs, edit };
 }
 
-it("checks the first edit privately while the daemon is preparing the installed pack", { timeout: PACK_RULE_TIMEOUT }, async () => {
+it("waits for the daemon's preparation of the installed pack and reads it on the first edit", { timeout: PACK_RULE_TIMEOUT }, async () => {
   const root = mkdtempSync(join(home, "checkout-"));
   setUpTestRepository(root, { packs: ["python"] });
   const catalogs = new CheckoutCatalogs();
   const { pool, reports } = workers(root);
   const { runs, edit } = checkout(root, catalogs, pool, true);
-  const sent = vi.spyOn(pool, "run");
   const release = Promise.withResolvers<void>();
   const child = childProcess.runChild;
   vi.spyOn(checks, "engineBuild").mockReturnValue("not stored yet");
   const [group] = activeLocalGroups(catalogs.catalog(root).snapshot().rerailRules);
-  vi.spyOn(childProcess, "runChild").mockImplementationOnce(async (...args) => {
-    await release.promise;
-    return child(...args);
+  let shared = 0;
+  vi.spyOn(childProcess, "runChild").mockImplementation(async (requestOf, ...rest) => {
+    if (requestOf("").kind === "prepare") {
+      shared += 1;
+      await release.promise;
+    }
+    return child(requestOf, ...rest);
   });
   const preparing = prepareLocalProgram(home, localProgram(group!), {});
+  const ask = programs.prepareLocalProgram;
+  const asked = Promise.withResolvers<void>();
+  vi.spyOn(programs, "prepareLocalProgram").mockImplementation(async (...args) => {
+    asked.resolve();
+    return await ask(...args);
+  });
   const first = edit("first.py", source);
   try {
-    // Dispatch before releasing the build. Waiting for it would leave the edit behind unrelated work.
-    expect(sent).toHaveBeenCalledTimes(1);
+    // Hold the daemon's build until the edit has asked for its program, or has ended without it.
+    await Promise.race([asked.promise, first]);
+    release.resolve();
     expect(await first).toEqual(expected);
-    expect(reports().some(line => line === "  - prepared" || line.startsWith("  - prepared,"))).toBe(true);
+    const privately = reports().filter(line => line === "  - prepared" || line.startsWith("  - prepared,")).length;
+    expect([shared, privately]).toEqual([1, 0]);
   } finally {
     release.resolve();
     await Promise.allSettled([preparing, first]);

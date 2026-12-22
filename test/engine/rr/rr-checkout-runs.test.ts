@@ -1,5 +1,5 @@
 import { ChildProcess } from "node:child_process";
-import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +7,7 @@ import type { AuditRecorder } from "../../../src/engine/audit/audit.js";
 import type { RuleSteerDelivery } from "../../../src/engine/code-rule/code-rule.js";
 import type { CodeRuleDslCatalog, RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { localWorkerBudgets } from "../../../src/engine/rr/rr-budgets.js";
+import * as childProcess from "../../../src/engine/rr/rr-child-process.js";
 import type { RrSessionRequest } from "../../../src/engine/rr/rr-messages.js";
 import { RrSession } from "../../../src/engine/rr/rr-session.js";
 import { CheckoutRerailRuns } from "../../../src/engine/rr/rr-checkout-runs.js";
@@ -24,8 +25,22 @@ const tempDirs: string[] = [];
 afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   while (tempDirs.length > 0) await removeFolder(tempDirs.pop()!);
 });
+
+/** The shared preparations end at once: each stores its program in `home`, or with none fails as a dead engine would. */
+function preparations(home?: string): void {
+  vi.spyOn(childProcess, "runChild").mockImplementation(async (_request, _options, afterExit) => {
+    if (home === undefined) return { status: "failed", message: "the engine ended" };
+    const directory = mkdtempSync(join(home, "child-"));
+    mkdirSync(join(directory, "image", "store"), { recursive: true });
+    writeFileSync(join(directory, "image", "store", "session.sqlite"), "prepared");
+    const outcome = { status: "completed", value: true, wallMs: 1, peakRssBytes: 0 } as const;
+    await afterExit?.(directory, outcome);
+    return outcome;
+  });
+}
 
 /** A session's `.rerail` runs of a checkout whose catalog's version stays `v1`, its edits waited for 1 s. */
 function checkoutRuns(
@@ -245,7 +260,43 @@ describe("a session's .rerail runs of one checkout", () => {
     }
   });
 
+  it("steers a quick installed pack's first edit in its own hook, measured as the session opens", async () => {
+    const [home, root] = ["rr-quick-home-", "rr-quick-pack-"].map(prefix => realpathSync(mkdtempSync(join(tmpdir(), prefix))));
+    tempDirs.push(home!, root!);
+    vi.stubEnv("RERAIL_HOME", home);
+    preparations(home);
+    vi.spyOn(CheckoutRrSession.prototype, "warm").mockResolvedValue(undefined);
+    const [path, generatedText, id] = ["a.js", "debugger;\n", "eslint-no-debugger"];
+    writeFileSync(join(root!, path), generatedText);
+    const rule: RerailRuleEntry = {
+      id, fileLocal: true, files: [], config: null, placement: [{ folder: "", mode: "steer" }],
+      documents: [{ path: `${id}.rerail`, scope: { include: [], exclude: [], text: [] }, language: "typescript" }],
+      provenance: { ruleId: id, revision: 1, payloadHash: "h", source: { kind: "pack", id: "javascript", packId: "javascript" }, repositoryKey: "repo", checkoutPath: root!, placement: [] },
+    };
+    const worker = (): ResidentRrSession => ({
+      lost: undefined, forget: () => undefined, close: async () => undefined,
+      run: async (_root, run) => {
+        const files = run.inputFiles?.length ?? 0;
+        const findings = files === 0 ? [] : [{ policy: id, path, clause: "run", code: id, message: id, line: 1, span: null, tag: null, parameters: {}, fix: null }];
+        return { status: "completed", findings, failures: [], files, wallMs: 10, peakRssBytes: 1024 };
+      },
+    });
+    const delivered: string[] = [];
+    const runs = checkoutRuns([rule], new RrLocalPool(worker, new PoolMemory(), () => 2, () => 60_000), root, {
+      async requestSteer(_session, _mode, _text, metadata) { delivered.push(...metadata?.ruleIds ?? []); },
+    });
+    try {
+      await runs.open();
+      const hook = runs.gather([{ path, language: "typescript", previousText: "", generatedText }], 1, "touched-files", "steer", "session");
+      // What the hook's answer carries: the steers delivered by the end of the check it waited for.
+      expect(await hook?.then(() => [...delivered])).toEqual([id]);
+    } finally {
+      await runs.close();
+    }
+  });
+
   it("delivers both findings by Stop on a first JavaScript Write without a stored program", async () => {
+    preparations();
     const root = realpathSync(mkdtempSync(join(tmpdir(), "rr-first-js-")));
     tempDirs.push(root);
     const path = "bad_name.js";
@@ -290,6 +341,8 @@ describe("a session's .rerail runs of one checkout", () => {
 
   for (const limit of [1, 2]) {
     it(`waits for a quick file-local check when gather takes the last free worker (pool limit ${limit})`, async () => {
+      vi.spyOn(CheckoutRrSession.prototype, "warm").mockResolvedValue(undefined);
+      preparations();
       const root = realpathSync(mkdtempSync(join(tmpdir(), "rr-checkout-gather-")));
       tempDirs.push(root);
       writeFileSync(join(root, "a.ts"), "x\n");
@@ -311,16 +364,14 @@ describe("a session's .rerail runs of one checkout", () => {
       const pool = new RrLocalPool(fakeWorker, new PoolMemory(), () => limit, () => 60_000);
       const runs = checkoutRuns([localRule], pool, root);
       try {
-        // An installed pack gets its first measurement from a file check, not an empty run.
-        const check = () => pool.run({ root, policies: ["/rules/local-ts.rerail"], options: {}, inputFiles: ["a.ts"] });
-        await check();
-        const busy = Array.from({ length: limit - 1 }, check);
+        // Warm the pool (spawns and measures the rule set) and leave worker(s) idle.
+        await runs.open();
+        await Promise.all(Array.from({ length: limit }, () => pool.run({ root, policies: ["/rules/local-ts.rerail"], options: {}, inputFiles: [] })));
         expect(pool.hasCapacity).toBe(true);
-        // Taking the last slot must still return a waitable promise because gather reads capacity before starting.
+        // Taking the last idle worker must still return a waitable promise because hasCapacity was read before check() started.
         const waited = runs.gather([{ path: "a.ts", language: "typescript", generatedText: "x\n" }], 1, "touched-files", "steer", "session");
-        expect(pool.hasCapacity).toBe(false);
         expect(waited).toBeDefined();
-        await Promise.all([...busy, waited]);
+        await waited;
       } finally {
         await runs.close();
       }

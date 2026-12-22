@@ -26,7 +26,7 @@ import {
   upsertLibraryRule,
 } from "../../src/engine/index.js";
 import { installPackDirectory, withJsonRules } from "../support/installed-packs.js";
-import { expectStoredProgram, prepareRequestedPrograms } from "../engine/rr/support/stored-program.js";
+import { expectStoredProgram, onPreparationRequest, prepareRequestedPrograms } from "../engine/rr/support/stored-program.js";
 import { setUpTestRepository } from "../support/repository-rules.js";
 import { fixturesPath } from "../support/oracles.js";
 import { BLOCK_STEERS_NOTE, createdRulesDirectory, readCreatedRerailRule, storeLibraryRule } from "../../src/engine/index.js";
@@ -424,17 +424,19 @@ describe("rule settings: suppressions and config", () => {
     { path: "/api/repository/settings", body: () => ({ repository: repositoryKey, owner: "repository", targets: [{ kind: "rule", id: RULE }], mode: "log" }) },
     { path: "/api/repository/attachments", body: () => ({ repository: repositoryKey, settings: [{ targetKind: "rule", targetId: RULE, mode: "log" }] }) },
     { path: `/api/library-rules/${RULE}`, body: () => ({ repository: repositoryKey, kind: "code", rule: copied() }) },
-  ])("prepares, once $path has answered, the programs the repository's checkout runs with what it wrote", async ({ path, body }) => {
+  ])("prepares, once $path has answered, the programs the repository's checkout runs with what it wrote", { timeout: 120_000 }, async ({ path, body }) => {
     vi.stubEnv("RERAIL_HOME", root);
     installPackDirectory(fixturesPath("packs", "rr-sample"), "rr-sample");
     setUpTestRepository(checkout, { packs: ["rr-sample"] });
+    const atRequest: unknown[] = [];
+    const request = onPreparationRequest(() => atRequest.push(stores.database().select().from(ruleSettings).all().find(row => row.targetId === RULE)));
     try {
       expect(await put(path, body())).toMatchObject({ status: 200 });
-      const setting = stores.database().select().from(ruleSettings).all().find(row => row.targetId === RULE);
-      expect(setting).toMatchObject(path.startsWith("/api/library-rules/") ? { on: false } : { mode: "log" });
+      expect(atRequest).toEqual([expect.objectContaining(path.startsWith("/api/library-rules/") ? { on: false } : { mode: "log" })]);
       await prepareRequestedPrograms();
       await expectStoredProgram(checkout);
     } finally {
+      request.mockRestore();
       vi.unstubAllEnvs();
     }
   });

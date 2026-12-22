@@ -1,7 +1,7 @@
 import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AuditRecorder, AuditResult } from "../../../src/engine/audit/audit.js";
 import type { CodeRuleEdit, RuleSteerDelivery, SteerMetadata } from "../../../src/engine/code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
@@ -15,6 +15,11 @@ import type { RrSourceGap } from "../../../src/engine/rr/rr-runner.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
 const tempDirs: string[] = [];
+
+// These checks run on fake pools: a shared preparation stores nothing, so each program is a worker's to prepare.
+beforeEach(() => {
+  vi.spyOn(programs, "prepareLocalProgram").mockResolvedValue(false);
+});
 
 afterEach(async () => {
   vi.restoreAllMocks();
@@ -47,7 +52,10 @@ describe("RerailLocalChecks", () => {
     const ruleDir = tempDir("rr-local-rules-");
     writeFileSync(join(root, "a.ts"), "const bad = 1;\n");
     const tsRule = makeRule(ruleDir, "no-bad-ts", ["**/*.ts"], "typescript");
-    const pyRule = makeRule(ruleDir, "no-bad-py", ["**/*.py"], "python");
+    const library = join(ruleDir, "shared.rr");
+    writeFileSync(library, ".library \"shared\"\n");
+    const python = makeRule(ruleDir, "no-bad-py", ["**/*.py"], "python");
+    const pyRule = { ...python, files: [...python.files, { path: library, sha256: ruleFileSha256(library)! }] };
 
     const ranRequests: RrLocalRequest[] = [];
     const pool = {
@@ -104,7 +112,9 @@ describe("RerailLocalChecks", () => {
     expect(ranRequests).toHaveLength(1);
     expect(ranRequests[0]!.policies).toEqual([tsRule.documents[0]!.path, pyRule.documents[0]!.path]);
     expect(ranRequests[0]!.inputFiles).toEqual(["a.ts"]);
-    expect(ranRequests[0]!.programKey).toBe(programs.programKey(programs.localProgram([tsRule, pyRule])) ?? null);
+    // The key covers the libraries a rule reads, not only its documents.
+    const files = [...tsRule.files, ...pyRule.files];
+    expect(ranRequests[0]!.programKey).toBe(programs.programKey({ policies: ranRequests[0]!.policies, options: {}, files, rules: [tsRule, pyRule] }));
     expect(results).toHaveLength(1);
     expect(results[0]!.status).toBe("completed");
     expect(results[0]!.violations).toHaveLength(1);

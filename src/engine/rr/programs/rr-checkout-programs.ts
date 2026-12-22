@@ -6,7 +6,7 @@ import { CheckoutCatalogs, startingCheckout } from "../../code-rule/code-rule-ds
 import { defaultRerailDatabasePath, defaultRerailHome } from "../../storage/rerail-home.js";
 import { activeLocalGroups } from "../rr-local-checks.js";
 import { withRuleFilesRead } from "../rr-rule-reads.js";
-import { localProgram, prepareInstalledPacks, prepareLocalProgram, preparingRules, wholePackGroup, type LocalProgram } from "./rr-pack-program.js";
+import { groupProgram, prepareInstalledPacks, prepareLocalProgram, preparingRules, wholePackGroup, type LocalProgram } from "./rr-pack-program.js";
 import { prepareRequests } from "./rr-preparation-requests.js";
 
 /** At startup also check packs installed by hand or prepared by a different engine. */
@@ -31,7 +31,7 @@ async function checkoutPrograms(databasePath: string, folder: string): Promise<L
   try {
     const root = startingCheckout(new CheckoutOwners(catalogs.database), folder).checkoutRoot;
     await catalogs.prepare(root);
-    return activeLocalGroups(catalogs.catalog(root).snapshot().rerailRules).filter(wholePackGroup).map(group => localProgram(group));
+    return activeLocalGroups(catalogs.catalog(root).snapshot().rerailRules).filter(wholePackGroup).map(group => groupProgram(root, group));
   } finally {
     catalogs.close();
   }

@@ -151,17 +151,34 @@ it.each([
     throw error(request);
   });
   const log = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  const python = { ...large, group: "python" };
   try {
-    expect([await prepareLocalProgram(home, large, command), await prepareLocalProgram(home, large, command)]).toEqual([false, false]);
+    expect([await prepareLocalProgram(home, python, command), await prepareLocalProgram(home, python, command)]).toEqual([false, false]);
     expect(lock.mock.calls.map(([, request]) => request.waitMs)).toEqual(waits);
     expect(log.mock.calls).toEqual(said.map(line => [line(home)]));
     // A changed rule file is another program, which a failure of the old one does not stop.
     const tries = waits.length;
-    await prepareLocalProgram(home, { ...large, files: [{ path: "0.rerail", sha256: "changed" }] });
+    await prepareLocalProgram(home, { ...python, files: [{ path: "0.rerail", sha256: "changed" }] });
     expect(lock).toHaveBeenCalledTimes(tries + 1);
     // Reverting the rule must not revive a refusal from before the change.
-    await prepareLocalProgram(home, large);
+    await prepareLocalProgram(home, python);
     expect(lock).toHaveBeenCalledTimes(tries + 2);
+  } finally {
+    vi.restoreAllMocks();
+    await removeFolder(home);
+  }
+});
+
+it("keeps one group's refused program refused while another group's program is stored", async () => {
+  const home = mkdtempSync(join(tmpdir(), "rr-refused-"));
+  vi.spyOn(checks, "engineBuild").mockReturnValue("engine");
+  const lock = vi.spyOn(fileLock, "withHomeLock").mockRejectedValue(new Error("no space left on device"));
+  vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  const [python, javascript] = [{ ...large, group: "python" }, { ...program, group: "javascript" }];
+  try {
+    await publish(home, programKey(javascript)!, { used: new Set() });
+    const prepared = [await prepareLocalProgram(home, python), await prepareLocalProgram(home, javascript), await prepareLocalProgram(home, python)];
+    expect([prepared, lock.mock.calls.length]).toEqual([[false, true, false], 1]);
   } finally {
     vi.restoreAllMocks();
     await removeFolder(home);
