@@ -11,6 +11,7 @@ import * as programs from "../../../src/engine/rr/programs/rr-pack-program.js";
 import { RrLocalPool, type RrLocalOutcome, type RrLocalRequest } from "../../../src/engine/rr/rr-local-pool.js";
 import { PoolMemory } from "../../../src/engine/rr/rr-run-slots.js";
 import { ruleFileSha256 } from "../../../src/engine/rr/rr-rule-reads.js";
+import type { RrSourceGap } from "../../../src/engine/rr/rr-runner.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
 const tempDirs: string[] = [];
@@ -272,6 +273,43 @@ describe("RerailLocalChecks", () => {
     } finally {
       await pool.release();
     }
+  });
+
+  it("reports a file its groups could not parse once, the incomplete read over the partial one", async () => {
+    const root = tempDir("rr-local-gaps-");
+    const ruleDir = tempDir("rr-local-gaps-rules-");
+    writeFileSync(join(root, "a.ts"), "const x = 1;\n");
+    const own = makeRule(ruleDir, "own-ts", ["**/*.ts"], "typescript");
+    const other = makeRule(ruleDir, "small-ts", ["**/*.ts"], "typescript");
+    const small: RerailRuleEntry = { ...other, provenance: { ...other.provenance, source: { kind: "pack", id: "small", packId: "small" } } };
+    // The first group read stops in the file and the second keeps part of it: the stopped read stands, whatever comes after.
+    const gap = (policies: readonly string[]): RrSourceGap => policies.includes(own.documents[0]!.path)
+      ? { path: "a.ts", code: "source-incomplete", message: "file has syntax errors at line 1" }
+      : { path: "a.ts", code: "source-partial", message: "partial" };
+    const runs: string[][] = [];
+    const pool = {
+      run: async ({ policies }: RrLocalRequest): Promise<RrLocalOutcome> => {
+        runs.push([...policies]);
+        return { status: "completed", files: 1, wallMs: 1, peakRssBytes: 1, failures: [], findings: [], sourceGaps: [gap(policies)] };
+      },
+    } as unknown as RrLocalPool;
+    const results: AuditResult[] = [];
+    const checks = new RerailLocalChecks({
+      sessionId: "s1",
+      workspaceRoot: root,
+      rules: () => [own, small],
+      catalogRevision: () => "v1",
+      audits: { start: () => "audit", finish: (_id, result) => { results.push(result); }, progress: () => undefined, interrupt: () => undefined },
+      steerTarget: { sessionId: "s1", delivery: { requestSteer: async () => undefined }, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
+      nestedCheckouts: () => [],
+      pool,
+    });
+    const edit: CodeRuleEdit = { path: "a.ts", language: "typescript", generatedText: "const x = 1;\n", previousText: "" };
+    await checks.check([edit], 1, "ai-output", "steer", "session");
+    expect(runs).toEqual([[own.documents[0]!.path], [small.documents[0]!.path]]);
+    expect(results.map(result => [result.status, result.failures])).toEqual([["completed", [
+      { clauseId: "source", code: "source-incomplete", message: "file has syntax errors at line 1", path: "a.ts", stage: "parse" },
+    ]]]);
   });
 
   it("isolates session preimages from repository edits and retries deferred !asWritten session edits at turn end", async () => {

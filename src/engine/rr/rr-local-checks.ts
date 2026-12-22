@@ -19,7 +19,7 @@ import { checkGroups, localGroups, localProgram, prepareLocalProgram, useProgram
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { insideAny, takes } from "./rr-rule-scope.js";
-import { rrRunOptions, rrRunPolicies } from "./rr-runner.js";
+import { rrRunOptions, rrRunPolicies, type RrSourceGap } from "./rr-runner.js";
 import { leftRun } from "./rr-run-slots.js";
 import { rrRunFailures, rrSourceGapFailures, rrStoppedFailures, rrViolations } from "./rr-violations.js";
 
@@ -71,6 +71,7 @@ function combined(check: LocalCheck, groups: readonly RerailRuleEntry[][], outco
   const result: Extract<RrLocalOutcome, { status: "completed" }> = {
     status: "completed", findings: [], failures: [], files: check.files.length, wallMs: 0, peakRssBytes: 0,
   };
+  const gaps = new Map<string, RrSourceGap>();
   for (const [index, outcome] of outcomes.entries()) {
     if (leftRun(outcome)) return outcome;
     if (outcome.status !== "completed") {
@@ -79,10 +80,21 @@ function combined(check: LocalCheck, groups: readonly RerailRuleEntry[][], outco
     }
     result.findings.push(...outcome.findings);
     result.failures.push(...outcome.failures);
+    keepSourceGaps(gaps, outcome.sourceGaps);
     result.wallMs += outcome.wallMs;
     result.peakRssBytes += outcome.peakRssBytes;
   }
-  return result;
+  return { ...result, sourceGaps: [...gaps.values()] };
+}
+
+/**
+ * Each file a group could not parse, once across the groups: every group reads the same file, and a read that stopped
+ * (`source-incomplete`) stands over one that kept part of it, as an audit's parts keep them (`rr-audit-run.ts`).
+ */
+function keepSourceGaps(kept: Map<string, RrSourceGap>, gaps: readonly RrSourceGap[] | undefined): void {
+  for (const gap of gaps ?? []) {
+    if (kept.get(gap.path)?.code !== "source-incomplete") kept.set(gap.path, gap);
+  }
 }
 
 export class RerailLocalChecks {
