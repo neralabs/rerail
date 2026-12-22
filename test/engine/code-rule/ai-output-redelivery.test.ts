@@ -1,5 +1,7 @@
-import { realpath, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, writeFile } from "node:fs/promises";
+import type * as FsPromises from "node:fs/promises";
 import type * as TimersPromises from "node:timers/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { AdapterDelivery } from "../../../src/engine/adapter-contract.js";
@@ -12,6 +14,8 @@ import { RerailRuntime } from "../../../src/runtime/index.js";
 import { temporaryDirectories, testEmbedder } from "../../support/hook-events.js";
 import { testCodeRuleCatalog } from "../../support/repository-rules.js";
 import { droppedSteers } from "../../support/steers.js";
+import { linkFolder } from "../../support/platform/links.js";
+import { removeFolder } from "../../support/platform/remove-folder.js";
 
 /** Holds the enforcer's evaluation pump, which starts on a `setImmediate` yield, while `held` is set. */
 const pump = vi.hoisted(() => ({ held: undefined as PromiseWithResolvers<void> | undefined }));
@@ -25,6 +29,8 @@ vi.mock("node:timers/promises", async importOriginal => {
     },
   };
 });
+// Spied on so a case can answer `realpath` as a disk that ignores case does, or change the file while it is looked at.
+vi.mock("node:fs/promises", { spy: true });
 
 const temporaryDirectory = temporaryDirectories("rerail-ai-output-redelivery-");
 
@@ -419,4 +425,76 @@ describe("ai-output steers of an edit a second edit of its file overtook", () =>
       await enforcer.close();
     }
   });
+});
+
+describe("an edit checked again from disk after its check threw", () => {
+  /** Checks `src/a.py` once, its evaluation throwing, runs `meanwhile` and ends the turn: the steers the check from disk queued. */
+  async function retriedFromDisk(root: string, meanwhile: () => Promise<void>): Promise<SteerMetadata[]> {
+    const generatedText = "a = NEEDLE\n";
+    await mkdir(join(root, "src"));
+    await writeFile(join(root, "src", "a.py"), generatedText);
+    const queued: SteerMetadata[] = [];
+    const enforcer = new NativeCodeRuleEnforcer(needleCatalog(), {
+      workspaceRoot: root, scope: "ai-output", mode: "steer",
+      steerDelivery: { requestSteer: async (_session, _delivery, _content, metadata) => { queued.push(metadata!); } },
+    });
+    try {
+      await enforcer.openWorkspace("disk");
+      vi.spyOn(loadNativeBinding().CodeRuleDslWorkspace.prototype, "tryApply").mockImplementationOnce(() => { throw new Error("evaluation failed"); });
+      await enforcer.auditGeneratedEdits("disk", {
+        revision: 1, checkpoints: ["edit"], edits: [{ path: "src/a.py", language: "python", previousText: "a = 1\n", generatedText }],
+      });
+      await enforcer.settleGeneratedEdits();
+      await meanwhile();
+      enforcer.turnEnded();
+      await enforcer.settleGeneratedEdits();
+      return queued;
+    } finally {
+      vi.restoreAllMocks();
+      vi.mocked(realpath).mockReset();
+      await enforcer.close();
+    }
+  }
+
+  /** `realpath` as the system gives it, except for `path`, which it answers with `answer()`. */
+  async function realpathOf(path: string, answer: () => Promise<string>): Promise<void> {
+    const actual = await vi.importActual<typeof FsPromises>("node:fs/promises");
+    vi.mocked(realpath).mockImplementation(async (asked, options) => String(asked) === path ? await answer() : await actual.realpath(asked, options));
+  }
+
+  // Where names ignore case (Windows, and macOS by default) the realpath spells each name as the disk stores it, not as
+  // the session wrote it: stood in by a disk that stores the session's `src/a.py` as `Src/A.py`.
+  it("reads a file whose name the disk stores in another case than the session wrote it", async () => {
+    const root = await realpath(await temporaryDirectory());
+    const queued = await retriedFromDisk(root, () => realpathOf(join(root, "src", "a.py"), async () => join(root, "Src", "A.py")));
+    expect(queued).toMatchObject([{ revision: 1, generatedEdit: { violations: [
+      { ruleId: "test:needle", path: "src/a.py", span: { startLine: 0, startColumn: 4 } },
+    ] } }]);
+  });
+
+  it.each(["a folder of its path became a link out of the checkout", "another file took its name after it was opened"])(
+    "reads nothing when %s", async change => {
+      const root = await realpath(await temporaryDirectory());
+      const outside = await mkdtemp(join(tmpdir(), "rerail-outside-"));
+      try {
+        const queued = await retriedFromDisk(root, async () => {
+          if (change.startsWith("a folder")) {
+            await writeFile(join(outside, "a.py"), "a = NEEDLE\n");
+            await rename(join(root, "src"), join(root, "moved"));
+            linkFolder(outside, join(root, "src"));
+            return;
+          }
+          const file = join(root, "src", "a.py");
+          await realpathOf(file, async () => {
+            await writeFile(join(root, "src", "b.py"), "a = NEEDLE\n");
+            await rename(join(root, "src", "b.py"), file);
+            return file;
+          });
+        });
+        expect(queued).toEqual([]);
+      } finally {
+        await removeFolder(outside);
+      }
+    },
+  );
 });

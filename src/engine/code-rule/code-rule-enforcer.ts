@@ -2148,10 +2148,15 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     }
   }
 
+  /**
+   * Whether `path` still names the file opened as `opened`, inside this checkout: it resolves below the checkout's real
+   * folder, and its name holds that same file. Asked by place and identity, never by spelling: where names ignore case
+   * (Windows, and macOS by default) the realpath spells each name as stored, not as the session wrote it.
+   */
   async #stillNamed(path: string, opened: { dev: bigint; ino: bigint }): Promise<boolean> {
-    const real = await realpath(resolve(this.#workspaceRoot, path));
-    if (real !== resolve(physicalPath(this.#workspaceRoot), path)) return false;
-    const named = await lstat(real, { bigint: true });
+    const absolute = resolve(this.#workspaceRoot, path);
+    if (!withinCheckout(await realpath(this.#workspaceRoot), await realpath(absolute))) return false;
+    const named = await lstat(absolute, { bigint: true });
     return named.dev === opened.dev && named.ino === opened.ino;
   }
 
