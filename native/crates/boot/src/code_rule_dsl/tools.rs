@@ -865,14 +865,108 @@ fn kept(found: Vec<serde_json::Value>, dropped: &mut Vec<serde_json::Value>) -> 
         .collect()
 }
 
-/// Policies of a batch that run as one pack: one language, the same dialects with files in scope, the same guest
-/// Policies of a batch that run as one pack: one language, the same guest requests (`rr::GuestAsks`), each with its
-/// own policy id (its findings are told apart by it) and findings declared, and, in a language of several dialects,
-/// each with files of one or more of them in scope. `members` index the batch's paths; `metadata` is each one's;
-/// `reads` each one's dialects (`corpus::run_dialects`: none for a language of one dialect); `dialects` the pack's
-/// runs, every member's dialects in the order a policy alone runs them (`Joined::group`); `declared` each relation
-/// the members' library files declare, with the file; `alone`: a group of one policy that no pack takes
-/// (`Joined::alone`).
+/// Maximum policies fused into a single `PolicyGroup` (`policy_groups`): bounds per-pack preparation and
+/// relation memory as defense-in-depth (e.g. a 320-rule Python pack splits cleanly into bounded packs of <= 50
+/// instead of fusing into one multi-GB group).
+const MAX_POLICY_GROUP_MEMBERS: usize = 50;
+
+/// Normalized `.scope include`/`.scope exclude` entries (`(within, out)`), each glob list sorted & deduped.
+type NormalizedScopes = Option<Vec<(Vec<String>, Vec<String>)>>;
+
+/// Scope compatibility for pack grouping (`policy_groups`):
+/// - `Exact`: pure-text policies (`corpus::TEXT_LANGUAGE`) and any policy with `.scope text` globs only fuse
+///   with policies having the exact same normalized `(doc_scopes, text_globs)`, preventing disjoint or
+///   narrow-vs-wide text scopes from unioning in `corpus::combine` and multiplying staged re-parses.
+/// - `Globs`: language policies without `.scope text` globs may share libraries across overlapping scopes
+///   (decision 0788), but never fuse with a policy whose `.scope include` globs are disjoint (including
+///   `.scope tool_calls`'s empty `Some([])` scope vs file-reading scopes).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ScopeKey {
+    Exact { doc_scopes: NormalizedScopes, text_globs: Vec<String> },
+    Globs(NormalizedScopes),
+}
+
+fn normalize_globs(mut globs: Vec<String>) -> Vec<String> {
+    globs.sort();
+    globs.dedup();
+    globs
+}
+
+fn normalize_scopes(scopes: NormalizedScopes) -> NormalizedScopes {
+    scopes.map(|mut list| {
+        for (within, out) in &mut list {
+            *within = normalize_globs(std::mem::take(within));
+            *out = normalize_globs(std::mem::take(out));
+        }
+        list.sort();
+        list.dedup();
+        list
+    })
+}
+
+/// Literal directory prefix of a glob before its first glob metacharacter (e.g. `"src/a/"` for `"src/a/**/*.ts"`),
+/// or `""` when the first segment already has a wildcard.
+fn glob_dir_prefix(glob: &str) -> &str {
+    let meta = glob.find(['*', '?', '[']).unwrap_or(glob.len());
+    match glob[..meta].rfind('/') {
+        Some(slash) => &glob[..=slash],
+        None => "",
+    }
+}
+
+/// Literal file extension suffix of a glob (e.g. `".py"` for `"**/*.py"` or `"src/*.py"`),
+/// or `None` when the trailing filename has wildcards after its last dot or no extension.
+fn glob_extension(glob: &str) -> Option<&str> {
+    let file = glob.rsplit('/').next().unwrap_or(glob);
+    let dot = file.rfind('.')?;
+    let ext = &file[dot..];
+    if ext.len() > 1 && !ext.contains(['*', '?', '[']) { Some(ext) } else { None }
+}
+
+/// Whether two `.scope include` globs can match a common path.
+fn globs_may_overlap(a: &str, b: &str) -> bool {
+    if a == b || a == "**" || a == "**/*" || b == "**" || b == "**/*" {
+        return true;
+    }
+    if a.starts_with(crate::code_rule_dsl::logic::front::OPTION_GLOB) || b.starts_with(crate::code_rule_dsl::logic::front::OPTION_GLOB) {
+        return true;
+    }
+    if !a.contains(['*', '?', '[']) && !b.contains(['*', '?', '[']) {
+        return a == b;
+    }
+    let (pa, pb) = (glob_dir_prefix(a), glob_dir_prefix(b));
+    if !pa.is_empty() && !pb.is_empty() && !pa.starts_with(pb) && !pb.starts_with(pa) {
+        return false;
+    }
+    if let (Some(ea), Some(eb)) = (glob_extension(a), glob_extension(b))
+        && !ea.eq_ignore_ascii_case(eb)
+    {
+        return false;
+    }
+    true
+}
+
+/// Whether two normalized `doc_scopes` can select a common document.
+fn scopes_may_overlap(a: &NormalizedScopes, b: &NormalizedScopes) -> bool {
+    // `.scope tool_calls` sets `doc_scopes = Some([])` (no documents): only compatible with another empty scope.
+    let (a_empty, b_empty) = (matches!(a.as_deref(), Some([])), matches!(b.as_deref(), Some([])));
+    if a_empty || b_empty {
+        return a_empty && b_empty;
+    }
+    let (Some(sa), Some(sb)) = (a, b) else {
+        return true;
+    };
+    sa.iter().any(|(wa, _)| sb.iter().any(|(wb, _)| wa.is_empty() || wb.is_empty() || wa.iter().any(|ga| wb.iter().any(|gb| globs_may_overlap(ga, gb)))))
+}
+
+/// Policies of a batch that run as one pack: one language, compatible scopes (`ScopeKey`), bounded member count
+/// (`MAX_POLICY_GROUP_MEMBERS`), the same guest requests (`rr::GuestAsks`), each with its own policy id (its
+/// findings are told apart by it) and findings declared, and, in a language of several dialects, each with files
+/// of one or more of them in scope. `members` index the batch's paths; `metadata` is each one's; `reads` each
+/// one's dialects (`corpus::run_dialects`: none for a language of one dialect); `dialects` the pack's runs, every
+/// member's dialects in the order a policy alone runs them (`Joined::group`); `declared` each relation the
+/// members' library files declare, with the file; `scopes` the distinct scope keys of the group's members;
+/// `alone`: a group of one policy that no pack takes (`Joined::alone`).
 struct PolicyGroup {
     members: Vec<usize>,
     ids: Vec<String>,
@@ -881,21 +975,32 @@ struct PolicyGroup {
     dialects: Vec<&'static str>,
     declared: std::collections::BTreeMap<String, std::path::PathBuf>,
     asks: super::logic::rr::GuestAsks,
+    scopes: Vec<ScopeKey>,
     alone: bool,
 }
 
+impl PolicyGroup {
+    fn scope_compatible(&self, scope: &ScopeKey) -> bool {
+        match scope {
+            ScopeKey::Exact { .. } => self.scopes.first() == Some(scope),
+            ScopeKey::Globs(mine) => self.scopes.iter().all(|s| matches!(s, ScopeKey::Globs(other) if scopes_may_overlap(other, mine))),
+        }
+    }
+}
+
 /// The batch's policies (`texts`, as `program_texts` reads them) grouped by the grammar each run reads (decision
-/// 0168, `corpus::run_language`: its `.language`'s, else the tree's) and the guests it asks for (`rr::guest_asks`,
-/// 370b90f9c), each read for its header only (`rr::Text::header`: its directives and declarations, no clause) and its
-/// clauses' guest reads, which is all a group needs before its run. A pack makes one set of guests for all its
-/// programs, and a rule that reaches a guest reads all of them: programs that ask for different guests would each read
-/// the others'. Policies of a language of several dialects group whichever dialects they have files of (decision
-/// 0788): the pack's run of a dialect holds the members with files of it (`run_pack`), so the libraries they share are
-/// computed once over each dialect's files, not once a set of dialects. A pack holds its members' libraries once and
-/// refuses two library files that declare one relation (`tsx/typescript-04` and `tsx/react-class` both declare
-/// `member_named`), which ran every member alone: a policy joins no group holding such a file (`Joined::clashes`). A
-/// policy whose own clauses ask for guests, or add to a library's closed relation (`Joined::alone`), runs in a group
-/// of its own. The corpus is listed once for all of them.
+/// 0168, `corpus::run_language`: its `.language`'s, `"text"` for `.language`-less pure-text rules, else the tree's),
+/// compatible scopes (`ScopeKey`), bounded member count (`MAX_POLICY_GROUP_MEMBERS`), and the guests it asks for
+/// (`rr::guest_asks`, 370b90f9c), each read for its header only (`rr::Text::header`: its directives and declarations,
+/// no clause) and its clauses' guest reads, which is all a group needs before its run. A pack makes one set of guests
+/// for all its programs, and a rule that reaches a guest reads all of them: programs that ask for different guests
+/// would each read the others'. Policies of a language of several dialects group whichever dialects they have files
+/// of (decision 0788): the pack's run of a dialect holds the members with files of it (`run_pack`), so the libraries
+/// they share are computed once over each dialect's files, not once a set of dialects. A pack holds its members'
+/// libraries once and refuses two library files that declare one relation (`tsx/typescript-04` and `tsx/react-class`
+/// both declare `member_named`), which ran every member alone: a policy joins no group holding such a file
+/// (`Joined::clashes`). A policy whose own clauses ask for guests, or add to a library's closed relation
+/// (`Joined::alone`), runs in a group of its own. The corpus is listed once for all of them.
 /// Findings are told apart by their policy's `.policy` id, so a group holds each id once (one policy of none). A
 /// policy whose header does not read, has an id another of its grammar has, or declares no findings runs as `run_rr`
 /// runs it (and fails there with its own error).
@@ -929,8 +1034,9 @@ fn listed(listing: &std::cell::OnceCell<super::logic::plan::corpus::CorpusFiles>
 }
 
 /// What groups a policy of a batch (`policy_groups`): its grammar, its dialects' runs, its id, its metadata, its guest
-/// requests, its library files with the relations each declares, and whether it runs alone: its own clauses add rules
-/// or facts to a relation a library file it includes declares closed (decision 0263, `rr::adds_to_closed`).
+/// requests, its library files with the relations each declares, its scope compatibility key, and whether it runs
+/// alone: its own clauses add rules or facts to a relation a library file it includes declares closed (decision 0263,
+/// `rr::adds_to_closed`).
 struct Joined {
     language: &'static str,
     dialects: Vec<&'static str>,
@@ -938,6 +1044,7 @@ struct Joined {
     metadata: serde_json::Value,
     asks: super::logic::rr::GuestAsks,
     libraries: Vec<(std::path::PathBuf, std::collections::BTreeSet<String>)>,
+    scope: ScopeKey,
     alone: bool,
 }
 
@@ -952,24 +1059,54 @@ impl Joined {
         let dialects = corpus::run_dialects_in(files, &*own, &with_reuse(options)).ok()?;
         let id = settings.iter().find(|(k, _)| k == "policy").and_then(|(_, t)| t.split('"').nth(1)).unwrap_or_default().to_owned();
         let metadata = rr::metadata(&*own).ok()?;
-        own.output_names().iter().any(|o| rr::is_diagnostic(o)).then_some(Joined { language, dialects, id, metadata, asks, libraries, alone })
+        let doc_scopes = normalize_scopes(ProgramFields::doc_scopes(&*own));
+        let text_globs = normalize_globs(ProgramFields::text_globs(&*own));
+        let scope = if language == corpus::TEXT_LANGUAGE || !text_globs.is_empty() {
+            ScopeKey::Exact { doc_scopes, text_globs }
+        } else {
+            ScopeKey::Globs(doc_scopes)
+        };
+        own.output_names().iter().any(|o| rr::is_diagnostic(o)).then_some(Joined { language, dialects, id, metadata, asks, libraries, scope, alone })
     }
 
-    /// Its group among `groups`: the first of its grammar and guest requests whose libraries it does not clash with
-    /// (`clashes`), else a new one; a new one of its own where its own clauses ask for guests or it runs alone. A policy
-    /// of a language of several dialects with files of none in scope runs as written, as `run_program` runs it, and
-    /// joins only such policies. The group's dialects take in its own, in the order `corpus::run_dialects` gives them:
-    /// the language's own first, then as it lists them; its declared relations take in its libraries'.
+    /// Its group among `groups`: the first of its grammar, compatible scope, room below `MAX_POLICY_GROUP_MEMBERS`,
+    /// and guest requests whose libraries it does not clash with (`clashes`), else a new one; a new one of its own
+    /// where its own clauses ask for guests or it runs alone. A policy of a language of several dialects with files
+    /// of none in scope runs as written, as `run_program` runs it, and joins only such policies. The group's dialects
+    /// take in its own, in the order `corpus::run_dialects` gives them: the language's own first, then as it lists
+    /// them; its declared relations take in its libraries'.
     fn group<'g>(&self, groups: &'g mut Vec<(&'static str, PolicyGroup)>) -> &'g mut PolicyGroup {
         use super::language::{CodeRuleLanguage, label};
         let own = self.asks.own || self.alone;
-        let at = groups.iter().position(|(l, g)| *l == self.language && g.dialects.is_empty() == self.dialects.is_empty() && g.asks == self.asks && !own && !g.alone && !self.clashes(&g.declared));
+        let at = groups.iter().position(|(l, g)| {
+            *l == self.language
+                && g.members.len() < MAX_POLICY_GROUP_MEMBERS
+                && g.dialects.is_empty() == self.dialects.is_empty()
+                && g.asks == self.asks
+                && !own
+                && !g.alone
+                && g.scope_compatible(&self.scope)
+                && !self.clashes(&g.declared)
+        });
         let at = at.unwrap_or_else(|| {
-            let group = PolicyGroup { members: Vec::new(), ids: Vec::new(), metadata: Vec::new(), reads: Vec::new(), dialects: Vec::new(), declared: Default::default(), asks: self.asks.clone(), alone: own };
+            let group = PolicyGroup {
+                members: Vec::new(),
+                ids: Vec::new(),
+                metadata: Vec::new(),
+                reads: Vec::new(),
+                dialects: Vec::new(),
+                declared: Default::default(),
+                asks: self.asks.clone(),
+                scopes: vec![self.scope.clone()],
+                alone: own,
+            };
             groups.push((self.language, group));
             groups.len() - 1
         });
         let group = &mut groups[at].1;
+        if !group.scopes.contains(&self.scope) {
+            group.scopes.push(self.scope.clone());
+        }
         for d in &self.dialects {
             if !group.dialects.contains(d) {
                 group.dialects.push(*d);
@@ -4208,5 +4345,217 @@ named(t) :- kind(a, "identifier"), text(a, t), contains("o", t).
         assert_eq!(added_rows, c.run("fresh-2.sqlite").1, "the run's outputs are a cold run's");
         let (last, _) = c.run("kept.sqlite");
         assert!(last.contains(TAKEN) && last.starts_with("2 programs"), "the frame keeps the programs' count: {last}");
+    }
+}
+
+#[cfg(test)]
+mod pack_grouping_tests {
+    use super::*;
+
+    fn write_policy(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
+        let path = dir.join(format!("{name}.rerail"));
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    fn sorted_findings(report: &serde_json::Value) -> Vec<(String, String, String, u64)> {
+        let mut found: Vec<(String, String, String, u64)> = report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| {
+                (
+                    d["policy"].as_str().unwrap_or("").to_owned(),
+                    d["code"].as_str().unwrap_or("").to_owned(),
+                    d["path"].as_str().unwrap_or("").to_owned(),
+                    d["line"].as_u64().unwrap_or(0),
+                )
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    fn together_counts(report: &serde_json::Value) -> Vec<u64> {
+        report["runs"].as_array().unwrap().iter().map(|r| r["together"].as_u64().unwrap_or(0)).collect()
+    }
+
+    /// `.language`-less pure-text rules get the dedicated `"text"` language key (never `"python"`), never fuse
+    /// into a `"python"` `PolicyGroup`, and never run Python Phase 1 (`sources.rerail`) even when their text scope
+    /// includes `.py` files. Legacy `.language`-less rules with `.scope text` and no `.scope include` keep default
+    /// grammar detection.
+    #[test]
+    fn languageless_pure_text_rules_use_text_group_and_skip_python_phase_one() {
+        use super::super::logic::{plan::corpus, rr};
+        use super::super::typing::file_local::Binding;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        std::fs::create_dir_all(root.join("scripts")).unwrap();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::write(root.join("scripts/deploy.py"), "import os\ndef deploy():\n    return \"AKIA1234567890ABCDEF\"\n").unwrap();
+        std::fs::write(root.join("docs/readme.md"), "needle\n").unwrap();
+
+        let py_text = ".policy \"t:py-func\" revision 1\n.language python\n.violation PyFn(at: node) code \"py-fn\" \"fn\"\nPyFn(n) :- kind(n, \"function_definition\").\n";
+        let txt_a = ".policy \"t:text-key\" revision 1\n.scope include \"scripts/**\"\n.scope text \"scripts/**\"\n.violation AwsKey(at: place) code \"aws-key\" \"key\"\nAwsKey(m) :- document_line(_, sp), line_regex_match(\"AKIA[A-Z0-9]{16}\", sp, m).\n";
+        let txt_b = ".policy \"t:text-def\" revision 1\n.scope include \"scripts/**\"\n.scope text \"scripts/**\"\n.violation DefLine(at: place) code \"def-line\" \"def\"\nDefLine(m) :- document_line(_, sp), line_regex_match(\"def deploy\", sp, m).\n";
+        let mixed_legacy = ".policy \"t:legacy-mixed\" revision 1\n.scope text \"**/*.md\"\n.violation DocHit(at: place) code \"doc-hit\" \"hit\"\nDocHit(@place(p, 1)) :- doc(_, p, _).\n";
+
+        let paths = [
+            write_policy(tmp.path(), "py", py_text),
+            write_policy(tmp.path(), "txt_a", txt_a),
+            write_policy(tmp.path(), "txt_b", txt_b),
+            write_policy(tmp.path(), "mixed", mixed_legacy),
+        ];
+        let path_refs: Vec<&std::path::Path> = paths.iter().map(|p| p.as_path()).collect();
+        let texts = program_texts(&path_refs).unwrap();
+
+        let lang_of = |src: &str| {
+            let g = rr::grouping(src).unwrap();
+            corpus::run_language(&root, &*g.header, &serde_json::Value::Null).unwrap()
+        };
+        assert_eq!(lang_of(&texts[0]), "python");
+        assert_eq!(lang_of(&texts[1]), corpus::TEXT_LANGUAGE);
+        assert_eq!(lang_of(&texts[2]), corpus::TEXT_LANGUAGE);
+        assert_eq!(lang_of(&texts[3]), "python", "legacy mixed .scope text without .scope include keeps default language");
+
+        // Grouping: Python rule stays separate from the two matching pure-text rules.
+        let groups = policy_groups(&texts[..3], &root, &serde_json::Value::Null);
+        let members: Vec<&[usize]> = groups.iter().map(|g| g.members.as_slice()).collect();
+        assert_eq!(members, vec![&[0][..], &[1, 2][..]], "text rules must never fuse with python");
+
+        // Direct corpus run proves Python Phase 1 (`sources.rerail`) runs for Python, NOT for pure-text over `.py`.
+        let py_report = corpus::run_with_options(&[texts[0].as_str()], &root, None, &tmp.path().join("py-out"), "program", Binding::Cpu, 1 << 18, &Default::default(), &serde_json::json!({})).unwrap();
+        assert!(py_report.phase_runs.iter().any(|p| p.name == "sources"), "control: Python rule runs Phase 1");
+        let text_report = corpus::run_with_options(&[texts[1].as_str()], &root, None, &tmp.path().join("txt-out"), "program", Binding::Cpu, 1 << 18, &Default::default(), &serde_json::json!({})).unwrap();
+        assert!(
+            !text_report.phase_runs.iter().any(|p| p.name == "sources"),
+            "pure-text rule must skip Python Phase 1 (`sources.rerail`), got phases: {:?}",
+            text_report.phase_runs.iter().map(|p| &p.name).collect::<Vec<_>>()
+        );
+
+        // End-to-end `run_policies`: separate groups (`[1, 2, 2]`) and identical findings to running each alone.
+        let run_paths = &paths[..3];
+        let batch = run_policies(run_paths, &root, &tmp.path().join("batch"), &serde_json::Value::Null).unwrap();
+        assert_eq!(together_counts(&batch), vec![1, 2, 2], "{batch:#}");
+        let mut alone_all = Vec::new();
+        for (i, p) in run_paths.iter().enumerate() {
+            let one = run_policies(std::slice::from_ref(p), &root, &tmp.path().join(format!("alone-{i}")), &serde_json::Value::Null).unwrap();
+            alone_all.extend(sorted_findings(&one));
+        }
+        alone_all.sort();
+        assert_eq!(sorted_findings(&batch), alone_all, "{batch:#}");
+        assert_eq!(alone_all.len(), 3, "{alone_all:?}");
+    }
+
+    /// Disjoint `.scope include` / `.scope text` policies (and narrow-vs-wide text scopes like `.tf` vs
+    /// `scripts/**, terraform/**`) are not fused into a union-scope `PolicyGroup`, while matching text scopes and
+    /// overlapping language scopes (decision 0788) still fuse cleanly.
+    #[test]
+    fn disjoint_and_mismatched_scope_policies_are_not_fused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        std::fs::create_dir_all(root.join("terraform")).unwrap();
+        std::fs::create_dir_all(root.join(".github/workflows")).unwrap();
+        std::fs::create_dir_all(root.join("scripts")).unwrap();
+        std::fs::create_dir_all(root.join("src/a")).unwrap();
+        std::fs::create_dir_all(root.join("src/b")).unwrap();
+        std::fs::write(root.join("terraform/main.tf"), "resource \"aws_sqs_queue\" \"q\" {}\n").unwrap();
+        std::fs::write(root.join(".github/workflows/ci.yml"), "secrets: inherit\n").unwrap();
+        std::fs::write(root.join("scripts/run.sh"), "AKIA1234567890ABCDEF\n").unwrap();
+        std::fs::write(root.join("src/a/one.py"), "def one(): pass\n").unwrap();
+        std::fs::write(root.join("src/b/two.py"), "def two(): pass\n").unwrap();
+
+        let tf_1 = ".policy \"t:tf-1\" revision 1\n.scope include \"terraform/**/*.tf\"\n.scope text \"terraform/**/*.tf\"\n.violation Tf1(at: place) code \"tf-1\" \"tf1\"\nTf1(m) :- document_line(_, sp), line_regex_match(\"aws_sqs_queue\", sp, m).\n";
+        let tf_2 = ".policy \"t:tf-2\" revision 1\n.scope include \"terraform/**/*.tf\"\n.scope text \"terraform/**/*.tf\"\n.violation Tf2(at: place) code \"tf-2\" \"tf2\"\nTf2(m) :- document_line(_, sp), line_regex_match(\"resource\", sp, m).\n";
+        let yml = ".policy \"t:yml\" revision 1\n.scope include \".github/workflows/*.yml\"\n.scope text \".github/workflows/*.yml\"\n.violation Yml(at: place) code \"yml\" \"yml\"\nYml(m) :- document_line(_, sp), line_regex_match(\"secrets: inherit\", sp, m).\n";
+        let wide_text = ".policy \"t:wide\" revision 1\n.scope include \"scripts/**\", \"terraform/**\"\n.scope text \"scripts/**\", \"terraform/**\"\n.violation Wide(at: place) code \"wide\" \"wide\"\nWide(m) :- document_line(_, sp), line_regex_match(\"AKIA[A-Z0-9]{16}\", sp, m).\n";
+        let py_dir_a = ".policy \"t:py-a\" revision 1\n.language python\n.scope include \"src/a/**/*.py\"\n.violation A(at: node) code \"a\" \"a\"\nA(n) :- kind(n, \"function_definition\").\n";
+        let py_dir_b = ".policy \"t:py-b\" revision 1\n.language python\n.scope include \"src/b/**/*.py\"\n.violation B(at: node) code \"b\" \"b\"\nB(n) :- kind(n, \"function_definition\").\n";
+        let py_ext_py = ".policy \"t:py-only\" revision 1\n.language python\n.scope include \"**/*.py\"\n.violation Py(at: node) code \"py\" \"py\"\nPy(n) :- kind(n, \"function_definition\").\n";
+        let py_ext_pyi = ".policy \"t:pyi-only\" revision 1\n.language python\n.scope include \"**/*.pyi\"\n.violation Pyi(at: node) code \"pyi\" \"pyi\"\nPyi(n) :- kind(n, \"function_definition\").\n";
+        let py_all = ".policy \"t:py-all\" revision 1\n.language python\n.scope include \"**/*\"\n.violation All(at: node) code \"all\" \"all\"\nAll(n) :- kind(n, \"function_definition\").\n";
+        let tool_calls = ".policy \"t:tools\" revision 1\n.scope tool_calls\n.violation Tc(at: symbol) code \"tc\" \"tc\"\nTc(c) :- tool_input(c, \"command\", s), match(\".*push.*\", s).\n";
+
+        let all_paths = [
+            write_policy(tmp.path(), "tf1", tf_1),
+            write_policy(tmp.path(), "tf2", tf_2),
+            write_policy(tmp.path(), "yml", yml),
+            write_policy(tmp.path(), "wide", wide_text),
+            write_policy(tmp.path(), "py_a", py_dir_a),
+            write_policy(tmp.path(), "py_b", py_dir_b),
+            write_policy(tmp.path(), "py_only", py_ext_py),
+            write_policy(tmp.path(), "pyi_only", py_ext_pyi),
+            write_policy(tmp.path(), "py_all", py_all),
+            write_policy(tmp.path(), "tools", tool_calls),
+        ];
+        let all_refs: Vec<&std::path::Path> = all_paths.iter().map(|p| p.as_path()).collect();
+        let all_texts = program_texts(&all_refs).unwrap();
+
+        // Matching `.tf` rules fuse (members [0, 1]), while disjoint `.yml` ([2]) and wider `scripts/**, terraform/**` ([3]) stay separate.
+        let text_groups = policy_groups(&all_texts[0..4], &root, &serde_json::Value::Null);
+        let text_members: Vec<&[usize]> = text_groups.iter().map(|g| g.members.as_slice()).collect();
+        assert_eq!(text_members, vec![&[0, 1][..], &[2][..], &[3][..]], "disjoint/wider text scopes must not fuse");
+
+        // Language policies: disjoint directory scopes, disjoint extensions, and tool_calls never fuse; overlapping `**/*` + `**/*.py` still fuse.
+        let dir_groups = policy_groups(&[all_texts[4].clone(), all_texts[5].clone(), all_texts[9].clone()], &root, &serde_json::Value::Null);
+        let dir_members: Vec<&[usize]> = dir_groups.iter().map(|g| g.members.as_slice()).collect();
+        assert_eq!(dir_members, vec![&[0][..], &[1][..], &[2][..]], "disjoint dir scopes and tool_calls must not fuse");
+
+        let ext_groups = policy_groups(&[all_texts[6].clone(), all_texts[7].clone()], &root, &serde_json::Value::Null);
+        let ext_members: Vec<&[usize]> = ext_groups.iter().map(|g| g.members.as_slice()).collect();
+        assert_eq!(ext_members, vec![&[0][..], &[1][..]], "disjoint .py and .pyi scopes must not fuse");
+
+        let overlap_groups = policy_groups(&[all_texts[8].clone(), all_texts[6].clone()], &root, &serde_json::Value::Null);
+        let overlap_members: Vec<&[usize]> = overlap_groups.iter().map(|g| g.members.as_slice()).collect();
+        assert_eq!(overlap_members, vec![&[0, 1][..]], "overlapping **/* and **/*.py scopes must still fuse");
+
+        // End-to-end `run_policies` over the 4 text rules: `[2, 2, 1, 1]` and identical findings to running alone.
+        let text_paths = &all_paths[0..4];
+        let batch = run_policies(text_paths, &root, &tmp.path().join("batch"), &serde_json::Value::Null).unwrap();
+        assert_eq!(together_counts(&batch), vec![2, 2, 1, 1], "{batch:#}");
+        let mut alone_all = Vec::new();
+        for (i, p) in text_paths.iter().enumerate() {
+            let one = run_policies(std::slice::from_ref(p), &root, &tmp.path().join(format!("alone-{i}")), &serde_json::Value::Null).unwrap();
+            alone_all.extend(sorted_findings(&one));
+        }
+        alone_all.sort();
+        assert_eq!(sorted_findings(&batch), alone_all, "{batch:#}");
+        assert_eq!(alone_all.len(), 4, "{alone_all:?}");
+    }
+
+    /// `PolicyGroup` splits cleanly above `MAX_POLICY_GROUP_MEMBERS` without changing any emitted findings.
+    #[test]
+    fn policy_group_member_cap_splits_cleanly_without_changing_findings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("a.py"), "def f():\n    return 1\n").unwrap();
+
+        let count = MAX_POLICY_GROUP_MEMBERS + 2;
+        let paths: Vec<std::path::PathBuf> = (0..count)
+            .map(|i| {
+                let body = format!(
+                    ".policy \"t:cap-{i}\" revision 1\n.language python\n.violation V{i}(at: node) code \"v-{i}\" \"hit {i}\"\nV{i}(n) :- kind(n, \"function_definition\").\n"
+                );
+                write_policy(tmp.path(), &format!("cap-{i}"), &body)
+            })
+            .collect();
+        let path_refs: Vec<&std::path::Path> = paths.iter().map(|p| p.as_path()).collect();
+        let texts = program_texts(&path_refs).unwrap();
+        let groups = policy_groups(&texts, &root, &serde_json::Value::Null);
+        let sizes: Vec<usize> = groups.iter().map(|g| g.members.len()).collect();
+        assert_eq!(sizes, vec![MAX_POLICY_GROUP_MEMBERS, 2], "groups must cap at {MAX_POLICY_GROUP_MEMBERS}");
+
+        // End-to-end `run_policies` across the cap boundary: first 50 pack together, overflow 2 pack together,
+        // and all 52 findings are emitted identically to running each policy alone.
+        let batch = run_policies(&paths, &root, &tmp.path().join("batch"), &serde_json::Value::Null).unwrap();
+        let mut expected_together = vec![MAX_POLICY_GROUP_MEMBERS as u64; MAX_POLICY_GROUP_MEMBERS];
+        expected_together.extend([2, 2]);
+        assert_eq!(together_counts(&batch), expected_together, "{batch:#}");
+        let mut expected_findings: Vec<(String, String, String, u64)> = (0..count)
+            .map(|i| (format!("t:cap-{i}"), format!("v-{i}"), "a.py".to_owned(), 1))
+            .collect();
+        expected_findings.sort();
+        assert_eq!(sorted_findings(&batch), expected_findings, "{batch:#}");
     }
 }
