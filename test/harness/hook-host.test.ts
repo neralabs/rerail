@@ -6,6 +6,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { stubDaemonRequest } from "../runtime/support/daemon-request.js";
 import { type AdapterDelivery, sessionStartNote } from "../../src/engine/index.js";
 import { ENGINE_CHALLENGE_HEADER, ENGINE_PROOF_PATH, encodeRerailEventResult, engineProof, HELD_STEERS, type DaemonMachine, type EngineEndpoint } from "../../src/runtime/index.js";
 import { defaultEngineSocketPath } from "../../src/daemon/index.js";
@@ -760,7 +761,7 @@ describe("hook host durable state", () => {
 describe("a session's start where RERAIL_AUTOSTART keeps hooks from starting or replacing a daemon", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
-    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   const notRunning = (setting: string) =>
@@ -826,7 +827,7 @@ describe("a session's start where RERAIL_AUTOSTART keeps hooks from starting or 
       kernelSocketPath: PIPE, ui: "dev", startedAt: STARTED_AT, packageRoot: kept.packageRoot, accessToken: "capability", nativeToken: "native",
     };
     await writeFile(join(home, "daemon.json"), JSON.stringify(state));
-    vi.stubGlobal("fetch", vi.fn(async (url: URL) => {
+    stubDaemonRequest(vi.fn(async (url: URL) => {
       const path = new URL(url).pathname;
       asked.push(path);
       return path === "/healthz" ? Response.json({ status: "ok", pid: DEAD_PID }) : new Response(null, { status: 404 });
@@ -941,7 +942,7 @@ describe("a session's start where RERAIL_AUTOSTART keeps hooks from starting or 
 
 describe("a session's start where Rerail is off and the module holding its note does not load", () => {
   afterEach(() => {
-    vi.doUnmock("../../src/presentation/session-presentation.js");
+    vi.doUnmock("../../src/presentation/hook-presentation.js");
     vi.doUnmock("../../src/harness/hook-fallback.js");
   });
 
@@ -950,7 +951,7 @@ describe("a session's start where Rerail is off and the module holding its note 
   it("answers nothing and writes no hook error", async () => {
     const repository = gitRepository(join(await temporaryDirectory({ started: false }), "acme-api"));
     vi.resetModules();
-    vi.doMock("../../src/presentation/session-presentation.js", async importOriginal => ({ ...await importOriginal<object>(), readRepositoryState: async () => "stopped" }));
+    vi.doMock("../../src/presentation/hook-presentation.js", async importOriginal => ({ ...await importOriginal<object>(), readRepositoryState: async () => "stopped" }));
     vi.doMock("../../src/harness/hook-fallback.js", () => {
       throw new Error("Cannot find module 'dist/harness/hook-fallback.js'");
     });

@@ -1,7 +1,8 @@
 import { isAbsolute } from "node:path";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import type { RerailHost } from "../engine/adapter-contract.js";
-import { LazyReadonlyRerailDatabase, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
+import { LazyReadonlyRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
+import { borrowConnection, type BorrowedConnection } from "../engine/storage/record-writes.js";
 import { presentationPreferences, type PresentationPreference, type PresentationPresence } from "../engine/storage/schema.js";
 import { physicalPath } from "../engine/catalog/checkout-control.js";
 
@@ -15,15 +16,15 @@ function repositoryKey(repository: string): string {
 /** Database-local user settings. The daemon alone owns the writable store. */
 export class SqlitePresentationPreferenceStore {
   readonly #reader: LazyReadonlyRerailDatabase;
-  #writer: RerailDatabase | undefined;
+  #writer: BorrowedConnection | undefined;
 
   constructor(path: string) {
-    this.#reader = new LazyReadonlyRerailDatabase(path);
+    this.#reader = new LazyReadonlyRerailDatabase(path, borrowConnection);
   }
 
   get #database(): RerailDatabase {
-    this.#writer ??= openRerailDatabase(this.#reader.path);
-    return this.#writer;
+    this.#writer ??= borrowConnection(this.#reader.path);
+    return this.#writer.database;
   }
 
   list(): PresentationPreference[] {
@@ -57,6 +58,7 @@ export class SqlitePresentationPreferenceStore {
 
   close(): void {
     this.#reader.close();
-    this.#writer?.$client.close();
+    this.#writer?.close();
+    this.#writer = undefined;
   }
 }

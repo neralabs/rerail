@@ -7,7 +7,7 @@
  * edited; they may never turn Follow .gitignore off; people may change anything.
  */
 import { existsSync } from "node:fs";
-import { isAbsolute, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { and, eq, sql } from "drizzle-orm";
 import { z, ZodError } from "zod";
 import { resetRepositoryHistoryIn, type RerailDatabase } from "../engine/storage/database.js";
@@ -29,7 +29,7 @@ import {
   type RuleSuppressions,
 } from "../engine/catalog/repository-model.js";
 import { checkoutRealpath, physicalPath } from "../engine/catalog/checkout-control.js";
-import { idRefusedNotice, repositoryIdentityLocationAsync } from "../engine/catalog/repository-identity.js";
+import { idRefusedNotice, placeWithoutBlocking, repositoryIdentityLocationAsync } from "../engine/catalog/repository-identity.js";
 import {
   acceptCheckout,
   checkoutStatus,
@@ -108,7 +108,9 @@ import {
   tryAgainBodySchema,
   tryAgainResultSchema,
 } from "./repository-contracts.js";
-import { publishedRulePacksSchema, rulePackRecommendationsSchema } from "./rule-pack-contracts.js";
+import { pendingMigrationsSchema, publishedRulePacksSchema, rulePackRecommendationsSchema } from "./rule-pack-contracts.js";
+import { pendingMigrations } from "../engine/migration/pending-migrations.js";
+import { runningCoreVersion } from "../engine/catalog/rule-catalog.js";
 import { rulesDashboardUrl } from "./session-contracts.js";
 
 interface TargetInput {
@@ -857,7 +859,7 @@ async function mainCheckout<C extends { readonly checkoutPath: string; readonly 
   if (recordedMain !== undefined) return recordedMain;
   let unanswered: Error | undefined;
   for (const checkout of present) {
-    const location = await repositoryIdentityLocationAsync(checkout.checkoutPath);
+    const location = await placeWithoutBlocking(checkout.checkoutPath) ?? await repositoryIdentityLocationAsync(checkout.checkoutPath);
     if (location.unanswered !== undefined) unanswered = location.unanswered;
     else if (location.main) return checkout;
   }
@@ -1189,6 +1191,26 @@ export const repositoryOperations: readonly Operation[] = [
       }
       await writtenWhenFree(stores, database => acceptCheckout(database, checkout.checkoutPath));
       return { checkoutPath: checkout.checkoutPath, repositoryKey: checkout.repositoryKey };
+    },
+  }),
+  defineOperation({
+    id: "migrations_pending",
+    method: "GET",
+    path: "/api/migrations",
+    summary: "List the migrations rerail migrate has pending after an update, for this computer's Rerail and a checkout of a repository: each step with its scope (machine: applied by rerail migrate --apply; repository: the checkout's files, for the team to apply later with --repository-files) and what it has to do. Told without compiling a rule or using the network; changes nothing.",
+    query: z.object({ ...targetShape }).strict(),
+    output: pendingMigrationsSchema,
+    handler: async (stores, input, caller) => {
+      const target = resolveTarget(stores, input, caller, false);
+      const checkoutPath = await checkoutOnDisk(target);
+      // The home is the folder the database is in: the one whose rules and settings the steps would move.
+      const home = dirname(stores.database().$client.name);
+      return {
+        repositoryKey: target.repository.repositoryKey,
+        checkoutPath,
+        pending: pendingMigrations({ home, repository: checkoutPath, coreVersion: runningCoreVersion() }),
+        command: "rerail migrate",
+      };
     },
   }),
   defineOperation({

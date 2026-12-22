@@ -17,7 +17,7 @@
  * Add rule packs lists are read on a candidate that has the route.
  */
 import { readFileSync, realpathSync, rmSync } from "node:fs";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { FIRST_CORE_TURNING_OVER_BUDGET_RULES_OFF, FIRST_CORE_WITH_PUBLISHED_PACKS, FIRST_CORE_WITH_RULE_MIGRATION, predatesRelease } from "../support/candidate-features.js";
 import { CORE_PACKAGE, type CandidateSet } from "../support/candidate-set.js";
 import { draftOf, importToLibrary, type CreatedRule } from "../support/created-rule.js";
@@ -336,6 +336,13 @@ describe("The daemon's routes, called as the dashboard and the CLI call them", (
   it("clears the repository's history once its session has ended, and keeps its rules", async () => {
     const { repositoryKey } = await repository();
     await session!.stop();
+    session = undefined;
+    // Claude Code's SessionEnd hook hands over after SESSION_END_ANSWER_MS (500 ms) so the host never cancels it;
+    // wait until the daemon records the session's end before resetting history.
+    await vi.waitFor(async () => {
+      const { session: recorded } = await api().get<{ session: { endedAt: number | null } }>(`/api/sessions/${encodeURIComponent(SESSION_ID)}`);
+      expect(recorded.endedAt, "the session's recorded end time").not.toBeNull();
+    }, { timeout: 30_000, interval: 100 });
     const rulesBefore = await api().get<{ rules: unknown[] }>("/api/repository/rules", { repository: repositoryKey, checkout: checkout() });
     const before = await api().get<{ sessions: Array<{ sessionId: string }> }>("/api/sessions");
     expect(before.sessions.map((each) => each.sessionId), "the session recorded before").toContain(SESSION_ID);

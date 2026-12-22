@@ -15,7 +15,7 @@ fn main() {
     let mut build = cc::Build::new();
     // MSVC's own compiler takes none of it (GCC and Clang target regions and attributes): Visual Studio's clang-cl
     // compiles it there, to objects MSVC's linker links.
-    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") && std::env::var_os("CXX").is_none() {
+    if cfg!(windows) && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") && std::env::var_os("CXX").is_none() {
         build.compiler(clang_cl());
     }
     build

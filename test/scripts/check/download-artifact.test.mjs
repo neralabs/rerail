@@ -340,6 +340,138 @@ describe("downloadArtifact", () => {
     ).rejects.toThrow(/SHA-256 mismatch for gpu\/apple7\.metallib/);
     expect(existsSync(badDest)).toBe(false);
   });
+
+  it("retries a slow trickle stream when --attempt-timeout expires before the overall --timeout", async () => {
+    const dest = join(tempDir(), "out");
+    let attempts = 0;
+    const fetchImpl = async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        // Trickles one byte every 15 ms (never tripping stallMs = 100 ms) until attemptTimeoutMs aborts it.
+        let timer;
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              timer = setInterval(() => controller.enqueue(new Uint8Array([97])), 15);
+            },
+            cancel() {
+              clearInterval(timer);
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(streamBody("ok"), { status: 200 });
+    };
+    const result = await downloadArtifact(
+      parseArgs(["--id", "77", "--dest", dest, "--timeout", "5", "--attempt-timeout", "1", "--retries", "2"]),
+      {
+        apiUrl: "https://api.github.com",
+        repo: "neralabs/rerail",
+        token: "tok",
+        fetchImpl,
+        extractImpl: fakeExtract({ "file.bin": "ok" }),
+        retryDelayMs: 1,
+        stallMs: 100,
+        attemptTimeoutMs: 60,
+      },
+    );
+    expect(result.id).toBe("77");
+    expect(attempts).toBe(2);
+    expect(readFileSync(join(dest, "file.bin"), "utf8")).toBe("ok");
+  });
+
+  it("downloads large redirected artifacts in parallel ranged chunks, retrying a failed chunk and refreshing expired storage URLs", async () => {
+    const dest = join(tempDir(), "ranged");
+    const payload = Buffer.from("0123456789abcdefghijABCDEFGHIJ0123456789");
+    let sasVersion = 0;
+    let failedSecondChunkOnce = false;
+    let expiredThirdChunkOnce = false;
+    const rangeCalls = [];
+
+    const fetchImpl = async (url, init = {}) => {
+      if (url.endsWith("/artifacts/88/zip")) {
+        expect(init.headers?.Authorization).toBe("Bearer tok");
+        sasVersion += 1;
+        return new Response(null, { status: 302, headers: { location: `https://blob.example/archive.zip?sig=v${sasVersion}` } });
+      }
+      expect(init.headers?.Authorization).toBeUndefined();
+      const rangeHeader = init.headers?.Range ?? "";
+      rangeCalls.push({ url, range: rangeHeader });
+      const match = /^bytes=(\d+)-(\d+)$/u.exec(rangeHeader);
+      expect(match).not.toBeNull();
+      const start = Number(match[1]);
+      const end = Math.min(Number(match[2]), payload.length - 1);
+      if (start === 10 && !failedSecondChunkOnce) {
+        failedSecondChunkOnce = true;
+        return new Response("transient", { status: 503 });
+      }
+      if (start === 20 && !expiredThirdChunkOnce) {
+        expiredThirdChunkOnce = true;
+        return new Response("expired sas", { status: 403 });
+      }
+      const slice = payload.subarray(start, end + 1);
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(slice);
+            controller.close();
+          },
+        }),
+        {
+          status: 206,
+          headers: { "content-range": `bytes ${start}-${end}/${payload.length}` },
+        },
+      );
+    };
+
+    const written = [];
+    const result = await downloadArtifact(
+      parseArgs(["--id", "88", "--dest", dest, "--timeout", "10", "--attempt-timeout", "5", "--retries", "3", "--parallel", "3"]),
+      {
+        apiUrl: "https://api.github.com",
+        repo: "neralabs/rerail",
+        token: "tok",
+        fetchImpl,
+        extractImpl: (zipPath, stagingDir) => {
+          written.push(readFileSync(zipPath, "utf8"));
+          fakeExtract({ "ok.txt": "yes" })(zipPath, stagingDir);
+        },
+        retryDelayMs: 1,
+        chunkBytes: 10,
+      },
+    );
+
+    expect(result.id).toBe("88");
+    expect(sasVersion).toBe(2);
+    expect(written).toEqual([payload.toString("utf8")]);
+    // Chunk 0 was fetched once (never re-downloaded when later chunks retried).
+    expect(rangeCalls.filter((c) => c.range === "bytes=0-9")).toHaveLength(1);
+    expect(readFileSync(join(dest, "ok.txt"), "utf8")).toBe("yes");
+  });
+
+  it("falls back to streaming when --parallel > 1 but storage returns 200 instead of 206", async () => {
+    const dest = join(tempDir(), "fallback");
+    const fetchImpl = async (url) => {
+      if (url.endsWith("/artifacts/89/zip")) {
+        return new Response(null, { status: 302, headers: { location: "https://blob.example/no-range.zip" } });
+      }
+      return new Response(streamBody("whole-archive"), { status: 200 });
+    };
+    const written = [];
+    await downloadArtifact(parseArgs(["--id", "89", "--dest", dest, "--parallel", "4"]), {
+      repo: "neralabs/rerail",
+      token: "tok",
+      fetchImpl,
+      extractImpl: (zipPath, stagingDir) => {
+        written.push(readFileSync(zipPath, "utf8"));
+        fakeExtract({ "f.txt": "ok" })(zipPath, stagingDir);
+      },
+      retryDelayMs: 1,
+      chunkBytes: 4,
+    });
+    expect(written).toEqual(["whole-archive"]);
+  });
 });
 
 describe("writeManifest and verifyManifest", () => {

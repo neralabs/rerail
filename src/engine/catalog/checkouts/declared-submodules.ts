@@ -74,7 +74,7 @@ export function declaredSubmoduleAnswer(root: string): readonly string[] | undef
   const known = keptPaths(root, facts);
   if (known !== undefined) return known.paths;
   const answers: GitResult[] = [];
-  for (let step = submoduleStep(answers); "ask" in step; step = submoduleStep(answers)) answers.push(runGit(root, step.ask));
+  for (let step = submoduleStep(answers); "ask" in step; step = submoduleStep(answers)) answers.push(runGit(root, step.ask, { question: "read-submodules" }));
   const paths = keep(root, facts, answers);
   // Git refuses a conflicted .gitmodules with 128. The owner's stamp expires when the file changes.
   return answers[0]?.status === 128 || answers.every(answeredToItsEnd) ? paths : undefined;
@@ -141,7 +141,7 @@ const NOT_STARTED: GitResult = { status: null, stdout: "", stderr: "" };
 /** Git's answer to each question on the way to `root`'s declared submodules, asked as processes no thread waits on. */
 async function askedWithoutBlocking(root: string, options: GitReadOptions): Promise<GitResult[]> {
   const answers: GitResult[] = [];
-  for (let step = submoduleStep(answers); "ask" in step; step = submoduleStep(answers)) answers.push(await runGitAsync(root, step.ask, options));
+  for (let step = submoduleStep(answers); "ask" in step; step = submoduleStep(answers)) answers.push(await runGitAsync(root, step.ask, { ...options, question: "read-submodules" }));
   return answers;
 }
 

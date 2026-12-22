@@ -1,9 +1,10 @@
-import { Agent, request, type ClientRequest } from "node:http";
+import type { Agent, ClientRequest } from "node:http";
 import { realpath } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { AdapterDelivery, AdapterEvent } from "../../engine/adapter-contract.js";
 import { DAEMON_ACCESS_HEADER, ENGINE_ANSWER_WAIT_MS, engineEndpointOf, recordedDaemonStatusForEvent, type DaemonState, type EngineEndpoint } from "../daemon-control.js";
 import { PROBE_TIMEOUT_MS } from "./daemon-waits.js";
+import { nodeHttp } from "./http.js";
 import {
   decodeEngineRefusal,
   decodeRerailEventResult,
@@ -79,7 +80,7 @@ interface EngineCall {
 /** Without a body the hook sends just the headers, then finishes this same request with its first event. */
 function postEngine(endpoint: EngineEndpoint, { agent, headers }: EngineCall, path: string, body?: string): { sent: ClientRequest; answer: Promise<EngineAnswer> } {
   const answer = Promise.withResolvers<EngineAnswer>();
-  const sent = request(
+  const sent = nodeHttp().request(
     {
       socketPath: endpoint.socketPath,
       method: "POST",
@@ -127,7 +128,8 @@ export async function openHookRequest(state: DaemonState, workspace: string): Pr
   // A failed proof falls back to a local start read, not another proof for the presentation request.
   if (await recordedDaemonStatusForEvent(state) !== "alive") return undefined;
   const endpoint = engineEndpointOf(state);
-  const agent = new Agent({ keepAlive: true });
+  const { Agent: HttpAgent } = nodeHttp();
+  const agent = new HttpAgent({ keepAlive: true });
   const headers = { [HOOK_START_HEADER]: await hookHeader(state, workspace), [EVENT_ANSWER_HEADER]: String(EVENT_ANSWER_WITH_UNACCEPTED_NOTE) };
   const { sent, answer } = postEngine(endpoint, { agent, headers }, EVENTS_PATH);
   const ready = Promise.withResolvers<number>();
@@ -239,7 +241,8 @@ export interface EngineLink {
 }
 
 export function engineLink(endpoint: EngineEndpoint, first?: HookRequest): EngineLink & { close(): void } {
-  const agent = first?.agent ?? new Agent({ keepAlive: true });
+  const { Agent: HttpAgent } = nodeHttp();
+  const agent = first?.agent ?? new HttpAgent({ keepAlive: true });
   return {
     close: () => agent.destroy(),
     ingest: (event, configuration, written) => {

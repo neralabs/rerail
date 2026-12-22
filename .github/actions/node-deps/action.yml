@@ -15,6 +15,11 @@ inputs:
       Restore the npm cache, and save it on a push to main. False skips both, for a job that runs a pull request's code
       under pull_request_target, which runs in main's cache scope.
     default: "true"
+  cache-only:
+    description: >-
+      Check whether the npm cache already exists without downloading it (`lookup-only: true`), and run `npm ci` only on
+      a miss so a warm-cache push to main keeps the platform's npm cache populated without installing when already warm.
+    default: "false"
 
 runs:
   using: composite
@@ -44,8 +49,10 @@ runs:
       with:
         path: ${{ steps.npm-cache.outputs.path }}
         key: ${{ steps.npm-cache.outputs.key }}
+        lookup-only: ${{ inputs.cache-only == 'true' }}
 
     - name: Install dependencies
+      if: inputs.cache-only != 'true' || steps.restored.outputs.cache-hit != 'true'
       shell: bash
       run: npm ci --prefer-offline --no-audit --no-fund # NOSONAR githubactions:S6505 -- trusted native dependency lifecycle scripts are required
 

@@ -255,7 +255,8 @@ test("dashboard moves a computer-local rule to .rerail/rules with branch info, g
     await expect(moveButton).toHaveCount(0);
 
     const afterCleanDb = readRuleDbState(databasePath, MOVABLE_MATURE_RULE);
-    expect(afterCleanDb.libraryRows).toBe(0);
+    // Automatic retirement removes only the attachment so older Rerail versions sharing the home keep the library row.
+    expect(afterCleanDb.libraryRows).toBe(1);
     expect(afterCleanDb.attachmentRows).toBe(0);
   } finally {
     await context.close();
@@ -298,11 +299,11 @@ test("built CLI status, rules move, and --remove-local work end-to-end across ma
     const statusBefore = runBuiltCli(mainCheckout, ["status"], env);
     expect(statusBefore.stdout).toContain("Custom rules on this computer: 1 rule");
     expect(statusBefore.stdout).toContain("not yet in .rerail/rules/");
-    expect(statusBefore.stdout).toContain("run rerail rules move");
+    expect(statusBefore.stdout).toContain("run rerail migrate");
 
     const worktreeStatusBefore = runBuiltCli(worktreeCheckout, ["status"], env);
     expect(worktreeStatusBefore.stdout).toContain("not yet in .rerail/rules/");
-    expect(worktreeStatusBefore.stdout).toContain("run rerail rules move");
+    expect(worktreeStatusBefore.stdout).toContain("run rerail migrate");
 
     // 2. `rerail rules move --repo <main>` writes `.rerail/rules/<id>.json` with effective mode baked in.
     const migrateResult = runBuiltCli(mainCheckout, ["rules", "move", "--repo", mainCheckout], env);

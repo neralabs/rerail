@@ -4,7 +4,8 @@
 // file's time (` ✓ test/… (12 tests) 3456ms`), and keeps each file's median over the runs. The first shard also runs a
 // step after the suite (the coverage gate, the hook integration test); its time is kept as `firstShardExtraMs`, scaled
 // to test-file time by how many files that shard's suite ran side by side. Files no longer in the checkout are left
-// out. Needs the GitHub CLI, signed in. With no run ids it reads the latest successful CI runs on main.
+// out. Needs the GitHub CLI, signed in. With no run ids it reads main's latest successful CI runs that ran unit tests
+// (combining `workflow_dispatch` and `push`, newest first).
 //   node scripts/generate/tests/unit-test-times.mjs [<run id>...]
 import { execFileSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
@@ -158,14 +159,38 @@ export function runJobs(run, gh = callGh) {
   });
 }
 
-function latestRuns(count, gh) {
-  const runs = JSON.parse(gh([`repos/{owner}/{repo}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=${count}`]));
-  return runs.workflow_runs.map((run) => String(run.id));
+function runsForEvent(event, count, gh) {
+  const runs = JSON.parse(gh([`repos/{owner}/{repo}/actions/workflows/ci.yml/runs?branch=main&event=${event}&status=success&per_page=${count}`]));
+  return (runs.workflow_runs ?? []).map((run) => ({ id: String(run.id), createdAt: run.created_at ?? "" }));
+}
+
+/**
+ * Recent successful CI runs on main that actually ran unit test jobs, merging `workflow_dispatch` and `push` runs
+ * sorted newest-first so warm-only `push: main` runs are skipped without letting stale dispatches beat newer full
+ * pushes.
+ */
+export function latestUnitRuns(count, gh = callGh) {
+  const byId = new Map();
+  for (const event of ["workflow_dispatch", "push"]) {
+    for (const run of runsForEvent(event, count * 2, gh)) {
+      if (!byId.has(run.id)) byId.set(run.id, run);
+    }
+  }
+  const candidates = [...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || Number(b.id) - Number(a.id));
+  const matched = [];
+  for (const { id: run } of candidates) {
+    const jobs = runJobs(run, gh);
+    if (jobs.length === 0) continue;
+    matched.push({ run, jobs });
+    if (matched.length >= count) return matched;
+  }
+  return matched;
 }
 
 /** The successful unit test jobs of a run, each with its platform, shard and parsed log. */
-function unitJobs(run, gh) {
-  return runJobs(run, gh).map(({ id, unit }) => ({ ...unit, log: parseUnitLog(jobLog(id, gh)) }));
+function unitJobs(run, gh, prelisted) {
+  const listed = prelisted ?? runJobs(run, gh);
+  return listed.map(({ id, unit }) => ({ ...unit, log: parseUnitLog(jobLog(id, gh)) }));
 }
 
 function writeTimes(times, runs, jobCount) {
@@ -176,9 +201,20 @@ function writeTimes(times, runs, jobCount) {
 
 export function main(ids, gh = callGh) {
   if (ids.some((id) => !/^\d+$/u.test(id))) throw new Error("expected numeric CI run IDs");
-  const runs = ids.length === 0 ? latestRuns(DEFAULT_RUNS, gh) : ids;
-  const jobs = runs.flatMap((run) => unitJobs(run, gh));
-  if (jobs.length === 0) throw new Error(`no successful unit test jobs in runs ${runs.join(", ")}`);
+  let runs;
+  let jobs;
+  if (ids.length === 0) {
+    const matched = latestUnitRuns(DEFAULT_RUNS, gh);
+    runs = matched.map(({ run }) => run);
+    jobs = matched.flatMap(({ run, jobs: prelisted }) => unitJobs(run, gh, prelisted));
+    if (jobs.length === 0) {
+      throw new Error("no successful unit test jobs in main's recent CI runs; dispatch a full run (`gh workflow run ci.yml --ref main`) or pass run IDs");
+    }
+  } else {
+    runs = ids;
+    jobs = runs.flatMap((run) => unitJobs(run, gh));
+    if (jobs.length === 0) throw new Error(`no successful unit test jobs in runs ${runs.join(", ")}`);
+  }
   const times = unitTestTimes(jobs, (path) => existsSync(join(ROOT, path)));
   writeTimes(times, runs, jobs.length);
 }

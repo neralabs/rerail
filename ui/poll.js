@@ -294,6 +294,23 @@ function recordMissingPacks() {
 }
 
 /**
+ * The migrations `rerail migrate` has pending for this computer and the scoped checkout (`data.migrations`); none
+ * without a checkout in scope, or when the daemon is one without `/api/migrations`.
+ */
+async function loadMigrations() {
+  const target = scopeTarget();
+  if (target.checkout === undefined) {
+    data.migrations = [];
+    return false;
+  }
+  const started = generation;
+  const body = await fetchFresh(`/api/migrations?${new URLSearchParams({ checkout: target.checkout })}`, "migrations").catch(() => undefined);
+  if (started !== generation || body === undefined) return false;
+  data.migrations = body.pending;
+  return true;
+}
+
+/**
  * The installed packs, and the scoped checkout's own rules (`.rerail/rules`) as the pack `worktree`; with a repository
  * and no checkout in scope, the rules recorded from the repository's main checkouts as that pack, as
  * `/api/repository/rules` lists them for it, so they are filed under Custom rules.
@@ -875,6 +892,7 @@ function pumpTitles() {
 const NEEDS = {
   rules: () => loadRules(),
   packs: () => loadPacks(),
+  migrations: () => loadMigrations(),
   activity: since => [loadActivity(since, "activity"), since === 0 ? false : loadActivity(0, "activityAll")],
   recentSessions: since => loadRecentSessions(since),
   findings: readHistoryRule,
@@ -1291,7 +1309,7 @@ export function changeScope(scope) {
   ui.mergeScanning = false;
   Object.assign(data, {
     repository: null, checkout: null, checkoutBranch: null, rules: new Map(), attachedPacks: new Map(), rulesAnswered: false,
-    packs: [], packsSkipped: [], quarantinedRules: [], packsAnswered: false, packsPending: false, missingPacks: new Set(), activity: {}, activityAll: {},
+    packs: [], packsSkipped: [], migrations: [], quarantinedRules: [], packsAnswered: false, packsPending: false, missingPacks: new Set(), activity: {}, activityAll: {},
     activitySessions: null, activityAllSessions: null, findings: pagedList(), ruleFindings: pagedList(), sessions: pagedList(),
     sessionFindings: pagedList(), recentSessions: null, recommendations: null, publishedPacks: null, followGitignore: null, loaded: false, missing: false,
     mergeAssist: null, mergeAssistError: null, behindSince: 0,

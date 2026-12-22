@@ -202,10 +202,16 @@ function busyHistory(world: Fixture, count: number): void {
  * A daemon recorded in `home` that answers its health probe `delayMs` late, or never when `delayMs` is undefined.
  * `onProbe` runs as each probe arrives.
  */
-async function slowDaemon(home: string, delayMs: number | undefined, onProbe?: () => void): Promise<{ close: () => Promise<void> }> {
+async function slowDaemon(
+  home: string,
+  delayMs: number | undefined,
+  onProbe?: () => void,
+  gitStarts?: SupportBundle["daemon"]["gitStarts"],
+): Promise<{ close: () => Promise<void> }> {
   const health = {
     status: "ok", pid: process.pid, version: "9.9.9", ui: "bundled", uptimeMs: 60_000, database: { path: join(home, "rerail.sqlite"), exists: true },
     native: { ok: true, kernelVersion: "1.0.0" }, model: { ok: true }, healthy: true, workspaceRoot: home, installedAt: null,
+    ...(gitStarts === undefined ? {} : { gitStarts }),
   };
   const http = createHttpServer((_request, response) => {
     onProbe?.();
@@ -564,6 +570,23 @@ describe("rerail support-bundle", () => {
     expect(written).toEqual({ status: "unresponsive" });
     expect(stderr).toContain(world.output);
     expect((JSON.parse(readFileSync(world.output, "utf8")) as SupportBundle).daemon).toMatchObject({ status: "running", version: "9.9.9" });
+  });
+
+  it("includes the daemon's Git start counts from /healthz when present, and omits them for older daemons", async () => {
+    const world = await fixture();
+    const gitStarts = {
+      total: 12,
+      blocking: 1,
+      nonBlocking: 11,
+      byQuestion: { "locate-checkout": { total: 2, blocking: 1 }, "read-ignore-files": { total: 4, blocking: 0 } },
+    };
+    const withCounts = await slowDaemon(world.home, 0, undefined, gitStarts);
+    daemons.push(withCounts.close);
+    expect((await run(world)).bundle.daemon.gitStarts).toEqual(gitStarts);
+
+    const withoutCounts = await slowDaemon(world.home, 0);
+    daemons.push(withoutCounts.close);
+    expect((await run(world)).bundle.daemon.gitStarts).toBeUndefined();
   });
 
   it("still calls a daemon that never answers unresponsive once the wait is over", { timeout: 30_000 }, async () => {
