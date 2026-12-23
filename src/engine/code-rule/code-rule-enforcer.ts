@@ -1,6 +1,6 @@
 import type { DirectoryAnalysisRegistration } from "../native/analysis-scope.js";
-import { constants, type Dirent, type Stats } from "node:fs";
-import { openNoFollow } from "../no-follow.js";
+import { type Dirent, type Stats } from "node:fs";
+import { MAX_SOURCE_BYTES, readInCheckout } from "./edit-findings/checkout-file.js";
 import { lstat, mkdtemp, opendir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
@@ -76,11 +76,8 @@ import { EngineCallTimeout, withinEngineDeadline } from "../native/engine-call-d
 import { IGNORED_DIRECTORIES } from "./ignored-directories.js";
 import { SENSITIVE_FILE_NAMES, SENSITIVE_FOLDER_NAMES, sensitiveByName } from "../path-boundary.js";
 
-export { SOURCE_LANGUAGES };
+export { SOURCE_LANGUAGES, MAX_SOURCE_BYTES };
 
-
-/** The largest source file the repository walk reads. */
-export const MAX_SOURCE_BYTES = 32_000_000;
 /** The most bytes of edit text the enforcer keeps in memory for its checks; an edit past it is kept in a spool file. */
 export const MAX_PENDING_BYTES = 8 * 1024 * 1024;
 const AUDIT_BATCH_FILES = 32;
@@ -2130,7 +2127,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     // Let a log batch finish its own audit before taking its queue slot.
     if (version >= file.revision) await this.#pump;
     const revision = this.#retryRevision(file, version);
-    const edit = await this.#currentEdit(path, language);
+    const edit = this.#currentEdit(path, language);
     const stored = await this.#retryFromDisk(file, edit, version, attributed);
     // A new write takes the record. A log batch only makes this read stale: leave it for the next event.
     if (stored && this.#retryStillCurrent(file, version, revision)) {
@@ -2162,9 +2159,9 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     }
   }
 
-  async #currentEdit(path: string, language: CodeRuleSourceLanguage): Promise<CodeRuleEdit> {
+  #currentEdit(path: string, language: CodeRuleSourceLanguage): CodeRuleEdit {
     try {
-      const generatedText = await this.#currentText(path);
+      const generatedText = this.#currentText(path);
       return { path, language, generatedText };
     } catch (error) {
       if (error instanceof Error && "code" in error && error.code === "ENOENT") return { path, language, deleted: true };
@@ -2172,34 +2169,12 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     }
   }
 
-  /**
-   * Whether `path` still names the file opened as `opened`, inside this checkout: it resolves below the checkout's real
-   * folder, and its name holds that same file. Asked by place and identity, never by spelling: where names ignore case
-   * (Windows, and macOS by default) the realpath spells each name as stored, not as the session wrote it.
-   */
-  async #stillNamed(path: string, opened: { dev: bigint; ino: bigint }): Promise<boolean> {
-    const absolute = resolve(this.#workspaceRoot, path);
-    if (!withinCheckout(await realpath(this.#workspaceRoot), await realpath(absolute))) return false;
-    const named = await lstat(absolute, { bigint: true });
-    return named.dev === opened.dev && named.ino === opened.ino;
-  }
-
-  /** Read only the regular file still named by this path in its checkout. */
-  async #currentText(path: string): Promise<string> {
+  /** The text of the regular file this path names in its checkout now, read as every check from disk reads it. */
+  #currentText(path: string): string {
     if (!this.#ownsEdit(path)) throw new Error("Source no longer belongs to this checkout");
-    const absolute = resolve(this.#workspaceRoot, path);
-    const handle = await openNoFollow(absolute, constants.O_RDONLY | constants.O_NONBLOCK);
-    try {
-      const info = await handle.stat({ bigint: true });
-      if (!info.isFile()) throw new Error("Source is not a regular file");
-      if (info.size > MAX_SOURCE_BYTES) throw new Error("Source exceeds the per-file byte budget");
-      if (!(await this.#stillNamed(path, info))) throw new Error("Source changed location before it could be checked");
-      const bytes = await handle.readFile();
-      if (bytes.includes(0)) throw new Error(BINARY_SOURCE_MESSAGE);
-      return bytes.toString("utf8");
-    } finally {
-      await handle.close();
-    }
+    const bytes = readInCheckout(this.#workspaceRoot, path);
+    if (bytes.includes(0)) throw new Error(BINARY_SOURCE_MESSAGE);
+    return bytes.toString("utf8");
   }
 
   #readyViolationsAt(revision: number): Map<string, CodeRuleViolation[]> {

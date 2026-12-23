@@ -1,5 +1,6 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
@@ -14,6 +15,7 @@ import { RrRunQueue } from "../../../src/engine/rr/rr-run-queue.js";
 import { RrRunSlots } from "../../../src/engine/rr/rr-run-slots.js";
 import type { RrBudgets, RrFinding, RrRun, RrRunOutcome } from "../../../src/engine/rr/rr-runner.js";
 import { defaultRerailHome } from "../../../src/engine/index.js";
+import { symlinkOrSkip } from "../../support/platform/links.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 import { installPackDirectory, removeInstalledPacks, uninstallPack, versionOf } from "../../support/installed-packs.js";
 import { fixturesPath } from "../../support/oracles.js";
@@ -250,6 +252,43 @@ describe("a session's .rerail runs after its edits", () => {
       vi.useRealTimers();
     }
   });
+
+  // The check from disk reads the file as the native one does: a link at its name or a FIFO is no file it can check.
+  it.for(["a link to a file outside the checkout that holds the text it wrote", "a FIFO"])(
+    "runs nothing for a waited edit whose file became %s", async (became, context) => {
+      if (became === "a FIFO" && process.platform === "win32") context.skip("Windows has no FIFO");
+      vi.useFakeTimers();
+      const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
+      const { runs, finished, write, slots, edits } = session([assert]);
+      const held = Promise.withResolvers<void>();
+      void slots.take(() => held.promise);
+      const outside = mkdtempSync(join(tmpdir(), "rr-edit-runs-outside-"));
+      const file = join(root, "replaced.py");
+      try {
+        onDisk("replaced.py", "x = 1\n");
+        write(1, written("replaced.py"));
+        await vi.advanceTimersByTimeAsync(1);
+        rmSync(file);
+        if (became === "a FIFO") execFileSync("mkfifo", [file]);
+        else {
+          writeFileSync(join(outside, "replaced.py"), "x = 1\n");
+          symlinkOrSkip(context, join(outside, "replaced.py"), file);
+        }
+        await vi.advanceTimersByTimeAsync(30_010);
+        held.resolve();
+        edits.turnEnded();
+        await vi.advanceTimersByTimeAsync(10);
+        expect(runs).toEqual([]);
+        expect(finished.map(result => result.failures?.map(failure => failure.code))).toEqual([["budget-exceeded"]]);
+      } finally {
+        held.resolve();
+        edits.close();
+        vi.useRealTimers();
+        rmSync(file, { force: true });
+        await removeFolder(outside);
+      }
+    },
+  );
 
   it("reports the oldest unchecked lines only at the newest revision when a write overtakes a retry", async () => {
     vi.useFakeTimers();

@@ -12,9 +12,8 @@
  * runs on the text on disk, for the session's lines it still holds. A checkout removed by the turn, or while its run
  * ran (`rr-removed-checkout.ts`), runs nothing more: its files are dropped.
  */
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
 import { type Change, diffLines } from "diff";
+import { readInCheckout } from "../code-rule/edit-findings/checkout-file.js";
 import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder, type AuditResult, type AuditScope, isCoverageGap, isSourceGap } from "../audit/audit.js";
 import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
@@ -124,11 +123,15 @@ export function reportScope(file: Gathered): AuditScope {
  * the lines it wrote: their positions are read in the file on disk. One whose findings are all kept needs no check.
  */
 export function asWritten(root: string, file: Gathered): boolean {
-  if (reportsWholeFile(reportScope(file), file.edit, file.base)) return true;
+  return reportsWholeFile(reportScope(file), file.edit, file.base) || textAt(root, file.edit.path) === (file.diskText ?? file.edit.generatedText);
+}
+
+/** The text of `path` in the checkout at `root`, read as every check from disk reads it (`readInCheckout`); none where it cannot be. */
+function textAt(root: string, path: string): string | undefined {
   try {
-    return readFileSync(resolve(root, file.edit.path), "utf8") === (file.diskText ?? file.edit.generatedText);
+    return readInCheckout(root, path).toString("utf8");
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -137,13 +140,11 @@ export function asWritten(root: string, file: Gathered): boolean {
  * the file while leaving at least one line this edit added unchanged on disk; undefined otherwise.
  */
 function survivingDisk(root: string, file: Gathered): Gathered | undefined {
-  if (asWritten(root, file)) return file;
-  try {
-    const diskText = readFileSync(resolve(root, file.edit.path), "utf8");
-    return hasSurvivingGeneratedLines(reportScope(file), file.edit, file.base, diskText) ? { ...file, diskText } : undefined;
-  } catch {
-    return undefined;
-  }
+  if (reportsWholeFile(reportScope(file), file.edit, file.base)) return file;
+  const diskText = textAt(root, file.edit.path);
+  if (diskText === undefined) return undefined;
+  if (diskText === (file.diskText ?? file.edit.generatedText)) return file;
+  return hasSurvivingGeneratedLines(reportScope(file), file.edit, file.base, diskText) ? { ...file, diskText } : undefined;
 }
 
 /** `text`'s lines, each with its line break. */
@@ -399,11 +400,7 @@ type KeptElsewhere = Map<string, Set<string>>;
 
 /** `path`'s lines in the checkout at `root`; none where it cannot be read. */
 function linesAt(root: string, path: string): string[] | undefined {
-  try {
-    return readFileSync(resolve(root, path), "utf8").split("\n");
-  } catch {
-    return undefined;
-  }
+  return textAt(root, path)?.split("\n");
 }
 
 /**

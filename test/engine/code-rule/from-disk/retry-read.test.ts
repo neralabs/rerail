@@ -1,7 +1,10 @@
 // An edit whose native check threw is checked again from the file on disk: the read takes the file only while the
-// session's path still names it inside the checkout. node:fs/promises is spied on so a case can answer `realpath` as a
-// disk that ignores case does, or change the file while the check looks at it.
-import { lstat, mkdir, mkdtemp, open, realpath, rename, writeFile } from "node:fs/promises";
+// session's path still names it inside the checkout. node:fs is spied on so a case can answer `realpath` as a disk
+// that ignores case does, or change the file while the check looks at it; node:fs/promises too, where a case stands in
+// for a realpath whichever form the reader calls.
+import { lstatSync, openSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import type * as Fs from "node:fs";
+import { mkdir, mkdtemp, realpath, rename, writeFile } from "node:fs/promises";
 import type * as FsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +18,7 @@ import { testCodeRuleCatalog } from "../../../support/repository-rules.js";
 import { linkFolder } from "../../../support/platform/links.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
 
+vi.mock("node:fs", { spy: true });
 vi.mock("node:fs/promises", { spy: true });
 
 const temporaryDirectory = temporaryDirectories("rerail-retry-read-");
@@ -52,34 +56,36 @@ async function retriedFromDisk(root: string, meanwhile: () => Promise<void>): Pr
     return queued;
   } finally {
     vi.restoreAllMocks();
-    vi.mocked(realpath).mockReset();
-    vi.mocked(open).mockReset();
-    vi.mocked(lstat).mockReset();
+    for (const spied of [realpathSync, openSync, lstatSync, realpath]) vi.mocked(spied).mockReset();
     await enforcer.close();
   }
 }
 
-/** `realpath` as the system gives it, except for `path`, which it answers with `answer`. */
-async function realpathOf(path: string, answer: string): Promise<void> {
-  const actual = await vi.importActual<typeof FsPromises>("node:fs/promises");
-  vi.mocked(realpath).mockImplementation(async (asked, options) => String(asked) === path ? answer : await actual.realpath(asked, options));
+/** `realpath`, in either form, as the system gives it, except for `path`, which it answers with `answer`, `times` times. */
+async function realpathOf(path: string, answer: string, times = Number.POSITIVE_INFINITY): Promise<void> {
+  const actual = await vi.importActual<typeof Fs>("node:fs");
+  const actualPromises = await vi.importActual<typeof FsPromises>("node:fs/promises");
+  let left = times;
+  const answered = (asked: Fs.PathLike): boolean => String(asked) === path && left-- > 0;
+  vi.mocked(realpathSync).mockImplementation((asked, options) => answered(asked) ? answer : actual.realpathSync(asked, options));
+  vi.mocked(realpath).mockImplementation(async (asked, options) => answered(asked) ? answer : await actualPromises.realpath(asked, options));
 }
 
-/** Runs `change` once, as the check from disk looks at `path` again (`lstat`) after opening it. */
-async function afterOpening(path: string, change: () => Promise<void>): Promise<void> {
-  const actual = await vi.importActual<typeof FsPromises>("node:fs/promises");
+/** Runs `change` once, as the check from disk looks at `path` again (`lstatSync`) after opening it. */
+async function afterOpening(path: string, change: () => void): Promise<void> {
+  const actual = await vi.importActual<typeof Fs>("node:fs");
   let opened = false;
-  vi.mocked(open).mockImplementation(async (asked, flags, mode) => {
+  vi.mocked(openSync).mockImplementation((asked, flags, mode) => {
     opened ||= String(asked) === path;
-    return await actual.open(asked, flags, mode);
+    return actual.openSync(asked, flags, mode);
   });
-  vi.mocked(lstat).mockImplementation(async (asked, options) => {
+  vi.mocked(lstatSync).mockImplementation(((asked: Fs.PathLike, options?: Fs.StatSyncOptions) => {
     if (opened && String(asked) === path) {
       opened = false;
-      await change();
+      change();
     }
-    return await actual.lstat(asked, options);
-  });
+    return actual.lstatSync(asked, options);
+  }) as typeof lstatSync);
 }
 
 // Where names ignore case (Windows, and macOS by default) the realpath spells each name as the disk stores it, not as
@@ -92,28 +98,33 @@ it("reads a file whose name the disk stores in another case than the session wro
   ] } }]);
 });
 
-it.each(["a folder of its path became a link out of the checkout", "another file took its name after it was opened"])(
-  "reads nothing when %s", async change => {
-    const root = await realpath(await temporaryDirectory());
-    const outside = await mkdtemp(join(tmpdir(), "rerail-outside-"));
-    try {
-      const queued = await retriedFromDisk(root, async () => {
-        if (change.startsWith("a folder")) {
-          await writeFile(join(outside, "a.py"), "a = NEEDLE\n");
-          await rename(join(root, "src"), join(root, "moved"));
-          linkFolder(outside, join(root, "src"));
-          return;
-        }
-        // Windows refuses to rename a file over one a handle holds open, but Node's handles let the open file move away.
-        const file = join(root, "src", "a.py");
-        await afterOpening(file, async () => {
-          await rename(file, join(root, "src", "opened.py"));
-          await writeFile(file, "a = NEEDLE\n");
-        });
+// A folder of the path swapped twice: a link out of the checkout when the file is opened, the checkout's own folder
+// when the path is first resolved (a realpath that answers the checkout's path once stands in), and the link again.
+it.each([
+  "a folder of its path became a link out of the checkout",
+  "a folder of its path is a link out of the checkout but at the first look at it",
+  "another file took its name after it was opened",
+])("reads nothing when %s", async change => {
+  const root = await realpath(await temporaryDirectory());
+  const outside = await mkdtemp(join(tmpdir(), "rerail-outside-"));
+  try {
+    const queued = await retriedFromDisk(root, async () => {
+      if (change.startsWith("a folder")) {
+        await writeFile(join(outside, "a.py"), "a = NEEDLE\n");
+        await rename(join(root, "src"), join(root, "moved"));
+        linkFolder(outside, join(root, "src"));
+        if (change.endsWith("first look at it")) await realpathOf(join(root, "src", "a.py"), join(root, "src", "a.py"), 1);
+        return;
+      }
+      // Windows refuses to rename a file over one a handle holds open, but Node's handles let the open file move away.
+      const file = join(root, "src", "a.py");
+      await afterOpening(file, () => {
+        renameSync(file, join(root, "src", "opened.py"));
+        writeFileSync(file, "a = NEEDLE\n");
       });
-      expect(queued).toEqual([]);
-    } finally {
-      await removeFolder(outside);
-    }
-  },
-);
+    });
+    expect(queued).toEqual([]);
+  } finally {
+    await removeFolder(outside);
+  }
+});
