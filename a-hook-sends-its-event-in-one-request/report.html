@@ -1,0 +1,410 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pull request 1895 report</title>
+<style>
+/* Base: the team page's tokens, type, layout, figures and tables. */
+/* Layout: a contents rail beside one reading column; every idea is a figure with a caption that says what to notice. */
+:root { --bg: #f7f7f5; --surface: #ffffff; --surface2: #f0f0ec; --text: #1c1c1a; --muted: #5d5d57; --border: #dcdcd5; --line: #b9b9b0; --accent: #3f4fd8; --accentsoft: #e6e8fb; --good: #1e7a46; --goodsoft: #e1f2e8; --warn: #9a5b00; --warnsoft: #fbf0dc; --bad: #b3261e; --badsoft: #fbe4e2; --info: #20639b; --infosoft: #e1eef8; --before: #a9a9a1; --shadow: 0 1px 2px rgba(0,0,0,.05), 0 2px 8px rgba(0,0,0,.04); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #141413; --surface: #1d1d1b; --surface2: #262623; --text: #ecece8; --muted: #a6a69e; --border: #3a3a36; --line: #5a5a54; --accent: #9aa6ff; --accentsoft: #252a4d; --good: #6fcf97; --goodsoft: #17301f; --warn: #f0b45a; --warnsoft: #36290f; --bad: #f28b82; --badsoft: #3a1a18; --info: #7cb8e8; --infosoft: #14283a; --before: #6f6f68; --shadow: none; color-scheme: dark; } }
+:root[data-theme="dark"] { --bg: #141413; --surface: #1d1d1b; --surface2: #262623; --text: #ecece8; --muted: #a6a69e; --border: #3a3a36; --line: #5a5a54; --accent: #9aa6ff; --accentsoft: #252a4d; --good: #6fcf97; --goodsoft: #17301f; --warn: #f0b45a; --warnsoft: #36290f; --bad: #f28b82; --badsoft: #3a1a18; --info: #7cb8e8; --infosoft: #14283a; --before: #6f6f68; --shadow: none; color-scheme: dark; }
+@media print { :root, :root[data-theme="dark"], :root:not([data-theme="light"]) { --bg: #f7f7f5; --surface: #ffffff; --surface2: #f0f0ec; --text: #1c1c1a; --muted: #5d5d57; --border: #dcdcd5; --line: #b9b9b0; --accent: #3f4fd8; --accentsoft: #e6e8fb; --good: #1e7a46; --goodsoft: #e1f2e8; --warn: #9a5b00; --warnsoft: #fbf0dc; --bad: #b3261e; --badsoft: #fbe4e2; --info: #20639b; --infosoft: #e1eef8; --before: #a9a9a1; --shadow: none; color-scheme: light; } }
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; }
+a { color: var(--accent); }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.layout { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 40px; max-width: 1200px; margin: 0 auto;
+  padding-block: 32px 80px; padding-left: max(24px, env(safe-area-inset-left, 0px)); padding-right: max(24px, env(safe-area-inset-right, 0px)); }
+nav.toc { position: sticky; top: 24px; align-self: start; font-size: 14px; max-height: calc(100vh - 48px); overflow-y: auto; }
+nav.toc .brand { font-weight: 700; font-size: 15px; margin-bottom: 12px; }
+nav.toc ol { list-style: none; margin: 0; padding: 0; counter-reset: s; }
+nav.toc li { counter-increment: s; }
+nav.toc a { display: block; padding: 5px 10px; border-radius: 6px; color: var(--muted); text-decoration: none; }
+nav.toc a::before { content: counter(s) ". "; opacity: .7; }
+nav.toc a:hover { background: var(--surface2); color: var(--text); }
+nav.toc .theme { margin-top: 16px; }
+nav.toc button { font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
+main { min-width: 0; }
+header.hero { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 28px 32px; box-shadow: var(--shadow); }
+.eyebrow { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+h1 { font-size: 34px; line-height: 1.2; margin: 6px 0 10px; text-wrap: balance; }
+h2 { font-size: 26px; line-height: 1.25; margin: 0 0 6px; text-wrap: balance; }
+h3 { font-size: 19px; margin: 34px 0 8px; text-wrap: balance; }
+h4 { font-size: 17px; margin: 0 0 6px; line-height: 1.35; text-wrap: balance; }
+.lede { font-size: 18px; color: var(--muted); margin: 0; max-width: 64ch; }
+section { margin-top: 52px; scroll-margin-top: 20px; }
+.sub { color: var(--muted); margin: 0 0 18px; max-width: 72ch; }
+p { max-width: 72ch; margin: 10px 0; }
+.muted { color: var(--muted); } .small { font-size: 14px; }
+.state { font-size: 14px; color: var(--muted); margin: 10px 0 0; max-width: none; }
+.callout { border-left: 4px solid var(--accent); background: var(--accentsoft); padding: 14px 18px; border-radius: 0 10px 10px 0; margin: 16px 0; max-width: 78ch; }
+.callout strong:first-child { display: block; margin-bottom: 2px; }
+table { width: 100%; border-collapse: collapse; font-size: 15px; }
+th, td { text-align: left; vertical-align: top; padding: 9px 12px; border-bottom: 1px solid var(--border); }
+th { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; background: var(--surface2); }
+.table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); margin: 14px 0; }
+.table-wrap table tr:last-child td { border-bottom: 0; }
+.numc { font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.k { font-weight: 700; min-width: 8.5em; }
+td.n { white-space: nowrap; }
+.tag { margin-left: 6px; font-weight: 600; font-size: 12px; padding: 1px 7px; border-radius: 6px; background: var(--surface2); border: 1px solid var(--border); white-space: nowrap; vertical-align: 1px; }
+.tag.new { background: var(--accentsoft); border-color: var(--accent); color: var(--accent); }
+
+/* The words a section needs, defined once */
+.words { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 16px 0; }
+.word { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: var(--surface); }
+.word b { display: block; } .word span { font-size: 14.5px; color: var(--muted); }
+
+/* Figures */
+figure.fg { margin: 16px 0 0; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+figure.fg figcaption { font-size: 14px; color: var(--muted); margin-top: 10px; max-width: 86ch; }
+.pns { display: grid; gap: 12px; } .pns.c2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .pns.c3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.pn { border: 1px solid var(--border); border-radius: 10px; padding: 10px; background: var(--bg); min-width: 0; }
+.pt { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; font-weight: 700; color: var(--muted); margin-bottom: 6px; }
+.pn.before .pt { color: var(--bad); } .pn.after .pt { color: var(--good); } .pn.mid .pt { color: var(--accent); }
+svg.dg { display: block; width: 100%; height: auto; max-width: 440px; margin: 0 auto; }
+svg.dg.wide { max-width: 840px; }
+svg.dg.narrow { display: none; max-width: 380px; }
+svg.dg.mock { max-width: 420px; margin: 0; }
+svg.defs { position: absolute; }
+.t { font: 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; fill: var(--text); }
+.t.b { font-weight: 700; } .t.s { font-size: 11px; fill: var(--muted); }
+.t.inv { fill: var(--surface); } .t.acc { fill: var(--accent); }
+.bx { fill: var(--surface); stroke: var(--line); stroke-width: 1.2; }
+.bx.good { fill: var(--goodsoft); stroke: var(--good); } .bx.warn { fill: var(--warnsoft); stroke: var(--warn); }
+.bx.acc { fill: var(--accentsoft); stroke: var(--accent); } .bx.info { fill: var(--infosoft); stroke: var(--info); }
+.bx.ghost { fill: none; stroke: var(--muted); stroke-dasharray: 5 4; } .bx.mono { fill: var(--surface2); }
+.bx.accf { fill: var(--accent); stroke: none; }
+.bx.zone { fill: var(--surface2); stroke: none; } .bx.zoneacc { fill: var(--accentsoft); stroke: none; }
+.sq { fill: var(--surface2); stroke: var(--line); stroke-width: .8; }
+.sq.acc { fill: var(--accent); stroke: var(--accent); } .sq.good { fill: var(--good); stroke: var(--good); }
+.sq.draft { fill: none; stroke: var(--muted); stroke-dasharray: 3 2; } .sq.hollow { fill: var(--surface); stroke: var(--line); stroke-width: 1; }
+.ar { stroke: var(--muted); stroke-width: 1.5; fill: none; }
+.ar.good { stroke: var(--good); } .ar.acc { stroke: var(--accent); }
+.ar.thin { stroke-width: .7; } .ar.dash { stroke-dasharray: 5 4; }
+line.ar.thin:not(.acc) { stroke: var(--border); stroke-width: 1; }
+.mk { fill: var(--muted); } .mk.bad { fill: var(--bad); } .mk.good { fill: var(--good); } .mk.acc { fill: var(--accent); }
+.nc { fill: var(--accent); }
+.cm { stroke: var(--muted); stroke-width: 1.5; fill: var(--surface); }
+.cm.on { fill: var(--accent); stroke: var(--accent); } .cm.off { stroke-dasharray: 3 2; }
+.bar { fill: var(--accent); } .barrm { fill: var(--before); }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 13.5px; color: var(--muted); margin: 10px 0 0; align-items: center; }
+.legend .key { display: inline-flex; align-items: center; gap: 6px; }
+.legend .sw { width: 16px; height: 10px; border-radius: 3px; display: inline-block; border: 1px solid var(--line); background: var(--surface); }
+.legend .sw.f { background: var(--good); border-color: var(--good); } .legend .sw.a { background: var(--accent); border-color: var(--accent); }
+.legend .sw.r { background: var(--before); border-color: var(--before); } .legend .sw.d { border: 1px dashed var(--muted); background: none; }
+.legend .sw.l { width: 0; height: 12px; border: 0; border-left: 1.5px dashed var(--accent); border-radius: 0; background: none; }
+
+/* Numbers, lists, rules, questions */
+.big { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 18px 0 0; }
+.big div { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: var(--bg); }
+.big b { display: block; font-size: 28px; line-height: 1.15; font-variant-numeric: tabular-nums; } .big span { font-size: 14px; color: var(--muted); }
+.three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 14px 0; }
+.lesson { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: var(--surface); }
+.lesson b { display: block; margin-bottom: 4px; } .lesson span { font-size: 14.5px; color: var(--muted); }
+.facts { margin: 12px 0; padding-left: 20px; } .facts li { margin: 5px 0; max-width: 76ch; }
+.rules { counter-reset: r; list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 8px; }
+.rules li { counter-increment: r; display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; align-items: start; max-width: 80ch; }
+.rules li::before { content: counter(r); width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: var(--surface); font-weight: 700; font-size: 13px; display: grid; place-items: center; margin-top: 1px; }
+.rl { list-style: none; padding: 0; margin: 16px 0; display: grid; gap: 8px; }
+.rl li { display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 12px; align-items: start; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 11px 14px; }
+.rl .rn { font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--accent); padding-top: 4px; white-space: nowrap; }
+.rl .x { display: block; color: var(--muted); font-size: 15px; max-width: 78ch; }
+.asks { list-style: none; padding: 0; margin: 16px 0; display: grid; gap: 12px; counter-reset: q; }
+.asks li { counter-increment: q; display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; box-shadow: var(--shadow); }
+.asks li::before { content: counter(q); width: 28px; height: 28px; border-radius: 50%; background: var(--accent); color: var(--surface); font-weight: 700; font-size: 14px; display: grid; place-items: center; }
+.asks h4 { margin: 2px 0 4px; } .asks p { margin: 4px 0; }
+.asks .now { font-size: 14.5px; color: var(--muted); }
+.anat { display: grid; grid-template-columns: minmax(0, 420px) minmax(0, 1fr); gap: 22px; align-items: start; }
+.anat .rules { margin: 0; font-size: 15px; }
+.dec { display: grid; gap: 18px; }
+.dp { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; align-items: start; }
+.dp > .dn { width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: var(--surface); font-size: 13px; display: grid; place-items: center; margin-top: 1px; }
+.dp h4 { margin: 2px 0 4px; } .dp p { margin: 4px 0; }
+.dp ul { margin: 4px 0; padding-left: 20px; } .dp li { margin: 5px 0; max-width: 76ch; }
+.dp .table-wrap { margin: 8px 0 2px; box-shadow: none; }
+.t.n { font-size: 11px; font-weight: 600; }
+.opn { fill: none; stroke: var(--accent); stroke-width: 2; }
+.legend .sw.gs { background: var(--goodsoft); border-color: var(--good); } .legend .sw.ws { background: var(--warnsoft); border-color: var(--warn); }
+.legend .sw.o { border: 2px solid var(--accent); }
+.legend .sw.as { background: var(--accentsoft); border-color: var(--accent); }
+/* The mock-up is drawn narrow, so its small lines are one unit larger than elsewhere. */
+svg.dg.anat .t.s { font-size: 12px; }
+.big a { color: inherit; }
+.ord { display: inline-block; min-width: 26px; padding: 0 6px; margin-right: 7px; border-radius: 6px; background: var(--surface2); border: 1px solid var(--border); font-size: 13px; font-variant-numeric: tabular-nums; text-align: center; }
+.sm { display: block; font-size: 13px; color: var(--muted); font-weight: 400; overflow-wrap: anywhere; }
+table.tight { font-size: 14px; } table.tight th, table.tight td { padding: 8px 10px; } table.tight td.k { min-width: 0; }
+dl.gloss { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 8px 16px; margin: 0; }
+dl.gloss dt { font-weight: 600; } dl.gloss dd { margin: 0; color: var(--muted); }
+footer { margin-top: 56px; font-size: 14px; color: var(--muted); }
+footer p { max-width: 86ch; }
+
+@media (max-width: 980px) {
+  .layout { grid-template-columns: 1fr; gap: 16px; padding-block: 16px 60px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  nav.toc { position: static; max-height: none; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+  nav.toc ol { columns: 2; }
+  .layout { display: flex; flex-direction: column; } main { display: contents; }
+  main > header.hero { order: 0; } nav.toc { order: 1; } main > section, main > footer { order: 2; }
+  .pns.c3 { grid-template-columns: 1fr; }
+  .anat { grid-template-columns: 1fr; } svg.dg.mock { margin: 0 auto; }
+}
+@media (max-width: 760px) {
+  svg.dg.wide { display: none; }
+  svg.dg.narrow { display: block; }
+}
+@media (max-width: 680px) {
+  h1 { font-size: 27px; } h2 { font-size: 22px; }
+  header.hero { padding: 20px; }
+  nav.toc ol { columns: 1; }
+  .pns.c2, .three, .words { grid-template-columns: 1fr; }
+  dl.gloss { grid-template-columns: 1fr; gap: 2px; } dl.gloss dd { margin-bottom: 8px; }
+  .rl li { grid-template-columns: 1fr; gap: 2px; }
+  .dp { grid-template-columns: 1fr; gap: 4px; }
+  figure.fg { padding: 10px; }
+  /* Tables become one card per row, each cell named by its column */
+  table.tc, table.tc tbody, table.tc tr, table.tc td { display: block; }
+  table.tc thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  table.tc tr { padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  table.tc tr:last-child { border-bottom: 0; }
+  table.tc td { padding: 2px 0; border-bottom: 0; white-space: normal; }
+  table.tc td[data-l]::before { content: attr(data-l) ": "; font-size: 13px; font-weight: 600; color: var(--muted); }
+  table.tc td:first-child { font-weight: 700; font-size: 16px; }
+  table.tc td:first-child::before { content: none; }
+}
+@media print {
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  nav.toc { display: none; } .layout { grid-template-columns: 1fr; max-width: none; padding: 0; }
+  @page { size: Letter; margin: 12mm; }
+  /* A drawing, a card or a table row never splits across two pages; a long table may, between rows. */
+  figure.fg, .lesson, .callout, .rl li, .asks li, svg, .pn, .dp, .word, .big > div, tr, .rules li, .facts li { break-inside: avoid; }
+  .table-wrap { overflow: visible; } thead { display: table-header-group; }
+  /* Print keeps the wide drawings, and the mock-up at a width whose height fits one page. */
+  svg.dg.wide { display: block; } svg.dg.narrow { display: none; }
+  .anat { grid-template-columns: 1fr; } svg.dg.anat { max-width: 400px; margin: 0 auto; }
+  /* Print is denser than the screen: the whole page at 82%, full-width text, no page tint. */
+  body { zoom: 0.82; background: #fff; }
+  p, .sub, .lede, figure.fg figcaption, .facts li, .rules li, .callout, footer p, .rl .x { max-width: none; }
+  .big { grid-template-columns: repeat(4, minmax(0, 1fr)); } .pns.c3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  h2, h3, h4, .sub { break-after: avoid; } .sub { break-inside: avoid; }
+  section { margin-top: 26px; }
+  header.hero, .asks li { box-shadow: none; }
+  a { color: inherit; text-decoration: none; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+
+/* The report's own parts. Risk is an ordered scale, so it is one hue from light to dark, and every use carries its word. */
+:root { --r-low: #f6d5d1; --r-med: #d9695f; --r-high: #8a1c16; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --r-low: #55302d; --r-med: #c45a51; --r-high: #ffb9b1; } }
+:root[data-theme="dark"] { --r-low: #55302d; --r-med: #c45a51; --r-high: #ffb9b1; }
+@media print { :root, :root[data-theme="dark"], :root:not([data-theme="light"]) { --r-low: #f6d5d1; --r-med: #d9695f; --r-high: #8a1c16; } }
+.rk { stroke: none; } .rk.high { fill: var(--r-high); } .rk.med { fill: var(--r-med); }
+.rk.low { fill: var(--r-low); stroke: var(--r-med); stroke-width: 1; } .rk.skim, .rk.was { fill: var(--before); } .rk.now { fill: var(--accent); } .rk.tick { fill: var(--text); }
+.bx.hib { fill: var(--surface2); stroke: var(--r-high); stroke-width: 1.5; }
+.lt { fill: var(--surface); stroke: var(--text); stroke-width: 1.3; }
+.mh { fill: var(--good); } .mt { fill: none; stroke: var(--surface); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.ml { fill: var(--surface); stroke: var(--warn); stroke-width: 1.6; } .mlf { fill: var(--warn); }
+/* A check that does not hold yet: an empty dashed ring. */
+.mo { fill: var(--surface); stroke: var(--muted); stroke-width: 1.6; stroke-dasharray: 3 2; }
+.rule { stroke: var(--line); stroke-width: 1; }
+svg.dg.grid { max-width: 470px; } svg.dg.pic { max-width: 380px; margin: 0; }
+/* The flag of an answer changed on purpose: filled for the change of intent, hollow for the others. */
+svg.fl { width: 13px; height: 15px; flex: none; vertical-align: -2px; margin-right: 5px; fill: var(--surface); stroke: var(--warn); stroke-width: 1.7; stroke-linejoin: round; }
+svg.fl.full { fill: var(--warn); }
+.q { border-left: 4px solid var(--accent); background: var(--accentsoft); padding: 12px 18px; border-radius: 0 10px 10px 0; margin: 12px 0 10px; }
+.q .ql { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; font-weight: 700; color: var(--accent); }
+.q p { font-size: 18px; line-height: 1.4; margin: 3px 0 6px; max-width: 80ch; }
+.q ol { margin: 0; padding-left: 22px; font-size: 15px; } .q li { margin: 1px 0; }
+.rec { margin: 10px 0 0; max-width: 100ch; font-size: 16px; }
+.hero .big { margin-top: 12px; } .hero .big div { padding: 10px 14px; }
+.big b.w { font-size: 21px; } .hero .big span { font-size: 13.5px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface2); white-space: nowrap; }
+.chip i { width: 13px; height: 9px; border-radius: 2px; display: inline-block; }
+.chip svg.fl { margin-right: 0; }
+.chip.high i { background: var(--r-high); } .chip.medium i { background: var(--r-med); } .chip.low i { background: var(--r-low); outline: 1px solid var(--r-med); }
+.chip.intent { border-color: var(--warn); background: var(--warnsoft); } .chip.answer { border-color: var(--warn); }
+.lb { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; border: 1.5px solid var(--text); font-weight: 700; font-size: 13.5px; background: var(--surface); flex: none; }
+/* Part 2: a row per change, three cells joined by arrows. A table, so a screen reader reads it by row and a phone stacks it. */
+table.it { border-collapse: separate; border-spacing: 14px 9px; font-size: 14.5px; line-height: 1.45; }
+table.it th { background: none; padding: 0 2px; border: 0; }
+table.it td { border: 1.2px solid var(--line); border-radius: 9px; padding: 9px 11px; position: relative; }
+table.it td.k { border: 0; padding: 9px 0 0; min-width: 0; font-weight: 400; }
+table.it td.k b { display: block; margin: 5px 0 4px; }
+table.it td.in { background: var(--surface2); }
+table.it td.now { background: var(--goodsoft); border-color: var(--good); }
+table.it tr.intent td.now { background: var(--warnsoft); border-color: var(--warn); }
+table.it tr.intent td:not(.k) { border-width: 2.4px; border-color: var(--warn); }
+table.it td.fo::after, table.it td.now::after { content: ""; position: absolute; left: -12px; top: 50%; margin-top: -5px; border: 5px solid transparent; border-left: 7px solid var(--muted); border-right: 0; }
+.tagx { display: inline-block; font-size: 12px; color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 0 6px; background: var(--surface); white-space: nowrap; }
+figure.fg.flat { padding: 4px; } figure.fg.flat figcaption { margin: 6px 12px 10px; }
+/* A drawing beside its text: side by side on a desktop and on paper, stacked on a phone. */
+.duo { display: grid; grid-template-columns: minmax(0, 430px) minmax(0, 1fr); gap: 22px; align-items: start; margin-top: 14px; }
+.duo figure.fg { margin: 0; } .duo > div > :first-child { margin-top: 0; }
+.steps { counter-reset: st; list-style: none; padding: 0; margin: 0 0 8px; display: grid; gap: 7px; }
+.steps li, .skim { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 10px; align-items: start; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; font-size: 14.5px; line-height: 1.45; }
+.steps li { counter-increment: st; }
+.steps li::before { content: counter(st); width: 24px; height: 24px; border-radius: 50%; background: var(--surface2); border: 1px solid var(--line); font-weight: 700; font-size: 13px; display: grid; place-items: center; }
+.steps li.first::before { background: var(--accent); border-color: var(--accent); color: var(--surface); }
+.steps .min, .skim .min { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--muted); white-space: nowrap; margin-left: 6px; }
+.steps .x, .skim .x { display: block; color: var(--muted); } .steps b { overflow-wrap: anywhere; } .steps b code { white-space: normal; }
+#grid figure.fg { max-width: 560px; }
+.steps .rf, .skim .rf { font-size: 11.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--accent); margin-right: 6px; }
+/* What can be skimmed is set apart from the steps: a dashed frame, a grey bar where a step has its number. */
+.skim { border-style: dashed; background: var(--surface2); } .skim .rf { color: var(--muted); }
+.skim i { width: 22px; height: 10px; border-radius: 3px; background: var(--before); margin-top: 7px; }
+.dblock { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 18px; box-shadow: var(--shadow); margin: 12px 0; }
+.dblock h3 { margin: 0 0 4px; font-size: 17.5px; } .dblock p { margin: 4px 0; max-width: none; }
+.dblock .table-wrap { box-shadow: none; } .dblock .pns { margin: 12px 0; }
+.lines { list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 7px; }
+.lines > li { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 8px 14px; }
+ol.lines { counter-reset: q; } ol.lines > li { counter-increment: q; display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 10px; }
+ol.lines > li::before { content: counter(q); width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: var(--surface); font-weight: 700; font-size: 13px; display: grid; place-items: center; margin-top: 1px; }
+/* Folded parts. A card's summary is its one line in view. */
+details.ev, details.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; margin: 8px 0; }
+details.ev { padding: 2px 14px; } details.ev > summary { cursor: pointer; font-weight: 600; font-size: 14.5px; padding: 7px 0; color: var(--muted); }
+details.ev[open] > summary { border-bottom: 1px solid var(--border); margin-bottom: 8px; color: var(--text); }
+details.ev .table-wrap { box-shadow: none; }
+details.card > summary { list-style: none; cursor: pointer; display: flex; flex-wrap: wrap; gap: 5px 9px; align-items: center; padding: 9px 14px; }
+details.card > summary::-webkit-details-marker { display: none; }
+details.card > summary .sx { flex: 1 1 320px; font-size: 15px; }
+details.card > summary::after { content: "+"; font-weight: 700; font-size: 18px; line-height: 1; color: var(--accent); }
+details.card[open] > summary { border-bottom: 1px solid var(--border); } details.card[open] > summary::after { content: "\2212"; }
+.card .two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 360px); gap: 20px; align-items: start; padding: 12px 14px 14px; }
+.kv { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 6px 12px; margin: 0; }
+.kv dt { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; padding-top: 3px; }
+.kv dd { margin: 0; font-size: 14.5px; }
+.card figure { margin: 0; } .card figcaption { font-size: 13px; color: var(--muted); margin-top: 6px; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .9em; background: var(--surface2); padding: 1px 4px; border-radius: 4px; overflow-wrap: anywhere; }
+td .src { display: block; font-size: 13px; color: var(--muted); margin-top: 3px; overflow-wrap: anywhere; }
+@media (max-width: 840px) { .duo { grid-template-columns: 1fr; } .card .two { grid-template-columns: 1fr; } }
+@media (max-width: 680px) {
+  .kv { grid-template-columns: 1fr; gap: 2px; } .kv dd { margin-bottom: 8px; }
+  .dblock { padding: 12px 14px; } .q p { font-size: 17px; }
+  figure.fg.flat { padding: 0; }
+  table.it { border-spacing: 0; } table.it tr { padding: 12px; }
+  table.it td:not(.k) { padding: 8px 10px; margin-top: 6px; }
+  table.it td.k { padding: 0; } table.it td.k b { display: inline; margin: 0 6px; }
+  table.it td.fo::after, table.it td.now::after { content: none; }
+}
+
+/* At phone width nothing may force a sideways scroll: the cells and tags kept on one line elsewhere may wrap. */
+@media (max-width: 480px) {
+  td.n, .numc, .tag, .tagx, .chip, .rl .rn, .steps .min, .skim .min { white-space: normal; overflow-wrap: anywhere; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  /* A token longer than the line (a commit id, a path, an address) breaks where it must, in any prose. */
+  p, li, dd, summary { overflow-wrap: anywhere; }
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" class="defs" aria-hidden="true"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk "/></marker><marker id="ah-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk bad"/></marker><marker id="ah-good" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk good"/></marker><marker id="ah-acc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk acc"/></marker></defs></svg>
+<div class="layout">
+<nav class="toc" aria-label="Contents">
+  <div class="brand">Decision report</div>
+  <ol><li><a href="#decision">The decision</a></li>
+<li><a href="#intent">Intent and the gap</a></li>
+<li><a href="#look">Where to look</a></li>
+<li><a href="#grid">Risk and verification</a></li>
+<li><a href="#changes">The changes</a></li>
+<li><a href="#decisions">The decisions</a></li>
+<li><a href="#fits">How it fits</a></li>
+<li><a href="#gaps">Not covered</a></li>
+<li><a href="#asks">Our asks</a></li>
+<li><a href="#evidence">Evidence</a></li>
+</ol>
+  <div class="theme"><button type="button" id="theme-toggle">Light or dark</button></div>
+</nav>
+<main>
+<header class="hero" id="decision">
+  <div class="eyebrow">Decision report &middot; Rerail pull request #1895</div>
+  <h1>Hooks: two fewer requests per event to a running daemon</h1>
+  <div class="q"><div class="ql">1. The one question</div>
+  <p>Should a hook ask whether Rerail runs here on the event request itself?</p>
+  </div>
+  <p class="rec"><b>We recommend:</b> use the event request when the running daemon supports it, before the hook touches session files. Keep the separate lookup for older daemons.</p>
+  <div class="big">
+    <div><b class="w">715 lines</b><span>in 20 files. 308 ship, 407 are tests and text.</span></div><div><b class="w">Performance review</b><span>No change to visible answers or settings.</span></div><div><b class="w">Waits on Review and CI</b><span>No other change must land first.</span></div><div><b class="w">2 not verified</b><span><a href="#gaps">Part 8</a> lists each.</span></div>
+  </div>
+  <p class="state">Read from <a href="https://github.com/neralabs/rerail/pull/1895">GitHub</a> on 22 December 2026, at head c7a7c92c818d.</p>
+</header>
+<section id="intent"><h2>2. Intent, and the gap</h2>
+<figure class="fg flat"><table class="tc it"><colgroup><col style="width:15%"><col style="width:25%"><col style="width:29%"><col style="width:31%"></colgroup><thead><tr><th>Change</th><th>Intended</th><th>Found</th><th>Now</th></tr></thead><tbody><tr><td class="k"><span class="lb">A</span><b>Checkout state</b></td><td class="in" data-l="Intended">Ask the daemon whether Rerail runs in this checkout before handling the event. <span class="tagx">code comment</span></td><td class="fo" data-l="Found">One presentation read consumed seven SQL statements and 20 page visits in the 2 GB run. <span class="tagx">SQLite counters</span></td><td class="now" data-l="Now"><b>Closes the gap</b> by asking for the start bit on the authenticated event request, without asking for a dashboard answer.</td></tr><tr><td class="k"><span class="lb">B</span><b>Session answers</b></td><td class="in" data-l="Intended">Return the session note from the daemon&#x27;s answer to the start event. <span class="tagx">a test&#x27;s name</span></td><td class="fo" data-l="Found">Even the next prompt made three requests. <span class="tagx">HTTP count</span></td><td class="now" data-l="Now"><b>Closes the gap</b> by giving the first event the already open request and keeping each host&#x27;s existing off response.</td></tr></tbody></table>
+<figcaption>19 December 2026, on Linux x64 with six sessions and the dashboard open.</figcaption></figure>
+<details class="ev"><summary>Sources at main, and causes</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:16%"><col style="width:42%"><col style="width:42%"></colgroup><thead><tr><th>Change</th><th>Where main states the intent</th><th>The cause, and what was measured</th></tr></thead><tbody><tr><td class="k">A. Checkout state</td><td data-l="Where main states the intent">At <code>1775b902a3ce</code>, <code>src/presentation/session-presentation.ts:562</code> calls this &#x27;A hook&#x27;s start check, before its event&#x27;. <code>src/harness/hook-host.ts:103-111</code> uses the local reader if the daemon cannot answer.</td><td data-l="The cause, and what was measured"><code>src/presentation/session-presentation.ts:583-587</code> asks for presentation data. <code>src/runtime/daemon-control.ts:1273-1284</code> probes health separately before the event. The runtime checks the start again at <code>src/runtime/runtime.ts:1883-1893</code>.</td></tr><tr><td class="k">B. Session answers</td><td data-l="Where main states the intent">At <code>1775b902a3ce</code>, <code>test/hosts/claude/claude-hook.test.ts:507</code> says &#x27;gives the session note its link and rules from the daemon&#x27;s answer to the session&#x27;s start, reading neither again&#x27;.</td><td data-l="The cause, and what was measured">The hook reads start state independently of the event connection. Counting only fetch calls misses the engine socket. The installed package showed the same extra reads on all three hooks and the stream.</td></tr></tbody></table></div></details>
+</section><section id="look"><h2>3. Where to look</h2>
+<p class="sub">Minutes are our estimate.</p>
+<div class="duo"><figure class="fg"><svg viewBox="0 0 340 279" role="img" aria-label="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, Ask before sending the body, high risk, 217 lines; B, Use that request across hosts, medium risk, 91 lines. Read first: src/runtime/daemon/engine-link.ts, src/runtime/engine-service.ts, src/harness/hook-host.ts. To skim: 402 lines of tests and 5 lines of threat model and upgrade note." class="dg map"><text x="4" y="14" class="t b">Code to read</text><text x="336" y="14" text-anchor="end" class="t s">bar: changed lines</text><rect x="4.5" y="24.5" width="19" height="19" rx="5" class="lt"/><text x="14" y="38" text-anchor="middle" class="t b">A</text><rect x="30" y="29" width="14" height="10" rx="2" class="rk high"/><text x="49" y="38" class="t s">High risk, 217 lines</text><text x="128" y="59" text-anchor="end" class="t s">Event client</text><g><title>Event client: 81 changed lines, high risk</title><path d="M134 50h20.3a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-20.3z" class="rk high"/></g><text x="163.3" y="59" class="t n">81</text><text x="336" y="59" text-anchor="end" class="t b acc">read first</text><circle cx="254" cy="55" r="8.5" class="nc"/><text x="254" y="59" text-anchor="middle" class="t b inv">1</text><text x="128" y="76" text-anchor="end" class="t s">Engine service</text><g><title>Engine service: 68 changed lines, high risk</title><path d="M134 67h16.4a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-16.4z" class="rk high"/></g><text x="159.4" y="76" class="t n">68</text><text x="336" y="76" text-anchor="end" class="t b acc">read first</text><circle cx="254" cy="72" r="8.5" class="nc"/><text x="254" y="76" text-anchor="middle" class="t b inv">2</text><text x="128" y="93" text-anchor="end" class="t s">Record and checkout</text><g><title>Record and checkout: 68 changed lines, high risk</title><path d="M134 84h16.4a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-16.4z" class="rk high"/></g><text x="159.4" y="93" class="t n">68</text><rect x="4.5" y="107.5" width="19" height="19" rx="5" class="lt"/><text x="14" y="121" text-anchor="middle" class="t b">B</text><rect x="30" y="112" width="14" height="10" rx="2" class="rk med"/><text x="49" y="121" class="t s">Medium risk, 91 lines</text><text x="128" y="142" text-anchor="end" class="t s">Hook host</text><g><title>Hook host: 39 changed lines, medium risk</title><path d="M134 133h7.7a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-7.7z" class="rk med"/></g><text x="150.7" y="142" class="t n">39</text><text x="336" y="142" text-anchor="end" class="t b acc">read first</text><circle cx="254" cy="138" r="8.5" class="nc"/><text x="254" y="142" text-anchor="middle" class="t b inv">3</text><text x="128" y="159" text-anchor="end" class="t s">Stream and adapters</text><g><title>Stream and adapters: 52 changed lines, medium risk</title><path d="M134 150h11.6a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-11.6z" class="rk med"/></g><text x="154.6" y="159" class="t n">52</text><line x1="4" y1="173" x2="336" y2="173" class="ar thin"/><text x="4" y="193" class="t b">Skim: tests and text</text><text x="128" y="213" text-anchor="end" class="t s">tests of A</text><g><title>Tests of change A: 320 changed lines, skim</title><path d="M134 204h92a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-92z" class="rk skim"/></g><text x="235" y="213" class="t n">320</text><text x="128" y="230" text-anchor="end" class="t s">tests of B</text><g><title>Tests of change B: 82 changed lines, skim</title><path d="M134 221h20.6a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-20.6z" class="rk skim"/></g><text x="163.6" y="230" class="t n">82</text><text x="128" y="247" text-anchor="end" class="t s">Docs and release note</text><g><title>Threat model and upgrade note: 5 lines</title><path d="M134 238h0a2 2 0 0 1 2 2v7a2 2 0 0 1 -2 2h0z" class="rk skim"/></g><text x="140.5" y="247" class="t n">5</text><rect x="4" y="263" width="14" height="10" rx="2" class="rk high"/><text x="22" y="272" class="t s">High</text><rect x="62.8" y="263" width="14" height="10" rx="2" class="rk med"/><text x="80.8" y="272" class="t s">Medium</text><rect x="133" y="263" width="14" height="10" rx="2" class="rk low"/><text x="151" y="272" class="t s">Low risk</text><rect x="214.6" y="263" width="14" height="10" rx="2" class="rk skim"/><text x="232.6" y="272" class="t s">Skim</text></svg>
+<figcaption>Read the event client and service together before the callers.</figcaption></figure>
+<div><ol class="steps"><li class="first"><div><span class="rf">Read first</span><b><code>src/runtime/daemon/engine-link.ts</code>: <code>openHookRequest</code>, <code>postEngineEvent</code></b><span class="min">4 min</span><span class="x">Can a connection failure ever send the event body twice?</span></div></li><li class="first"><div><span class="rf">Read first</span><b><code>src/runtime/engine-service.ts</code>: <code>awaitsEvent</code>, <code>preparedEvent</code></b><span class="min">2 min</span><span class="x">Does authentication come first? When do the deadline and log clock start?</span></div></li><li class="first"><div><span class="rf">Read first</span><b><code>src/harness/hook-host.ts</code>: <code>withHookStart</code>, <code>checkHookStart</code></b><span class="min">3 min</span><span class="x">Can an off hook consume session files?</span></div></li><li><div><b><code>src/runtime/daemon-control.ts</code>, <code>src/daemon/daemon.ts</code>, <code>src/api/stores.ts</code>, <code>src/runtime/repository-start.ts</code>, <code>src/presentation/hook-presentation.ts</code></b><span class="min">3 min</span><span class="x">Compare the listener record and start bit with the ordinary lookup. Both checkout queries go through <code>checkoutFields</code>.</span></div></li><li><div><b><code>src/harness/event-stream.ts</code>, <code>src/hosts/claude/claude-hook.ts</code>, <code>src/hosts/codex/codex-hook.ts</code>, <code>src/hosts/cursor/cursor-hook.ts</code></b><span class="min">2 min</span></div></li></ol>
+<div class="skim"><i></i><div><span class="rf">Then skim</span><b>Tests and text</b><span class="min">2 min</span><span class="x">Compare request counts and the daemon&#x27;s answers. Check the session note, pending patch, empty hooks and partial upload. Read the threat model and release note.</span></div></div>
+</div></div>
+</section><section id="grid"><h2>4. Risk against verification</h2>
+<figure class="fg"><svg viewBox="0 0 340 214" role="img" aria-label="The changes by risk, high on top, against six checks. A, Start check, high risk: independent review does not hold yet, Windows 11: no new failure does not hold yet. B, Hook callers, medium risk: independent review does not hold yet, users lose nothing holds with a limit, Windows 11: no new failure does not hold yet. CI at this head does not hold yet for every change." class="dg grid"><text x="150" y="13" text-anchor="middle" class="t b">1</text><text x="184" y="13" text-anchor="middle" class="t b">2</text><text x="218" y="13" text-anchor="middle" class="t b">3</text><text x="252" y="13" text-anchor="middle" class="t b">4</text><text x="286" y="13" text-anchor="middle" class="t b">5</text><text x="320" y="13" text-anchor="middle" class="t b">6</text><rect x="1" y="20" width="338" height="50" rx="8" class="bx hib"/><rect x="9" y="25" width="14" height="10" rx="2" class="rk high"/><text x="28" y="34" class="t s b">High risk</text><rect x="8.5" y="42.5" width="19" height="19" rx="5" class="lt"/><text x="18" y="56" text-anchor="middle" class="t b">A</text><text x="34" y="56" class="t b">Start check</text><g><title>Start check, fails without the fix: To a running daemon the built Claude Code hook made 3 requests per event with main at 75812009b9 and 1 at 74b922b13140. A 400 or a 401 for the start check led to one event through the ordinary lookup. With the wrong PID, main gave 200 and the new daemon 400 without a 102.</title><circle cx="150" cy="52" r="8" class="mh"/><path d="M146 52l3 3l5 -6" class="mt"/></g><g><title>Start check, independent review: No independent review of this revision yet.</title><circle cx="184" cy="52" r="7.4" class="mo"/></g><g><title>Start check, users lose nothing: A daemon record whose socket path another file took sends the hook to the ordinary lookup. The server that took an event gives its headers 30 seconds and the whole request no Node deadline.</title><circle cx="218" cy="52" r="8" class="mh"/><path d="M214 52l3 3l5 -6" class="mt"/></g><g><title>Start check, rules scan: nothing new: The rules check built from main reported no new Steer, Log or complexity findings at dc3fbd830072, and again at c7a7c92c818d with the rules of main 2c6e74e9041c.</title><circle cx="252" cy="52" r="8" class="mh"/><path d="M248 52l3 3l5 -6" class="mt"/></g><g><title>Start check, Windows 11: no new failure: On Windows a hook makes 2 requests per event. At c7a7c92c818d the counting cases passed 30 runs in a row on GitHub&#x27;s Windows runner.</title><circle cx="286" cy="52" r="7.4" class="mo"/></g><g><title>Start check, CI at this head: Our fork&#x27;s CI passed at c7a7c92c818d on Linux and Windows, and its two macOS jobs, which test Rust code this change leaves alone.</title><circle cx="320" cy="52" r="7.4" class="mo"/></g><rect x="1" y="75" width="338" height="50" rx="8" class="bx zone"/><rect x="9" y="80" width="14" height="10" rx="2" class="rk med"/><text x="28" y="89" class="t s b">Medium risk</text><rect x="8.5" y="97.5" width="19" height="19" rx="5" class="lt"/><text x="18" y="111" text-anchor="middle" class="t b">B</text><text x="34" y="111" class="t b">Hook callers</text><g><title>Hook callers, fails without the fix: Before this branch took main 75812009b9, six active hook calls made 18 requests with main&#x27;s source and six with this change. Over 20 interleaved hooks each, the start&#x27;s median wall time went from 118.8 to 94.7 ms and the prompt&#x27;s from 96.9 to 88.6 ms.</title><circle cx="150" cy="107" r="8" class="mh"/><path d="M146 107l3 3l5 -6" class="mt"/></g><g><title>Hook callers, independent review: No independent review of this revision yet.</title><circle cx="184" cy="107" r="7.4" class="mo"/></g><g><title>Hook callers, users lose nothing: The installed hook checks use recorded inputs, not agent processes. Windows needs a separate pipe proof.</title><circle cx="218" cy="107" r="7.4" class="ml"/><path d="M218 99.6A7.4 7.4 0 0 0 218 114.4Z" class="mlf"/></g><g><title>Hook callers, rules scan: nothing new: The rules check built from main reported no new Steer, Log or complexity findings at dc3fbd830072, and again at c7a7c92c818d with the rules of main 2c6e74e9041c.</title><circle cx="252" cy="107" r="8" class="mh"/><path d="M248 107l3 3l5 -6" class="mt"/></g><g><title>Hook callers, Windows 11: no new failure: On Windows a hook makes 2 requests per event. At c7a7c92c818d the counting cases passed 30 runs in a row on GitHub&#x27;s Windows runner.</title><circle cx="286" cy="107" r="7.4" class="mo"/></g><g><title>Hook callers, CI at this head: Our fork&#x27;s CI passed at c7a7c92c818d on Linux and Windows, and its two macOS jobs, which test Rust code this change leaves alone.</title><circle cx="320" cy="107" r="7.4" class="mo"/></g><text x="8" y="144" class="t s">1  fails without the fix</text><text x="168" y="144" class="t s">2  independent review</text><text x="8" y="160" class="t s">3  users lose nothing</text><text x="168" y="160" class="t s">4  rules scan: nothing new</text><text x="8" y="176" class="t s">5  Windows 11: no new failure</text><text x="168" y="176" class="t s">6  CI at this head</text><g><title>holds</title><circle cx="14" cy="200" r="8" class="mh"/><path d="M10 200l3 3l5 -6" class="mt"/></g><text x="28" y="204" class="t s">holds</text><g><title>holds with a limit</title><circle cx="92" cy="200" r="7.4" class="ml"/><path d="M92 192.6A7.4 7.4 0 0 0 92 207.4Z" class="mlf"/></g><text x="106" y="204" class="t s">holds with a limit</text><g><title>does not hold yet</title><circle cx="244.1" cy="200" r="7.4" class="mo"/></g><text x="258.1" y="204" class="t s">not yet</text></svg>
+<figcaption>Start with what the daemon knows before the hook sends a body.</figcaption></figure>
+<details class="ev"><summary>Each limit, and each check that does not hold yet</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:18%"><col style="width:22%"><col style="width:60%"></colgroup><thead><tr><th>Change</th><th>Check</th><th>Its limit, or why it does not hold yet</th></tr></thead><tbody><tr><td class="k">A. Start check</td><td data-l="Check">independent review</td><td data-l="Its limit, or why it does not hold yet">No independent review of this revision yet.</td></tr><tr><td class="k">A. Start check</td><td data-l="Check">Windows 11: no new failure</td><td data-l="Its limit, or why it does not hold yet">On Windows a hook makes 2 requests per event. At c7a7c92c818d the counting cases passed 30 runs in a row on GitHub&#x27;s Windows runner.</td></tr><tr><td class="k">B. Hook callers</td><td data-l="Check">independent review</td><td data-l="Its limit, or why it does not hold yet">No independent review of this revision yet.</td></tr><tr><td class="k">B. Hook callers</td><td data-l="Check">users lose nothing</td><td data-l="Its limit, or why it does not hold yet">The installed hook checks use recorded inputs, not agent processes. Windows needs a separate pipe proof.</td></tr><tr><td class="k">B. Hook callers</td><td data-l="Check">Windows 11: no new failure</td><td data-l="Its limit, or why it does not hold yet">On Windows a hook makes 2 requests per event. At c7a7c92c818d the counting cases passed 30 runs in a row on GitHub&#x27;s Windows runner.</td></tr><tr><td class="k">A and B</td><td data-l="Check">CI at this head</td><td data-l="Its limit, or why it does not hold yet">Our fork&#x27;s CI passed at c7a7c92c818d on Linux and Windows, and its two macOS jobs, which test Rust code this change leaves alone.</td></tr></tbody></table></div></details>
+</section><section id="changes"><h2>5. The changes</h2>
+<p class="sub">Each line opens its card.</p>
+<details class="card"><summary><span class="lb">A</span><b>Ask before sending the body</b><span class="chip high"><i></i>High risk</span><span class="sx">A session&#x27;s start and a later prompt each made three requests on Linux before and one after.</span></summary>
+<div class="two"><dl class="kv">
+<dt>Problem</dt><dd>Each hook reads the checkout state and checks daemon health before the event reaches the daemon.</dd>
+<dt>Who meets it</dt><dd>In a Linux run with a 2 GB database, 1,086 events came with 1,085 presentation reads and 1,086 health checks.</dd>
+<dt>What it does</dt><dd>The daemon checks access, PID and checkout before asking for the body. A stopped checkout gets 204, and any other answer but 102 sends the hook to the ordinary lookup. After a 102, the first byte starts the 30 second upload deadline. An empty body gets 204 without a disconnect warning.</dd>
+<dt>Risk</dt><dd>High. A wrong start decision could skip an event or let a hook change files in a stopped checkout.</dd>
+<dt>Check</dt><dd>Check the listener identity, fallback before the body and when the read clock starts. A hook may prepare after admission, but shutdown still cuts stalled connections.</dd>
+</dl><figure><svg viewBox="0 0 340 186" role="img" aria-label="Two hook calls made two presentation reads, two health checks and two event posts before. After, only the two event posts remained." class="dg pic"><text x="4" y="17" class="t b">Presentation reads</text><text x="74" y="34" text-anchor="end" class="t s">main</text><g><title>Presentation reads, main: 2 reads</title><path d="M80 24h186a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-186z" class="rk was"/></g><text x="276" y="34" class="t n">2 reads</text><text x="74" y="51" text-anchor="end" class="t s">this change</text><g><title>Presentation reads, this change: 0 reads</title><path d="M80 41h0a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h0z" class="rk now"/></g><text x="88" y="51" class="t n">0 reads</text><text x="4" y="75" class="t b">Health checks</text><text x="74" y="92" text-anchor="end" class="t s">main</text><g><title>Health checks, main: 2 checks</title><path d="M80 82h186a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-186z" class="rk was"/></g><text x="276" y="92" class="t n">2 checks</text><text x="74" y="109" text-anchor="end" class="t s">this change</text><g><title>Health checks, this change: 0 checks</title><path d="M80 99h0a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h0z" class="rk now"/></g><text x="88" y="109" class="t n">0 checks</text><text x="4" y="133" class="t b">Event posts</text><text x="74" y="150" text-anchor="end" class="t s">main</text><g><title>Event posts, main: 2 posts</title><path d="M80 140h186a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-186z" class="rk was"/></g><text x="276" y="150" class="t n">2 posts</text><text x="74" y="167" text-anchor="end" class="t s">this change</text><g><title>Event posts, this change: 2 posts</title><path d="M80 157h186a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-186z" class="rk now"/></g><text x="276" y="167" class="t n">2 posts</text></svg><figcaption>Method: Count HTTP requests on both listeners. Refuse the start check with 400 and 401. Hold a Cursor lock for 29 seconds on a test clock. Send headers alone, a 401, or one late byte and check the cutoff at 30 seconds. Read the server&#x27;s own deadlines. On a stand-in Windows machine, see the pipe proof before the start check request.</figcaption></figure></div></details><details class="card"><summary><span class="lb">B</span><b>Use that request across hosts</b><span class="chip medium"><i></i>Medium risk</span><span class="sx">Three built hooks made 18 requests for six active calls before and six after.</span></summary>
+<div class="two"><dl class="kv">
+<dt>Problem</dt><dd>Checking only the final event answer would let an adapter use pending session files before learning that Rerail is off.</dd>
+<dt>Who meets it</dt><dd>The three command hooks check each call. The built event stream checks each frame too.</dd>
+<dt>What it does</dt><dd>The host waits for the start answer before touching pending files. The first event uses the open request. If there is none, the hook ends the body. Later events and receipts use the ordinary connection.</dd>
+<dt>Risk</dt><dd>Medium. A host that sends no event could leave a request open. An extra event could repeat the first one.</dd>
+<dt>Check</dt><dd>Trace the off answer back to each host. Check the unused request cleanup and the session-end handover after the body finishes writing.</dd>
+</dl><figure><svg viewBox="0 0 340 128" role="img" aria-label="Six active command calls dropped from 18 to 6 requests. Three stream frames dropped from 9 to 3 requests." class="dg pic"><text x="4" y="17" class="t b">Six command calls</text><text x="74" y="34" text-anchor="end" class="t s">main</text><g><title>Six command calls, main: 18 requests</title><path d="M80 24h176.7a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-176.7z" class="rk was"/></g><text x="266.7" y="34" class="t n">18 requests</text><text x="74" y="51" text-anchor="end" class="t s">this change</text><g><title>Six command calls, this change: 6 requests</title><path d="M80 41h56.2333a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-56.2333z" class="rk now"/></g><text x="146.233" y="51" class="t n">6 requests</text><text x="4" y="75" class="t b">Three stream frames</text><text x="74" y="92" text-anchor="end" class="t s">main</text><g><title>Three stream frames, main: 9 requests</title><path d="M80 82h86.35a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-86.35z" class="rk was"/></g><text x="176.35" y="92" class="t n">9 requests</text><text x="74" y="109" text-anchor="end" class="t s">this change</text><g><title>Three stream frames, this change: 3 requests</title><path d="M80 99h26.1167a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-26.1167z" class="rk now"/></g><text x="116.117" y="109" class="t n">3 requests</text></svg><figcaption>Method: I ran the installed hooks and daemon with main&#x27;s source before this branch took main 75812009b9, one start and prompt per host, then three stream frames with known IDs.</figcaption></figure></div></details>
+</section><section id="decisions"><h2>6. The decisions</h2>
+<div class="dblock"><h3>When should the daemon answer the start check?</h3>
+<p><b>We chose</b> the request headers, before adapters touch pending files.</p>
+<p><b>Would change our mind:</b> a host that cannot wait for a provisional HTTP response.</p>
+<details class="ev"><summary>Options and evidence</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:28%"><col style="width:22%"><col style="width:22%"><col style="width:28%"></colgroup><thead><tr><th>Option</th><th>What a user gets</th><th>Cost</th><th>What it breaks</th></tr></thead><tbody><tr><td class="k">Answer on the headers <span class='tag new'>chosen</span></td><td data-l="What a user gets">One request, with an answer before the adapter runs.</td><td data-l="Cost">The hook waits for a provisional reply and must close unused requests.</td><td data-l="What it breaks">Older daemons need the old lookup.</td></tr><tr><td class="k">Answer after ingestion</td><td data-l="What a user gets">One final reply.</td><td data-l="Cost">The host prepares an event even when off.</td><td data-l="What it breaks">Codex can read pending patch state before ingestion.</td></tr><tr><td class="k">Keep separate reads</td><td data-l="What a user gets">No change to the protocol.</td><td data-l="Cost">Two more requests per active hook.</td><td data-l="What it breaks">The redundant reads remain.</td></tr><tr><td class="k">HTTP&#x27;s Expect: 100-continue</td><td data-l="What a user gets">A standard provisional answer.</td><td data-l="Cost">The same header for the process and checkout, and a second entry point in the daemon beside its request handler.</td><td data-l="What it breaks">Without that entry point Node answers 100 before the access check, as every older daemon would.</td></tr></tbody></table></div><p><b>Evidence.</b> All four callers made six requests on main for two events. Dropping the open request at any one caller failed its own count. A stopped Codex hook left its patch alone.</p></details></div>
+</section><section id="fits"><h2>7. How it fits</h2>
+<div class="duo"><figure class="fg"><svg viewBox="0 0 340 216" role="img" aria-label="The change stands on main. One open draft also has Git merge conflicts in the Claude Code hook and its test. Another has Git merge conflicts with main whether or not this lands." class="dg fit"><rect x="4" y="4" width="332" height="50" rx="8" class="bx good"/><text x="14" y="23" class="t b">Main</text><text x="14" y="38" class="t s">75812009b9</text><line x1="170" y1="55" x2="170" y2="79" class="ar " marker-end="url(#ah)"/><text x="176" y="71" class="t s">builds on</text><rect x="4" y="80" width="332" height="46" rx="8" class="bx acc"/><text x="170" y="100" text-anchor="middle" class="t b">One event request</text><text x="170" y="116" text-anchor="middle" class="t s">Hooks and daemon</text><text x="4" y="146" class="t b">Trial merges with open work</text><rect x="4" y="154" width="108" height="58" rx="8" class="bx warn"/><text x="12" y="171" class="t b">#1717</text><text x="12" y="187" class="t s">Claude Code hook</text><text x="12" y="201" class="t s">and its test</text><rect x="116" y="154" width="108" height="58" rx="8" class="bx warn"/><text x="124" y="171" class="t b">#1744</text><text x="124" y="187" class="t s">Git conflicts</text><text x="124" y="201" class="t s">with main alone</text></svg></figure>
+<div><p>#1717 also has Git merge conflicts in the Claude Code hook and its test. #1744 has Git merge conflicts with main alone.</p>
+<details class="ev"><summary>Trial merges</summary><p>This branch merged main at 75812009b9, with #1716 and #1814, and merges with it cleanly. #1717 has Git merge conflicts with main itself in 25 files. #1744 has the same 7 Git merge conflicts with main with or without this change.</p></details>
+</div></div>
+</section><section id="gaps"><h2>8. What is not covered</h2>
+<ul class="lines">
+<li><b>Windows</b> GitHub&#x27;s Windows runner counted 2 requests per event at c7a7c92c818d, in 30 runs. No run with a mapped drive.</li>
+<li><b>Starting daemon</b> The session start that launches the daemon still makes two requests. No daemon has recorded itself when that hook checks.</li>
+</ul>
+<details class="ev"><summary>One smaller gap, one limit that stays</summary><ul class="facts">
+<li><b>Verification</b> No live coding agent and no macOS run. Every unit and integration test passed in our fork&#x27;s CI on Linux, and every unit test on Windows.</li>
+</ul>
+<p><b>Limits that stay.</b></p>
+<ul class="facts">
+<li>Older daemons and explicit endpoints keep the separate lookup. The runtime checks for a stop again at ingestion. Only an admitted hook may prepare without a body deadline until it sends a byte or closes.</li>
+</ul></details>
+</section><section id="asks"><h2>9. What we ask of you</h2>
+<p>We ask no ruling.</p>
+</section><section id="evidence"><h2>10. Evidence</h2>
+<p>Before and after gives the counts. How you tested it names the Linux checks and their limits.</p>
+<details class="ev"><summary>Runs at this head</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:16%"><col style="width:40%"><col style="width:44%"></colgroup><thead><tr><th>Where</th><th>What ran</th><th>Result</th></tr></thead><tbody><tr><td class="k">Linux x64</td><td data-l="What ran">Requests per event</td><td data-l="Result">Running daemon: 3 with main at 75812009b9, 1 at 74b922b13140, for a start and a later prompt. The start that launches the daemon: 2 and 2. No daemon: 0 and 0.</td></tr><tr><td class="k">Linux x64</td><td data-l="What ran">Wall time</td><td data-l="Result">20 interleaved hooks per side. Start median 118.8 to 94.7 ms, prompt 96.9 to 88.6 ms, one-minute load 9.39 to 9.94 on 16 cores.</td></tr><tr><td class="k">Linux x64</td><td data-l="What ran">Changed files</td><td data-l="Result">The changed test files passed 30 runs in a row on Linux and on Windows. The commit checks passed at each commit, without the Justfile formatter, which the host lacks.</td></tr><tr><td class="k">Windows 11 (CI)</td><td data-l="What ran">Requests per event</td><td data-l="Result">At 74b922b13140: 2, POST /proof and POST /events, for the Claude Code, Codex, Cursor and event stream cases. Eight cases there read the daemon&#x27;s answers before the last one finished. On Linux x64, with each answer&#x27;s finish held until the hook had its reply, those eight failed with the earlier counting and passed with the new.</td></tr><tr><td class="k">Linux x64</td><td data-l="What ran">Reversals</td><td data-l="Result">Each failed its case at its assertion. Earlier: a 400 or 401 read as off, no Windows spelling, no ordinary upload limit, a limit from the first byte or after access, a pipe record that stats, a start check under the lock, an address without a fresh look. At dc3fbd830072: main&#x27;s request deadline, no headers&#x27; limit, no pipe proof or a later one, no spelling in the shared helper.</td></tr><tr><td class="k">Linux x64</td><td data-l="What ran">Importers</td><td data-l="Result">At dc3fbd830072, over this change and over main, with no failure: 755 unit files on Linux, 756 on Windows and 39 integration files.</td></tr><tr><td class="k">Linux x64</td><td data-l="What ran">Headers-first answers</td><td data-l="Result">Node 24.21: with Expect: 100-continue a request without the capability got 100 before the request listener&#x27;s 401, and a checkContinue listener kept the request listener from running. With the header of its own: 401 without the capability, 102 with it, nothing from a server that does not know it.</td></tr><tr><td class="k">Linux x64</td><td data-l="What ran">Original run on main</td><td data-l="Result">At 100 MB and 2 GB, 2.999 requests per hook. The daemon ran 61.370 and 59.934 SQL statements per event for those requests.</td></tr></tbody></table></div></details>
+<details class="ev"><summary>Sources</summary><p>Git compares main <code>75812009b9</code> with <code>dc3fbd830072</code>. Node diagnostics count requests at both HTTP listeners and in the hook process. The database figures come from main <code>1775b902a3ce</code> alone.</p></details>
+</section>
+<footer><p>A figure we could not source is left out.</p></footer>
+</main>
+</div>
+<script>
+(function () {
+  var root = document.documentElement, key = "pr-report-theme";
+  try { var saved = localStorage.getItem(key); if (saved) root.setAttribute("data-theme", saved); } catch (e) {}
+  document.getElementById("theme-toggle").addEventListener("click", function () {
+    var dark = root.getAttribute("data-theme") === "dark" || (!root.getAttribute("data-theme") && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    var next = dark ? "light" : "dark"; root.setAttribute("data-theme", next);
+    try { localStorage.setItem(key, next); } catch (e) {}
+  });
+})();
+</script>
+</body>
+</html>
