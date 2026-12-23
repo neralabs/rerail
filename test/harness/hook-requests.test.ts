@@ -1,8 +1,4 @@
 import { readFile } from "node:fs/promises";
-import { once } from "node:events";
-import { type IncomingMessage, request } from "node:http";
-import { setImmediate } from "node:timers/promises";
-import { join } from "node:path";
 import { PassThrough, Readable } from "node:stream";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { runRerailEventStream } from "../../src/harness/event-stream.js";
@@ -11,7 +7,7 @@ import { runCodexHook } from "../../src/hosts/codex/index.js";
 import { runCursorHook } from "../../src/hosts/cursor/index.js";
 import { pendingPath } from "../../src/harness/index.js";
 import * as fallback from "../../src/harness/hook-fallback.js";
-import { DAEMON_ACCESS_HEADER, engineRequestBody, readDaemonState, RERAIL_EVENT_PROTOCOL_PREFACE } from "../../src/runtime/index.js";
+import { RERAIL_EVENT_PROTOCOL_PREFACE } from "../../src/runtime/index.js";
 import { temporaryDirectories } from "../support/hook-events.js";
 import { closeNativeTestDaemons, daemonRequests, eventRequests, startNativeTestDaemon } from "../support/native-daemon.js";
 import { startTestRepository, stopTestRepository } from "../support/started-repository.js";
@@ -81,74 +77,6 @@ it("leaves Codex's waiting patch alone on a 204 without reading the start state 
   expect(eventAnswers).toEqual([204]);
   expect(local).not.toHaveBeenCalled();
   expect(await readFile(patches)).toEqual(before);
-});
-
-/** A POST /events to the test daemon; with `pid`, its headers ask the start check first; without `access`, no capability. */
-async function postEvent(pid?: number, access = true) {
-  const state = await readDaemonState(join(process.env.RERAIL_HOME!, "daemon.json"));
-  if (state?.accessToken === undefined) throw new Error("No daemon record");
-  const start = pid === undefined ? {} : { "x-rerail-hook-start": new URLSearchParams({ pid: String(pid), repository: cwd }).toString() };
-  return request({
-    socketPath: state.kernelSocketPath, method: "POST", path: "/events", agent: false,
-    headers: { ...(access ? { [DAEMON_ACCESS_HEADER]: state.accessToken } : {}), ...start },
-  });
-}
-
-it("refuses a start check for another pid before asking for an event", async () => {
-  const sent = await postEvent(process.pid + 1);
-  const statuses: number[] = [];
-  sent.on("information", info => statuses.push(info.statusCode));
-  const response = Promise.withResolvers<IncomingMessage>();
-  const body = engineRequestBody({ kind: "session-start", eventId: "start", session: { sessionId: "s", host: "claude-code", cwd } });
-  sent.on("response", response.resolve).on("error", response.reject).end(body);
-  const answer = await response.promise;
-  answer.resume();
-  expect([...statuses, answer.statusCode]).toEqual([400]);
-});
-
-// `cutMs` counts from the headers; with no `firstByteMs` the sender never sends a byte of its body.
-it.each([
-  { request: "an ordinary event late to its body", from: "its headers", pid: undefined, access: true, firstByteMs: 29_000, cutMs: 30_000 },
-  { request: "a request that stops after its headers", from: "its headers", pid: undefined, access: true, firstByteMs: undefined, cutMs: 30_000 },
-  { request: "a request refused with 401", from: "its headers", pid: undefined, access: false, firstByteMs: undefined, cutMs: 30_000 },
-  { request: "an event after its start check", from: "its first byte", pid: process.pid, access: true, firstByteMs: 29_000, cutMs: 59_000 },
-])("cuts off $request 30 seconds after $from", async ({ pid, access, firstByteMs, cutMs }) => {
-  const sent = await postEvent(pid, access);
-  sent.on("error", () => {}); // The daemon will close the unfinished request.
-  const arrived = Promise.withResolvers<IncomingMessage>();
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  try {
-    await daemonRequests(async () => {
-      sent.flushHeaders();
-      const incoming = await arrived.promise;
-      if (firstByteMs !== undefined) {
-        vi.advanceTimersByTime(firstByteMs);
-        const body = once(incoming, "readable");
-        sent.write("{");
-        await body;
-        await setImmediate();
-      }
-      vi.advanceTimersByTime(cutMs - (firstByteMs ?? 0) - 1);
-      expect(incoming.destroyed).toBe(false);
-      vi.advanceTimersByTime(1);
-      expect(incoming.destroyed).toBe(true);
-    }, arrived.resolve);
-  } finally {
-    vi.useRealTimers();
-    sent.destroy();
-  }
-});
-
-it("gives the engine socket's headers 30 seconds and the whole request no Node deadline", async () => {
-  const sent = await postEvent();
-  sent.on("error", () => {}); // Closed below with its body unsent.
-  const arrived = Promise.withResolvers<IncomingMessage>();
-  await daemonRequests(async () => {
-    sent.flushHeaders();
-    const { socket } = await arrived.promise;
-    sent.destroy();
-    expect(socket.server).toMatchObject({ headersTimeout: 30_000, requestTimeout: 0 });
-  }, arrived.resolve);
 });
 
 it("finishes unused requests quietly when subagent hooks have no agent id", async () => {

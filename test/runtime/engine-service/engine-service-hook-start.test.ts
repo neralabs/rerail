@@ -1,12 +1,15 @@
 import { once } from "node:events";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
-import type { IncomingMessage } from "node:http";
+import { type IncomingMessage, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { PACKAGE_ROOT, type AdapterEvent } from "../../../src/engine/index.js";
-import { DAEMON_STATE_FILE, hookAddress, type DaemonState } from "../../../src/runtime/daemon-control.js";
-import { ADMISSION_CUT, engineLink, openHookRequest } from "../../../src/runtime/daemon/engine-link.js";
+import { DAEMON_ACCESS_HEADER, DAEMON_STATE_FILE, hookAddress, type DaemonState } from "../../../src/runtime/daemon-control.js";
+import {
+  ADMISSION_CUT, engineLink, engineRequestBody, EVENTS_PATH, HOOK_START_HEADER, openHookRequest,
+} from "../../../src/runtime/daemon/engine-link.js";
 import { startEngineService, type EngineService } from "../../../src/runtime/engine-service.js";
 import { testEmbedder } from "../../support/hook-events.js";
 import { daemonRequests } from "../../support/native-daemon.js";
@@ -117,4 +120,59 @@ it("fails as a cut admitted request when the daemon closes it as the hook writes
     return await engineLink(first.endpoint, first).ingest(sessionStart(checkout)).catch((error: unknown) => error);
   });
   expect(failure).toMatchObject({ code: ADMISSION_CUT });
+});
+
+/** A POST /events to the service at `socketPath`; with `pid`, its headers ask the start check first; without `access`, no capability. */
+function postEvent(socketPath: string, pid?: number, access = true) {
+  const start = pid === undefined ? {} : { [HOOK_START_HEADER]: new URLSearchParams({ pid: String(pid), repository: tmpdir() }).toString() };
+  return request({
+    socketPath, method: "POST", path: EVENTS_PATH, agent: false,
+    headers: { ...(access ? { [DAEMON_ACCESS_HEADER]: ACCESS } : {}), ...start },
+  });
+}
+
+it("refuses a start check for another pid before asking for an event", async () => {
+  const { checkout, socketPath } = await hookService();
+  const sent = postEvent(socketPath, process.pid + 1);
+  const statuses: number[] = [];
+  sent.on("information", info => statuses.push(info.statusCode));
+  const response = Promise.withResolvers<IncomingMessage>();
+  sent.on("response", response.resolve).on("error", response.reject).end(engineRequestBody(sessionStart(checkout)));
+  const answer = await response.promise;
+  answer.resume();
+  expect([...statuses, answer.statusCode]).toEqual([400]);
+});
+
+// `cutMs` counts from the headers; with no `firstByteMs` the sender never sends a byte of its body.
+it.each([
+  { request: "an ordinary event late to its body", from: "its headers", pid: undefined, access: true, firstByteMs: 29_000, cutMs: 30_000 },
+  { request: "a request that stops after its headers", from: "its headers", pid: undefined, access: true, firstByteMs: undefined, cutMs: 30_000 },
+  { request: "a request refused with 401", from: "its headers", pid: undefined, access: false, firstByteMs: undefined, cutMs: 30_000 },
+  { request: "an event after its start check", from: "its first byte", pid: process.pid, access: true, firstByteMs: 29_000, cutMs: 59_000 },
+])("cuts off $request 30 seconds after $from", async ({ pid, access, firstByteMs, cutMs }) => {
+  const { socketPath } = await hookService();
+  const sent = postEvent(socketPath, pid, access);
+  sent.on("error", () => {}); // The service will close the unfinished request.
+  const arrived = Promise.withResolvers<IncomingMessage>();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await daemonRequests(async () => {
+      sent.flushHeaders();
+      const incoming = await arrived.promise;
+      if (firstByteMs !== undefined) {
+        vi.advanceTimersByTime(firstByteMs);
+        const body = once(incoming, "readable");
+        sent.write("{");
+        await body;
+        await setImmediate();
+      }
+      vi.advanceTimersByTime(cutMs - (firstByteMs ?? 0) - 1);
+      expect(incoming.destroyed).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(incoming.destroyed).toBe(true);
+    }, arrived.resolve);
+  } finally {
+    vi.useRealTimers();
+    sent.destroy();
+  }
 });
