@@ -321,7 +321,7 @@ describe("a JavaScript or TypeScript file's module system", () => {
       enforcer.turnEnded();
       enforcer.refreshCodeRules();
       await enforcer.settleGeneratedEdits();
-      const message = expect.stringContaining(`within ${ENGINE_CALL_DEADLINE_MS / 1000} s`);
+      const message = `the engine did not finish checking a.js within ${ENGINE_CALL_DEADLINE_MS / 1000} s, so it was stopped for this check; other repositories' checks go on`;
       expect([...audits.values()].slice(before).map(a => a.result)).toMatchObject([
         { status: "failed" }, { status: "failed", failures: [{ path: "a.js", message }] },
       ]);

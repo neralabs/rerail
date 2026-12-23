@@ -1463,7 +1463,7 @@ describe("mechanical code rule regressions", () => {
     const { enforcer } = await fixture({ audits: recorder, codeRules: [needleCodeRule(1), needleBudgetRule()] });
     const logged = [...LOGGED, "api/z_big.py"];
     // Past the bytes the evaluator keeps in memory, so it is stored on disk, and read back as it is checked.
-    const text = (path: string) => (path === "api/z_big.py" ? "x".repeat(9 * 1024 * 1024) : "safe()\n");
+    const text = (path: string) => (path === "api/z_big.py" ? "x".repeat(MAX_PENDING_BYTES + 1) : "safe()\n");
     let spool: string;
     try {
       await enforcer.openWorkspace("lost-in-several");

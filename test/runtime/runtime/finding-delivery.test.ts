@@ -52,12 +52,12 @@ function shown(deliveries: readonly AdapterDelivery[]) {
 
 /**
  * A two-file steer of a.py and b.py once a newer revision of a.py overtook it: b.py's finding alone, under the first
- * line of a check that ended after the agent moved on, its command in the shell `renderSteer` writes for by default,
- * which is Claude Code's on each system.
+ * line of a check that ended after the agent moved on (`late`), else of an edit's, its command in the shell
+ * `renderSteer` writes for by default, which is Claude Code's on each system.
  */
-function bAlone(vB: CodeRuleViolation) {
+function bAlone(vB: CodeRuleViolation, late = true) {
   return [{
-    content: asLateSteer(renderSteer([vB])),
+    content: late ? asLateSteer(renderSteer([vB])) : renderSteer([vB]),
     ruleIds: [RULE],
     rules: [{ id: RULE, title: "Do not use assert", state: "steered", origin: "From your rule library." }],
   }];
@@ -70,10 +70,14 @@ function testEmbedder() {
   };
 }
 
+/** What a case's stand-in lane does as the session's edits are checked, and while a boundary waits for those checks. */
+interface AuditHook {
+  readonly auditGeneratedEdits?: (sessionId: string, batch: Batch) => Promise<void>;
+  readonly settleGeneratedEdits?: () => Promise<void>;
+}
+
 async function openDeliverySession(
-  onAudit?: (delivery: RuleSteerDelivery, root: string) => {
-    auditGeneratedEdits: (sessionId: string, batch: Batch) => Promise<void>;
-  },
+  onAudit?: (delivery: RuleSteerDelivery, root: string) => AuditHook,
   initialFiles: Readonly<Record<string, string>> = {},
   native: { deliverBackground: (delivery: AdapterDelivery) => void } | undefined = undefined,
 ) {
@@ -81,7 +85,7 @@ async function openDeliverySession(
   directories.push(root);
   for (const [rel, text] of Object.entries(initialFiles)) await writeFile(join(root, rel), text, "utf8");
   let steerDelivery!: RuleSteerDelivery;
-  let hook: { auditGeneratedEdits: (sessionId: string, batch: Batch) => Promise<void> } | undefined;
+  let hook: AuditHook | undefined;
   const runtime = new RerailRuntime({
     autostart: false,
     workspaceRoot: root,
@@ -96,8 +100,11 @@ async function openDeliverySession(
         openWorkspace: async () => undefined,
         acceptsPath: path => path.endsWith(".py"),
         auditGeneratedEdits: async (sessionId, batch) => {
-          await hook?.auditGeneratedEdits(sessionId, batch);
+          await hook?.auditGeneratedEdits?.(sessionId, batch);
           return { revision: batch.revision, disposition: "continue", violations: [], failures: [] };
+        },
+        settleGeneratedEdits: async () => {
+          await hook?.settleGeneratedEdits?.();
         },
         close: async () => undefined,
       };
@@ -309,8 +316,7 @@ describe("exact finding delivery in RerailRuntime", () => {
         toolName: "Edit", output: { filePath: join(root, "a.py"), originalFile: "assert x\n" },
       });
       expect(auditedRevisions).toEqual([1, 2]);
-      expect(post2).toHaveLength(1);
-      expect(post2[0]!.content).toContain("a.py:1");
+      expect(post2.map(delivery => delivery.content)).toEqual([renderSteer([violation("a.py", 0, "assert x")])]);
 
       // Edit 3 appends another clean line after delivery -> must NOT re-steer line 1.
       const input3 = { file_path: join(root, "a.py"), old_string: "helper = 1", new_string: "helper = 1\nmore = 2" };
@@ -357,7 +363,7 @@ describe("exact finding delivery in RerailRuntime", () => {
         input,
         effect: effectOf("Write", input),
       });
-      expect(atCall.map(d => d.content).join("\n")).toContain("a.py");
+      expect(atCall.map(d => d.content)).toEqual([asLateSteer(renderSteer([vLocal]))]);
 
       // Lane rr-checkout finishes slower at rev 0, then PostToolUse advances a.py to rev 1 and drops rr-checkout' steer.
       expect(await delivery.requestSteer(session.sessionId, "steer", renderSteer([vCross]), {
@@ -429,6 +435,32 @@ describe("exact finding delivery in RerailRuntime", () => {
         effect: effectOf("Read", { file_path: join(root, "b.py") }),
       });
       expect(shown(next)).toEqual(bAlone(vB));
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  // The turn's end waits for the session's checks; one ends meanwhile with a steer of a.py and b.py at revision 1, which
+  // a.py's revision 2 overtook. The agent hears b.py's finding in that turn's answer, as an edit's, not a late one.
+  it("trims a multi-file steer that arrives while the turn's end waits for it, under an edit's first line", async () => {
+    const vA = violation("a.py", 0, "assert a");
+    const vB = violation("b.py", 0, "assert b");
+    let ending = false;
+    const { runtime, session } = await openDeliverySession(delivery => ({
+      settleGeneratedEdits: async () => {
+        if (!ending) return;
+        ending = false;
+        delivery.revised?.("delivery-s1", 2, ["a.py"]);
+        await delivery.requestSteer("delivery-s1", "steer", renderSteer([vA, vB]), {
+          revision: 1, scope: ["a.py", "b.py"], lane: "rr-local", ruleIds: [RULE], rules: [{ id: RULE, state: "steered" }],
+          background: true, generatedEdit: { violations: [vA, vB], sourceOf: fromLibrary },
+        });
+      },
+    }), { "a.py": "assert a\n", "b.py": "assert b\n" });
+    try {
+      ending = true;
+      const answered = await runtime.ingest({ kind: "turn-end", eventId: "end", sessionId: session.sessionId, session, text: "" });
+      expect(shown(answered.filter(delivery => delivery.ruleIds.length > 0))).toEqual(bAlone(vB, false));
     } finally {
       await runtime.dispose();
     }

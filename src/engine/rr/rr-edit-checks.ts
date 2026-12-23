@@ -12,9 +12,9 @@
  * finding the edit caused elsewhere.
  *
  * A file whose text on disk is not the text its edit wrote, before or after the run (another writer changed it), is
- * left to the runs after edits, which wait for this session's next write of it; so are a check's files when the
- * session is lost while it runs, unless the checkout was removed meanwhile (`rr-removed-checkout.ts`): then they go
- * nowhere. A check whose wait expired asks the session for another turn. A check whose rules passed a budget over the
+ * left to the runs after edits, which check it at this session's next write of it or the turn's end, for the session's
+ * lines the file still holds; so are a check's files when the session is lost while it runs, unless the checkout was
+ * removed meanwhile (`rr-removed-checkout.ts`): then they go nowhere. A check whose wait expired asks the session for another turn. A check whose rules passed a budget over the
  * checkout records each rule as a coverage gap, and its files go to no run after edits, which would read
  * the whole checkout cold too. A file the session could not read (another program held it) is recorded as a failure,
  * as the native check records it, and checked at the write or walk that reads it.

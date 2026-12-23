@@ -11,7 +11,7 @@ import { loadNativeBinding } from "../../../src/engine/native/native.js";
 import { RerailRuntime } from "../../../src/runtime/index.js";
 import { temporaryDirectories, testEmbedder } from "../../support/hook-events.js";
 import { testCodeRuleCatalog } from "../../support/repository-rules.js";
-import { droppedSteers } from "../../support/steers.js";
+import { droppedSteers, editSteer } from "../../support/steers.js";
 
 /** Holds the enforcer's evaluation pump, which starts on a `setImmediate` yield, while `held` is set. */
 const pump = vi.hoisted(() => ({ held: undefined as PromiseWithResolvers<void> | undefined }));
@@ -454,7 +454,7 @@ describe("ai-output steers of an edit a second edit of its file overtook", () =>
         edits: [{ path: "discarded.py", language: "python", previousText: "a = NEEDLE\n", generatedText: "a = NEEDLE\nb = 2\n" }],
       });
       await enforcer.settleGeneratedEdits();
-      expect(steered).toEqual([expect.stringContaining("discarded.py:1:5")]);
+      expect(steered).toEqual([editSteer("test:needle", "No needle", "discarded.py:1:5")]);
     } finally {
       await enforcer.close();
     }
