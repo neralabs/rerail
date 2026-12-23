@@ -84,7 +84,9 @@ function readable(path: string, read: (path: string) => string = entry => readFi
   }
 }
 
-describe("a checkout's resident .rerail session", () => {
+// Each test starts a resident node child that loads the engine, and the first run compiles its policy cold: on a
+// loaded runner that passes vitest's default 5 s while the runs are still on their way to completing.
+describe("a checkout's resident .rerail session", { timeout: 60_000 }, () => {
   it("runs again and again in one process, each run reading the checkout as it is then", async () => {
     writeFileSync(join(root, "a.py"), "shout(1)\n");
     const session = new RrSession(rrBudgets());
@@ -215,7 +217,7 @@ describe("a checkout's resident .rerail session", () => {
   });
 
   // Four runs, two of them cold.
-  it("finds after a rule set shrinks and a file changes what a run with nothing kept finds, spans and fixes alike", { timeout: 60_000 }, async () => {
+  it("finds after a rule set shrinks and a file changes what a run with nothing kept finds, spans and fixes alike", async () => {
     const checkout = join(temporary, "shrinking");
     mkdirSync(checkout);
     const [a, b, c] = ["a", "b", "c"].map(name => {
@@ -248,7 +250,7 @@ describe("a checkout's resident .rerail session", () => {
   });
 
   // Four runs over two checkouts in one session, and one in each of two fresh sessions.
-  it("runs over several checkouts, each run finding in its own checkout what a fresh session finds there, spans and fixes alike, each keeping its outputs until forgotten", { timeout: 60_000 }, async () => {
+  it("runs over several checkouts, each run finding in its own checkout what a fresh session finds there, spans and fixes alike, each keeping its outputs until forgotten", async () => {
     const [one, two] = ["one", "two"].map(name => {
       const checkout = join(temporary, `several-${name}`);
       mkdirSync(checkout);
@@ -283,7 +285,7 @@ describe("a checkout's resident .rerail session", () => {
     }
   });
 
-  it("stops hiding files under retired outputs even when repeated removals fail", { timeout: 60_000 }, async () => {
+  it("stops hiding files under retired outputs even when repeated removals fail", async () => {
     const checkout = join(temporary, "failed-removals");
     mkdirSync(checkout);
     writeFileSync(join(checkout, "edit.py"), "shout(1)\n");
@@ -316,7 +318,7 @@ describe("a checkout's resident .rerail session", () => {
     }
   });
 
-  it("checks another file while removal is pending and reuses a clean output on the third check", { timeout: 60_000 }, async () => {
+  it("checks another file while removal is pending and reuses a clean output on the third check", async () => {
     const checkout = join(temporary, "held-output");
     mkdirSync(checkout);
     writeFileSync(join(checkout, "bad.py"), "shout(1)\n");
@@ -365,7 +367,7 @@ describe("a checkout's resident .rerail session", () => {
     }
   });
 
-  it("isolates outputs across sequential inputFiles checks on one session without leaking earlier files' findings", { timeout: 60_000 }, async () => {
+  it("isolates outputs across sequential inputFiles checks on one session without leaking earlier files' findings", async () => {
     const checkout = join(temporary, "input-files-iso");
     mkdirSync(checkout);
     writeFileSync(join(checkout, "bad.py"), "b(1)\n");

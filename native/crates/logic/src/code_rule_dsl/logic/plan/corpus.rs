@@ -2550,7 +2550,7 @@ fn run_observed_within(
         {
             let raw_files = corpus_files(root)?;
             let found = scoped(withheld(raw_files.clone(), root, options)?, prog, options);
-            let label = corpus_language(language.as_deref(), typing, &found);
+            let label = corpus_language_for(prog, language.as_deref(), typing, &found);
             let mut of_label = found.by_label.get(label).cloned().unwrap_or_default();
             let mut files = found.of(label);
             git_plans.extend(git::verify_sources(root, &mut files, &mut source_checks)?);
@@ -2705,7 +2705,7 @@ fn run_observed_within(
                             .map(Ok)
                             .unwrap_or_else(|| corpus_files(root))?;
                         let found = scoped(withheld(raw, root, options)?, &*v, options);
-                        let label = corpus_language(language.as_deref(), typing, &found);
+                        let label = corpus_language_for(&*v, language.as_deref(), typing, &found);
                         (found.of(label), label)
                     }
                 };
@@ -2864,10 +2864,21 @@ fn run_observed_within(
         }
         Ok(())
     })?;
-    let dialect = crate::code_rule_dsl::language::dialect_by_label(label).ok_or_else(|| Error::Plan(format!("no dialect {label}")))?;
-    if !dialect.built() {
-        return Err(Error::Plan(format!("{label} is not in this build (its `lang-{label}` feature is off)")));
-    }
+    let dialect = if label == TEXT_LANGUAGE {
+        // Pure-text runs read every file as `core::text` and never parse a syntax tree, so lowering only needs
+        // any built dialect's catalog from the registry.
+        crate::code_rule_dsl::language::CodeRuleLanguage::ALL
+            .into_iter()
+            .flat_map(|l| l.dialects().iter().copied())
+            .find(|d| d.built())
+            .ok_or_else(|| Error::Plan("no grammar dialect is built".to_owned()))?
+    } else {
+        let dialect = crate::code_rule_dsl::language::dialect_by_label(label).ok_or_else(|| Error::Plan(format!("no dialect {label}")))?;
+        if !dialect.built() {
+            return Err(Error::Plan(format!("{label} is not in this build (its `lang-{label}` feature is off)")));
+        }
+        dialect
+    };
     if !capturing {
         crate::content_store::prepare_cache_directory(out).map_err(|e| Error::Plan(format!("{}: {e}", out.display())))?;
     }
@@ -14838,13 +14849,18 @@ fn text_document(root: &Path, path: &str, label: &str) -> bool {
 }
 
 /// The language a corpus run reads: the one its program names (`.language`: any dialect of the registry this build
-/// parses), else Rust or Python by `Typing::rust`, or by whichever has more files.
-/// The grammar a run of `prog` reads (`corpus_language`, as `run_observed` picks it): its `.language`'s, else the
-/// tree's own, of the files its scope selects. A batch's policies that read one grammar run as one pack (decision 0168).
+/// parses), [`TEXT_LANGUAGE`] for `.language`-less pure-text programs ([`is_text_only`]), else Rust or Python by
+/// `Typing::rust`, or by whichever has more files.
+/// The grammar a run of `prog` reads (`corpus_language_for`, as `run_observed` picks it): its `.language`'s, `"text"`
+/// for pure-text programs, else the tree's own, of the files its scope selects. A batch's policies that read one
+/// grammar run as one pack (decision 0168).
 pub fn run_language(root: &Path, prog: &(impl ProgramFields + ?Sized), options: &serde_json::Value) -> Result<&'static str> {
     let language = prog.setting_values("language").into_iter().next().map(|v| v.trim_matches('"').to_owned());
     if let Some(label) = language.as_deref().and_then(crate::code_rule_dsl::language::label_named) {
         return Ok(label);
+    }
+    if is_text_only(prog) {
+        return Ok(TEXT_LANGUAGE);
     }
     Ok(corpus_language(language.as_deref(), &Typing::default(), &corpus_documents(root, prog, options)?))
 }
@@ -16551,15 +16567,19 @@ fn declaration_files(v: &crate::code_rule_dsl::logic::program_image::Version, ro
         return Ok(Vec::new());
     } else if let Some(supplied) = options.get("inputFiles").and_then(|s| s.as_array()) {
         let files: Vec<String> = supplied.iter().filter_map(|value| value.as_str().map(str::to_owned)).collect();
-        let label = match language.as_deref().and_then(crate::code_rule_dsl::language::label_named) {
-            Some(label) => label,
-            None if files.iter().filter(|p| p.ends_with(".rs")).count() > files.len() / 2 => "rust",
-            None => "python",
+        let label = if language.is_none() && is_text_only(v) {
+            TEXT_LANGUAGE
+        } else {
+            match language.as_deref().and_then(crate::code_rule_dsl::language::label_named) {
+                Some(label) => label,
+                None if files.iter().filter(|p| p.ends_with(".rs")).count() > files.len() / 2 => "rust",
+                None => "python",
+            }
         };
         (files, label)
     } else {
         let found = corpus_documents(root, v, options)?;
-        let label = corpus_language(language.as_deref(), typing, &found);
+        let label = corpus_language_for(v, language.as_deref(), typing, &found);
         (found.of(label), label)
     };
     Ok(files.into_iter().filter(|p| !text_document(root, p, label)).collect())

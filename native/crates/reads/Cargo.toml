@@ -17,4 +17,4 @@ rerail-simd = { path = "../simd" }
 # The values the reads' generic Rust (`lanes`, generated from their UglyKL) is written over, and the UglyKL library's.
 rerail-ukl-lanes = { path = "../ukl_lanes" }
 # A term's leaves found in an auxiliary index's names a chunk at a time (`aux::AuxIndex::leaves_with_term`).
-memchr = "=2.8.3"
+memchr = "=2.8.4"

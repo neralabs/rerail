@@ -767,6 +767,8 @@ impl<'a> P<'a> {
                     self.bump()?;
                     self.w.close(i.at, self.last_end);
                     at = self.last_end as usize;
+                    // Tokens and extras lexed ahead past `}` belong to the string's body: drop them.
+                    self.relex_at(at);
                     relexed = true;
                 }
                 b'\\' => {
