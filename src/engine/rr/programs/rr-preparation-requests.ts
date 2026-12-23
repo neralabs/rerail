@@ -26,9 +26,9 @@ export function requestPreparation(home: string, folder?: string): void {
 }
 
 /** Prepare defaults first so a checkout that uses them shares the installed pack's image. */
-async function selections(files: string[], startup: boolean): Promise<Set<string>> {
-  const folders = new Set<string>();
-  let installed = startup;
+async function selections(files: string[], checkouts: readonly string[]): Promise<Set<string>> {
+  const folders = new Set(checkouts);
+  let installed = false;
   for (const file of files) {
     const folder = await readFile(file, "utf8");
     if (folder === "") installed = true;
@@ -37,11 +37,14 @@ async function selections(files: string[], startup: boolean): Promise<Set<string
   return installed ? new Set(["", ...folders]) : folders;
 }
 
-/** A write during preparation gets a new name, so completing this batch cannot lose it. */
-export async function prepareRequests(home: string, prepare: (folder: string) => Promise<void>, startup = false): Promise<void> {
+/**
+ * A write during preparation gets a new name, so completing this batch cannot lose it. `checkouts`: folders prepared
+ * with the requests, as if each had asked.
+ */
+export async function prepareRequests(home: string, prepare: (folder: string) => Promise<void>, checkouts: readonly string[] = []): Promise<void> {
   const directory = requests(home);
   const files = (await readdir(directory)).filter(name => name.endsWith(".request")).map(name => join(directory, name));
-  for (const target of await selections(files, startup)) await prepare(target).catch(report);
+  for (const target of await selections(files, checkouts)) await prepare(target).catch(report);
   for (const file of files) await unlink(file);
 }
 

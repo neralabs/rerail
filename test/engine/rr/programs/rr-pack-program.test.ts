@@ -185,7 +185,7 @@ it("keeps one group's refused program refused while another group's program is s
   }
 });
 
-it("prepares under the full run's deadline, neither the description's nor the file check's", async () => {
+it("prepares under the full run's deadline, neither the description's nor the file check's, below the daemon's priority", async () => {
   const home = mkdtempSync(join(tmpdir(), "rr-deadline-"));
   vi.spyOn(checks, "engineBuild").mockReturnValue("engine");
   vi.stubEnv("RERAIL_RR_DESCRIBE_DEADLINE_MS", "1");
@@ -193,7 +193,7 @@ it("prepares under the full run's deadline, neither the description's nor the fi
   const child = vi.spyOn(childProcess, "runChild").mockResolvedValue({ status: "completed", value: true, wallMs: 1, peakRssBytes: 0 });
   try {
     await prepareLocalProgram(home, large);
-    expect(child.mock.calls.map(([, options]) => options.budgets?.deadlineMs)).toEqual([10 * 60_000]);
+    expect(child.mock.calls.map(([, options]) => [options.budgets?.deadlineMs, options.budgets?.givesWay])).toEqual([[10 * 60_000, true]]);
   } finally {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();

@@ -1,5 +1,6 @@
 /**
- * The daemon prepares packs installed before and after it starts, without waiting for a session.
+ * The daemon prepares the programs of repositories started before it starts, and a pack installed while it serves,
+ * without waiting for a session.
  */
 import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,14 +24,17 @@ vi.mock("../../src/engine/rr/programs/rr-pack-program.js", async () => {
   } };
 });
 
-it("prepares the installed pack at startup and its replacement while serving", { timeout: 60_000 }, async () => {
+it("prepares a started repository's program at startup and the installed pack's replacement while serving", { timeout: 60_000 }, async () => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "dp-")));
   vi.stubEnv("RERAIL_HOME", home);
   // Linked as `rerail packs add <folder>` leaves it, with nothing prepared.
   installPackDirectory(pythonPackOf(join(home, "python"), ["bandit-b307-eval"]), "python", home);
+  const checkout = realpathSync(mkdtempSync(join(home, "checkout-")));
+  setUpTestRepository(checkout, { packs: ["python"] });
   // The daemon's way out ends the process; here it only says it would.
   const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
   const said = vi.spyOn(process.stdout, "write");
+  const logged = vi.spyOn(process.stderr, "write");
   const tray: { daemon?: TrayDaemon } = {};
   try {
     // `--dev` serves the committed page: a checkout's tests have no built one. The tray is how a test stops it.
@@ -41,15 +45,13 @@ it("prepares the installed pack at startup and its replacement while serving", {
       },
     });
     await until(() => said.mock.calls.some(([chunk]) => String(chunk).startsWith("rule packs: ")), 30_000, "the daemon's line of its packs");
-    await until(() => prepared.mock.calls.length === 1, 30_000, "the daemon's preparation");
-    const checkout = realpathSync(mkdtempSync(join(home, "checkout-")));
-    setUpTestRepository(checkout, { packs: ["python"] });
+    await until(() => logged.mock.calls.some(([chunk]) => String(chunk).startsWith("Pack rule preparation took")), 30_000, "the daemon's preparation");
     await expectStoredProgram(checkout);
     const updated = pythonPackOf(join(home, "updated"), ["bandit-b307-eval", "ruff-e722-bare-except"]);
     // A command runs in a different process, without the daemon's background rule reader.
     installPackDirectory(updated, "python", home);
     requestPreparation(home);
-    await vi.waitFor(() => expect(prepared).toHaveBeenCalledTimes(2), { timeout: 30_000 });
+    await vi.waitFor(() => expect(prepared).toHaveBeenCalledTimes(1), { timeout: 30_000 });
     await expectStoredProgram(checkout);
   } finally {
     const { daemon } = tray;

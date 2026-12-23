@@ -26,6 +26,8 @@ export interface RrBudgets {
   memoryBytes: number;
   /** Whether the child keeps the engine's store of the checkout it runs in (`RR_STORE`). */
   store: boolean;
+  /** Whether the child runs below this process's priority, so the daemon and the hooks it answers go first. */
+  givesWay?: boolean;
 }
 
 /**
@@ -154,9 +156,12 @@ export function describeDeadlineMs(environment: NodeJS.ProcessEnv = process.env)
   }
 }
 
-/** Compiling a pack is a full program run, not a description or an edit. Keep the full run's safety cap. */
+/**
+ * Compiling a pack is a full program run, not a description or an edit. Keep the full run's safety cap. It runs beside
+ * the sessions it is for, below their priority.
+ */
 export function preparationBudgets(): RrBudgets {
-  return { deadlineMs: DEADLINE_MS, ...childLimits(process.env, defaultThreads()), store: false };
+  return { deadlineMs: DEADLINE_MS, ...childLimits(process.env, defaultThreads()), store: false, givesWay: true };
 }
 
 /**

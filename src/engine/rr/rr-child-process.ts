@@ -17,7 +17,7 @@
  */
 import type { ChildProcess } from "node:child_process";
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { constants as osConstants, getPriority, setPriority, tmpdir } from "node:os";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -330,6 +330,21 @@ function watch(child: ChildProcess, resultFile: string, options: RrChildOptions)
   });
 }
 
+/**
+ * `child` below this process's priority (`RrBudgets.givesWay`): nice 19 where nice is a share of the processor; below
+ * normal on Windows, whose classes are strict, so an idle one would get no core while anything else runs. A process
+ * already that low keeps its own, which the child inherits.
+ */
+function giveWay(child: ChildProcess): void {
+  const lower = process.platform === "win32" ? osConstants.priority.PRIORITY_BELOW_NORMAL : osConstants.priority.PRIORITY_LOW;
+  if (child.pid === undefined || getPriority() >= lower) return;
+  try {
+    setPriority(child.pid, lower);
+  } catch {
+    // A child that has already ended has none to set; one the system refused runs at this process's.
+  }
+}
+
 /** The child started on the request `requestOf` makes, and its outcome once it ends; its temporary directory is gone by then. */
 export async function runChild(
   requestOf: RrChildRequestOf,
@@ -348,6 +363,7 @@ export async function runChild(
       stdio: ["ignore", "ignore", "pipe", "ipc"],
     });
     live.set(child, directory);
+    if (options.budgets.givesWay === true) giveWay(child);
     const outcome = await watch(child, resultFile, options);
     await afterExit?.(directory, outcome);
     return outcome;
