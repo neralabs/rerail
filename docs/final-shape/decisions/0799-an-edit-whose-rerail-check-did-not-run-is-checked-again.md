@@ -26,7 +26,8 @@ With eight agent sessions editing at once on an 8-core machine, seeded findings 
    runs after edits share the session's record; the file-local checks keep their own; a repository's change has its
    own; the native checks have theirs (§2). A check that waited or failed is tried again once without another write;
    one that waits or fails again at that revision waits for the agent's turn end, which tries every owed file again,
-   so no check runs in a loop while its cause stays (a pool that stays full, a rule that keeps failing). A check one
+   so no check runs in a loop while its cause stays (a pool that stays full, a rule that keeps failing). A reading of
+   the rules that releases a held check, or a dropped steer's recovery, does not spend that one retry. A check one
    of whose rules had a file changed since the catalog read it runs no rule: it waits
    for the catalog's next reading of the rules (each event reads them; `rulesChanged`), whether or not that reading's
    version moved (a rule file changed and changed back leaves it as it was), and then runs every rule
@@ -128,9 +129,10 @@ session across lanes with timed backoff, which ended waits and kills `failed`, a
   quiet period that check starts at once; a tie's line whose steer another program's change dropped is checked at
   the turn's end.
 - `rr-edit-runs.test.ts`, the retry bound: a run that keeps missing its turn while the slot stays held is tried once
-  more at once, then only at each turn's end, and steers once when it runs; an edit whose run waited or failed and
-  whose file became a link out of the checkout or a FIFO runs nothing more; an error a check throws after recording
-  its outcome is logged once.
+  more at once, then only at each turn's end, and steers once when it runs; an edit a reading of its rules released is
+  tried once more at once when its run misses its turn; an edit whose run waited or failed and whose file became a
+  link out of the checkout or a FIFO runs nothing more; an error a check throws after recording its outcome is logged
+  once.
 - `rr-local-pool.test.ts`: an expired edit's retry runs at the turn it kept, before a check queued after it, and not
   at all once the pool closes. `rr-local-checks.test.ts`: a write's queued check and a log audit's of one file each
   run once, neither interrupted.

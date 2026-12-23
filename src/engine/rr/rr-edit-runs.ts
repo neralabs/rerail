@@ -743,19 +743,24 @@ export class OwedEdits {
 
   /** Starts `run` for each of `files` that may run now (with `once`, one not tried again at its revision); parks the rest. */
   #tryAgain(files: readonly Gathered[], reason: "waited" | "failed", run: Retry, once: boolean): Promise<void> | undefined {
-    const ready: Gathered[] = [];
-    for (const file of this.current(files)) {
-      const key = fileKey(file);
-      const candidate = once && this.#recovering.get(key) === file.revision ? undefined : this.#retryFile(file, reason);
-      if (candidate === undefined) {
-        this.#pending.set(key, { ...this.#pending.get(key), file, run, rulesRead: undefined });
-      } else {
-        this.#recovering.set(key, file.revision);
-        this.#pending.delete(key);
-        ready.push(candidate);
-      }
-    }
+    const ready = this.current(files).flatMap(file => this.#readyNow(file, reason, run, once));
     return ready.length === 0 ? undefined : this.#retry(ready, run);
+  }
+
+  /**
+   * `file` as it runs now, else none, parked for a later boundary. Only the retry at once after a wait or a failure
+   * (`once`) marks its revision tried: a reading of the rules, a recovered steer and the turn's end do not spend it.
+   */
+  #readyNow(file: Gathered, reason: "waited" | "failed", run: Retry, once: boolean): Gathered[] {
+    const key = fileKey(file);
+    const candidate = once && this.#recovering.get(key) === file.revision ? undefined : this.#retryFile(file, reason);
+    if (candidate === undefined) {
+      this.#pending.set(key, { ...this.#pending.get(key), file, run, rulesRead: undefined });
+      return [];
+    }
+    if (once) this.#recovering.set(key, file.revision);
+    this.#pending.delete(key);
+    return [candidate];
   }
 
   #retryFile(file: Gathered, reason: "waited" | "failed"): Gathered | undefined {

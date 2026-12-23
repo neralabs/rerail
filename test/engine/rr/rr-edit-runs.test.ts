@@ -429,6 +429,33 @@ describe("a session's .rerail runs after its edits", () => {
     }
   });
 
+  it("tries an edit a reading of its rules released once more at once when its run misses its turn, and no more before the turn's end", async () => {
+    vi.useFakeTimers();
+    const library = join(root, "released-lib.rerail");
+    const read = (text: string): RerailRuleEntry => {
+      writeFileSync(library, text);
+      return { ...rule("rr-released", [{ folder: "", mode: "steer" }]), files: [{ path: library, sha256: createHash("sha256").update(text).digest("hex") }] };
+    };
+    const rules = [read("// as read\n")];
+    writeFileSync(library, "// edited after the read\n");
+    const { finished, write, slots, edits, catalog } = session(rules);
+    const held = Promise.withResolvers<void>();
+    try {
+      write(1, written("a.py"));
+      await vi.advanceTimersByTimeAsync(1);
+      void slots.take(() => held.promise);
+      rules[0] = read("// edited after the read\n");
+      catalog.version = "reread";
+      edits.rulesChanged();
+      for (let wait = 0; wait < 3; wait += 1) await vi.advanceTimersByTimeAsync(30_010);
+      expect(finished.map(result => result.failures?.map(failure => failure.code))).toEqual([["adapter-error"], ["budget-exceeded"], ["budget-exceeded"]]);
+    } finally {
+      held.resolve();
+      edits.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("checks a rule's files when its run's turn comes: a file edited while the run waits for the slot holds the run", async () => {
     const library = join(root, "waiting-lib.rerail");
     writeFileSync(library, "// as approved\n");
