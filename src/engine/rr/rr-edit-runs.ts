@@ -869,11 +869,10 @@ export class RerailEditRuns implements RrRunOwner {
     this.owed = checkoutOwedEdits(host.workspaceRoot, host.steerTarget);
   }
 
-  readonly #retry = async (files: Gathered[]): Promise<void> => {
+  readonly #retry = (files: Gathered[]): Promise<void> => {
     for (const file of files) this.#gathered.set(fileKey(file), file);
-    // The queue clears its waiting owners after notifying them of a missed turn.
-    await Promise.resolve();
     if (!this.#closed) this.#host.queue.rejoin(this);
+    return Promise.resolve();
   };
 
   /** Whether one of the checkout's `.rerail` rules takes a write of `path` (relative to the checkout). */

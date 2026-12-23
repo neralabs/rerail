@@ -4506,11 +4506,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       }
     }
     state.pendingSteers = kept;
-    state.missedFindings = state.missedFindings.filter(finding => {
-      if (this.#isCurrentSteer(state, finding)) return true;
-      this.#recordUndelivered(state, finding);
-      return false;
-    });
+    state.missedFindings = this.#currentFindings(state);
     return [...surviving];
   }
 

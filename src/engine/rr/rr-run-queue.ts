@@ -128,9 +128,14 @@ export class RrRunQueue {
       });
   }
 
-  /** What each waiting owner hands the run; an owner whose claim throws is left out of it, its error logged. */
+  /**
+   * What each waiting owner hands the run; an owner whose claim throws is left out of it, its error logged. They leave
+   * the line first, so one that asks again as it claims (a retry of a check that could not start) joins the next run.
+   */
   #claim(running: Running): void {
-    for (const owner of this.#waiting) {
+    const owners = [...this.#waiting];
+    this.#waiting.clear();
+    for (const owner of owners) {
       try {
         const claim = owner.claim();
         if (claim !== undefined) running.claims.set(owner, claim);
@@ -138,7 +143,6 @@ export class RrRunQueue {
         report("a session's edits could not join a .rerail run", error);
       }
     }
-    this.#waiting.clear();
   }
 
   async #runOnce(running: Running): Promise<void> {
@@ -155,17 +159,21 @@ export class RrRunQueue {
     }
   }
 
-  /** The run did not start within its wait: each owner waiting for it records what it gathered as not checked. */
+  /**
+   * The run did not start within its wait: each owner waiting for it records what it gathered as not checked. They leave
+   * the line first, so one that asks again as it is told (a retry) joins the next run.
+   */
   #missed(waited: RrWaited): void {
     process.stderr.write(`rerail: .rerail: ${this.#root}: a run after edits waited ${Math.round(waited.waitedMs / 1000)} s behind ${waited.behind} .rerail runs, its whole wait of ${waited.waitMs} ms (its deadline): it was not run\n`);
-    for (const owner of this.#waiting) {
+    const owners = [...this.#waiting];
+    this.#waiting.clear();
+    for (const owner of owners) {
       try {
         owner.missed(waited);
       } catch (error) {
         report("a .rerail run's outcome was not recorded", error);
       }
     }
-    this.#waiting.clear();
   }
 
   /** The run of what the waiting owners hand over now its turn has come; undefined when none has a policy to run. */
