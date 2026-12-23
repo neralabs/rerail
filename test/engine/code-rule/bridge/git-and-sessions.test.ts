@@ -158,12 +158,14 @@ describe("CodeRuleBridge and Git's own writes", () => {
 
   it("asks Git about restored files in writes of 1,000 questions at most, the first once a tree at most and the next once, at the tree that holds it, among 1,002 branches", async () => {
     const root = await twoBranches();
-    // 1,000 more branches, each a commit of its own with main's tree, as a fetch of many branches leaves.
+    // 1,000 more branches, each main with a file of its own, so each has a tree of its own, as branches of a real
+    // repository have.
     const seed = execFileSync("git", ["rev-parse", "main"], { cwd: root, encoding: "utf8" }).trim();
     const commits = Array.from({ length: 1_000 }, (_, index) =>
-      `commit refs/remotes/origin/b${index}\ncommitter Rerail <rerail@local> 0 +0000\ndata ${String(index).length}\n${index}\nfrom ${seed}\n\n`);
+      `commit refs/remotes/origin/b${index}\ncommitter Rerail <rerail@local> 0 +0000\ndata 0\nfrom ${seed}\nM 100644 inline tip.txt\ndata ${String(index).length}\n${index}\n\n`);
     execFileSync("git", ["fast-import", "--quiet"], { cwd: root, input: commits.join("") });
-    const [main, other] = ["main", "other"].map(branch => execFileSync("git", ["rev-parse", `${branch}^{tree}`], { cwd: root, encoding: "utf8" }).trim());
+    const trees = new Set(execFileSync("git", ["for-each-ref", "--format=%(tree)", "refs/heads", "refs/remotes"], { cwd: root, encoding: "utf8" }).trim().split("\n"));
+    const other = execFileSync("git", ["rev-parse", "other^{tree}"], { cwd: root, encoding: "utf8" }).trim();
     const { bridge, auditGeneratedEdits } = await opened(root);
     await shell(bridge, () => git(root, "checkout", "other", "--", "src/a.py", "src/new.py"));
     expect(auditGeneratedEdits).not.toHaveBeenCalled();
@@ -172,7 +174,7 @@ describe("CodeRuleBridge and Git's own writes", () => {
     const asked = writes.flat();
     expect(asked.filter(question => question.endsWith("new.py"))).toEqual([`${other}:./src/new.py`]);
     const first = asked.filter(question => question.endsWith("a.py")).map(question => question.slice(0, question.indexOf(":")));
-    expect({ trees: new Set(first).size, others: first.filter(tree => tree !== main && tree !== other) }).toEqual({ trees: first.length, others: [] });
+    expect({ trees: new Set(first).size, others: first.filter(tree => !trees.has(tree)) }).toEqual({ trees: first.length, others: [] });
   });
 
   it("audits a file restored from a branch its own command committed it to", async () => {
