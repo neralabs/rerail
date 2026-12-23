@@ -2,14 +2,15 @@
 // session's path still names it inside the checkout. node:fs is spied on so a case can answer `realpath` as a disk
 // that ignores case does, or change the file while the check looks at it; node:fs/promises too, where a case stands in
 // for a realpath whichever form the reader calls.
-import { lstatSync, openSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { lstatSync, openSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import type * as Fs from "node:fs";
 import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import type * as FsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { NativeCodeRuleEnforcer } from "../../../../src/engine/code-rule/code-rule-enforcer.js";
+import { MAX_SOURCE_BYTES, NativeCodeRuleEnforcer } from "../../../../src/engine/code-rule/code-rule-enforcer.js";
+import { readInCheckout } from "../../../../src/engine/code-rule/edit-findings/checkout-file.js";
 import { codeRuleSchema } from "../../../../src/engine/code-rule/code-rule-schema.js";
 import type { AuditResult } from "../../../../src/engine/audit/audit.js";
 import type { SteerMetadata } from "../../../../src/engine/code-rule/code-rule.js";
@@ -194,4 +195,24 @@ it("tries a newer write's failed check again when it lands while the check from 
   expect(queued).toMatchObject([{ revision: 3, generatedEdit: { violations: [
     { ruleId: "test:needle", path: "src/a.py", span: { startLine: 0, startColumn: 4 } },
   ] } }]);
+});
+
+// Where the system cannot say where an open file lies (Windows, macOS), the reader resolves its path again after the
+// read: asked for Windows here, with a realpath that answers a place outside the checkout once the file was read, as a
+// folder of its path swapped for a link out of the checkout while it was read would.
+it("reads nothing where the system cannot say where the open file lies and its path leads out of the checkout once read", async () => {
+  const root = await realpath(await temporaryDirectory());
+  const file = join(root, "src", "a.py");
+  await mkdir(join(root, "src"));
+  await writeFile(file, "a = NEEDLE\n");
+  const actual = await vi.importActual<typeof Fs>("node:fs");
+  vi.mocked(readFileSync).mockImplementationOnce(((fd: number) => {
+    vi.mocked(realpathSync).mockImplementation((asked, options) => String(asked) === file ? join(tmpdir(), "a.py") : actual.realpathSync(asked, options));
+    return actual.readFileSync(fd);
+  }) as typeof readFileSync);
+  try {
+    expect(() => readInCheckout(root, "src/a.py", MAX_SOURCE_BYTES, "win32")).toThrow(new Error("Source changed location before it could be checked"));
+  } finally {
+    for (const spied of [readFileSync, realpathSync]) vi.mocked(spied).mockReset();
+  }
 });

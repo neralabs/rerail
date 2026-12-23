@@ -253,16 +253,21 @@ describe("a session's .rerail runs after its edits", () => {
     }
   });
 
-  // In ai-output scope the retry reads the file, as the native check from disk does: a link at its name or a FIFO is no
-  // file it can check.
-  it.for(["a link to a file outside the checkout that holds the text it wrote", "a FIFO"])(
-    "runs nothing for a waited edit whose file became %s", async (became, context) => {
+  // In ai-output scope a retry reads the file, as the native check from disk does: a link at its name or a FIFO is no
+  // file it can check, whether the edit's run waited for its turn or failed.
+  it.for([
+    { outcome: "waited", became: "a link to a file outside the checkout that holds the text it wrote" },
+    { outcome: "waited", became: "a FIFO" },
+    { outcome: "failed", became: "a link to a file outside the checkout that holds the text it wrote" },
+    { outcome: "failed", became: "a FIFO" },
+  ] as const)(
+    "runs nothing more for an edit whose run $outcome once its file became $became", async ({ outcome, became }, context) => {
       if (became === "a FIFO" && process.platform === "win32") context.skip("Windows has no FIFO");
       vi.useFakeTimers();
       const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
       const { runs, finished, write, slots, edits } = session([assert], "ai-output");
       const held = Promise.withResolvers<void>();
-      void slots.take(() => held.promise);
+      if (outcome === "waited") void slots.take(() => held.promise);
       const outside = mkdtempSync(join(tmpdir(), "rr-edit-runs-outside-"));
       const file = join(root, "replaced.py");
       try {
@@ -275,12 +280,13 @@ describe("a session's .rerail runs after its edits", () => {
           writeFileSync(join(outside, "replaced.py"), "x = 1\n");
           symlinkOrSkip(context, join(outside, "replaced.py"), file);
         }
-        await vi.advanceTimersByTimeAsync(30_010);
+        if (outcome === "failed") runs[0]!.end({ status: "failed", message: "worker stopped" });
+        else await vi.advanceTimersByTimeAsync(30_010);
         held.resolve();
         edits.turnEnded();
         await vi.advanceTimersByTimeAsync(10);
-        expect(runs).toEqual([]);
-        expect(finished.map(result => result.failures?.map(failure => failure.code))).toEqual([["budget-exceeded"]]);
+        expect(runs).toHaveLength(outcome === "failed" ? 1 : 0);
+        expect(finished.map(result => result.failures?.map(failure => failure.code))).toEqual([[outcome === "failed" ? "adapter-error" : "budget-exceeded"]]);
       } finally {
         held.resolve();
         edits.close();
