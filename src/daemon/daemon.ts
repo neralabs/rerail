@@ -639,9 +639,13 @@ function daemonApp({ stores, options, publicHosts, accessToken, accessCodes, bro
   return app;
 }
 
-function createDaemonServer(options: RerailDaemonOptions, app: Hono): DaemonServer {
+/** `answered` is called as each answer ends. */
+function createDaemonServer(options: RerailDaemonOptions, app: Hono, answered: () => void): DaemonServer {
   const listener = getRequestListener(app.fetch);
-  const handle: RequestListener = (request, response) => void listener(request, response);
+  const handle: RequestListener = (request, response) => {
+    response.once("close", answered);
+    void listener(request, response);
+  };
   const server = options.tls === undefined
     ? createServer(HTTP_TIMEOUTS, handle)
     : createHttpsServer({ ...HTTP_TIMEOUTS, cert: options.tls.cert, key: options.tls.key }, handle);
@@ -728,6 +732,8 @@ export class RerailDaemon {
   readonly port: number;
   readonly url: string;
   readonly startedAt: number;
+  /** Settles once this daemon has answered its first request: whatever started it asks once the state file names it. */
+  readonly answered: Promise<void>;
   readonly #server: DaemonServer;
   readonly #engineService: EngineService;
   readonly #stores: DatabaseApiStores;
@@ -773,7 +779,7 @@ export class RerailDaemon {
 
   private constructor({
     server, engineService, kernelSocketPath, stores, options, databasePath, native, ui, workspaceRoot, nativeServer, nativeToken, accessToken, accessCodes,
-    portTaken, mergeAssist, worktreeWalks, tlsFingerprint256,
+    portTaken, mergeAssist, worktreeWalks, tlsFingerprint256, answered,
   }: {
     server: DaemonServer;
     engineService: EngineService;
@@ -792,6 +798,7 @@ export class RerailDaemon {
     portTaken: number | undefined;
     mergeAssist?: MergeAssistRuntime;
     tlsFingerprint256: string | undefined;
+    answered: Promise<void>;
   }) {
     const address = server.address() as AddressInfo;
     this.host = address.address;
@@ -815,6 +822,7 @@ export class RerailDaemon {
     this.#portTaken = portTaken;
     this.#mergeAssist = mergeAssist;
     this.#tlsFingerprint256 = tlsFingerprint256;
+    this.answered = answered;
   }
 
   static async start(options: RerailDaemonOptions): Promise<RerailDaemon> {
@@ -895,7 +903,8 @@ export class RerailDaemon {
           return engineService.openRuntimes();
         },
       });
-      const server = createDaemonServer(options, app);
+      const answered = Promise.withResolvers<void>();
+      const server = createDaemonServer(options, app, () => answered.resolve());
       started.server = server;
       const remembered = options.portFile === undefined ? undefined : await readRememberedPort(options.portFile);
       const portTaken = await listenPreferred(server, { port: options.port, preferred: options.preferredPort, remembered }, bindHost);
@@ -903,6 +912,7 @@ export class RerailDaemon {
       daemon = new RerailDaemon({
         server, engineService, kernelSocketPath: engineService.socketPath, stores, options, databasePath, native, ui, workspaceRoot,
         nativeServer: sessions, nativeToken, accessToken, accessCodes, portTaken, tlsFingerprint256, worktreeWalks, ...sharedMergeAssist,
+        answered: answered.promise,
       });
       await daemon.#announce(remembered);
       daemon.#statusLines = options.statusLines?.(stores);
@@ -1984,7 +1994,8 @@ async function runRerailDaemon(argv: readonly string[], services: RerailDaemonSe
     ...optionalDaemonOptions(arguments_, tls),
   });
   reportStart(daemon, leftovers);
-  const stopPreparing = watchPreparations(defaultRerailHome(), startup => prepareRequestedPrograms(databasePath, startup ? reportRulePacks : undefined));
+  // The start's preparation waits for the daemon's first answer, so whatever started it is answered first.
+  const stopPreparing = watchPreparations(defaultRerailHome(), startup => prepareRequestedPrograms(databasePath, startup ? reportRulePacks : undefined), daemon.answered);
   let trayHandle: TrayHandle | undefined;
   const way = daemonExit({
     // The icon goes first, so it never offers a daemon that is closing.

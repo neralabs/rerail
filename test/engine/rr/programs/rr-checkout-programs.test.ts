@@ -1,13 +1,15 @@
 /**
  * What a daemon's start prepares (`prepareRequestedPrograms` given the start's report of its packs): the program of each
  * checkout of a set-up repository where Rerail is started, with that repository's settings, and nothing for a pack no
- * such checkout turns on. The engine's child is answered here, so each case reads what the start asked it for.
+ * such checkout turns on; and when: once the daemon has answered its first request (`watchPreparations`). The engine's
+ * child is answered here, so each case reads what the start asked it for.
  */
 import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openRerailDatabase, recordCheckout, setRuleSetting, type RerailDatabase } from "../../../../src/engine/index.js";
+import { watchPreparations } from "../../../../src/engine/rr/programs/rr-preparation-requests.js";
 import * as childProcess from "../../../../src/engine/rr/rr-child-process.js";
 import { setRepositoryStarted } from "../../../../src/runtime/index.js";
 import { PACK_RULE_TIMEOUT } from "../../../support/engine/pack-rerail-rule.js";
@@ -72,4 +74,19 @@ it("prepares a started repository's program at start, with a setting that differ
     owner: { kind: "repository", repositoryKey }, folder: "", targetKind: "rule", targetId: "ruff-e722-bare-except", on: false, mode: null,
   }));
   expect(await start()).toEqual({ lines: [`Preparing pack rules for ${repo}…\n`], programs: [["bandit-b307-eval.rerail"]] });
+});
+
+it("starts the start's preparation only once the daemon has answered its first request", async () => {
+  const answered = Promise.withResolvers<void>();
+  const run = vi.fn((_startup: boolean) => Promise.resolve());
+  const stop = watchPreparations(home, run, answered.promise);
+  try {
+    // One turn: every callback the call queued has run.
+    await new Promise(resolve => setImmediate(resolve));
+    expect(run).not.toHaveBeenCalled();
+    answered.resolve();
+    await vi.waitFor(() => expect(run.mock.calls).toEqual([[true]]));
+  } finally {
+    stop();
+  }
 });

@@ -48,12 +48,17 @@ export async function prepareRequests(home: string, prepare: (folder: string) =>
   for (const file of files) await unlink(file);
 }
 
-/** Watch before the first read. Collapse notifications while a build runs into one more read, without polling at idle. */
-export function watchPreparations(home: string, run: (startup: boolean) => Promise<void>): () => void {
+/**
+ * Watch before the first read. Collapse notifications while a build runs into one more read, without polling at idle.
+ * The start's read (`run(true)`) waits for `answered`, the daemon's first answer; a command's request is read at once.
+ */
+export function watchPreparations(home: string, run: (startup: boolean) => Promise<void>, answered: Promise<void> = Promise.resolve()): () => void {
   let watcher: FSWatcher | undefined;
   let pending = false;
   let running = false;
-  async function drain(startup: boolean): Promise<void> {
+  let startOwed = false;
+  let stopped = false;
+  async function drain(): Promise<void> {
     if (running) {
       pending = true;
       return;
@@ -61,19 +66,24 @@ export function watchPreparations(home: string, run: (startup: boolean) => Promi
     running = true;
     do {
       pending = false;
+      const startup = startOwed;
+      startOwed = false;
       await run(startup).catch(report);
-      startup = false;
     } while (pending);
     running = false;
   }
   try {
-    watcher = watch(requests(home), { persistent: false }, () => void drain(false));
+    watcher = watch(requests(home), { persistent: false }, () => void drain());
     watcher.on("error", report);
   } catch (error) {
     report(error);
   }
-  void drain(true);
+  void answered.then(() => {
+    startOwed = !stopped;
+    if (startOwed) void drain();
+  });
   return () => {
+    stopped = true;
     watcher?.close();
     pending = false;
   };
