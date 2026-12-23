@@ -117,6 +117,32 @@ describe("readGitBlobIds", () => {
     await expect(readGitBlobIds(root, ["HEAD:./a.py"])).resolves.toEqual(new Map());
   });
 
+  it("reads a part's answers whole when Git's output reaches it cut inside a line and inside a character of a path", async () => {
+    const root = await repository({ "a.py": "1\n", "b.py": "2\n" });
+    // `é.py` is missing, so Git's answer repeats its two-byte `é`. The output reaches the read in three pieces: the first
+    // ends inside `é`, the second holds two newlines and ends inside b.py's line.
+    const output = Buffer.from(`HEAD:./é.py missing\n${blobId("1\n")} blob\n${blobId("2\n")} blob\n`);
+    const cuts = [0, output.indexOf("é") + 1, output.length - 4, output.length];
+    vi.mocked(spawn).mockImplementation((git, args, options) => {
+      if (!args.some(arg => arg.startsWith("--batch-check"))) return actualChildProcess.spawn(git, args, options);
+      vi.mocked(spawn).mockImplementation(actualChildProcess.spawn);
+      const child = actualChildProcess.spawn(git, args, options);
+      const stdout = child.stdout!;
+      const emit = stdout.emit.bind(stdout);
+      const came: Buffer[] = [];
+      vi.spyOn(stdout, "emit").mockImplementation((event: string | symbol, ...rest: unknown[]) => {
+        if (event !== "data") return emit(event, ...rest);
+        came.push(rest[0] as Buffer);
+        const all = Buffer.concat(came);
+        if (all.length === output.length) cuts.slice(1).forEach((end, index) => emit("data", all.subarray(cuts[index], end)));
+        return true;
+      });
+      return child;
+    });
+    await expect(readGitBlobIds(root, ["HEAD:./é.py", "HEAD:./a.py", "HEAD:./b.py"]))
+      .resolves.toEqual(new Map([["HEAD:./a.py", blobId("1\n")], ["HEAD:./b.py", blobId("2\n")]]));
+  });
+
   it("keeps the ids Git named before it stopped", async () => {
     const root = await repository({ "a.py": "1\n" });
     // Asked from the Git folder, Git answers the first and stops at the second: `./` names a path in a working tree.

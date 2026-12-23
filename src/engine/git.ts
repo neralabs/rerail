@@ -2044,12 +2044,17 @@ async function askInParts(cwd: string, parts: BatchCheckParts, options: GitReadO
   asked.end();
 }
 
-/** {@link askInParts}'s side of the conversation: the part Git is answering, and the answers that came for it. */
+/**
+ * {@link askInParts}'s side of the conversation: the part Git is answering, and the chunks of its answers so far. Git
+ * answers each question with one line, and a part is written only once the part before is answered, so no chunk holds
+ * two parts' answers: the chunks are kept as they came, their newlines counted, and the part's lines decoded and split
+ * once all of them came.
+ */
 class PartsAsked {
   readonly #parts: BatchCheckParts;
-  readonly #read = lineReader(line => this.#answer(line));
   #part: readonly string[] | undefined;
-  #answers: string[] = [];
+  #chunks: Buffer[] = [];
+  #lines = 0;
   #stdin: Writable | undefined;
 
   constructor(parts: BatchCheckParts) {
@@ -2069,22 +2074,26 @@ class PartsAsked {
   }
 
   read(chunk: Buffer): void {
-    this.#read(chunk);
+    if (this.#part === undefined) return;
+    this.#chunks.push(chunk);
+    for (let at = chunk.indexOf(0x0a); at !== -1; at = chunk.indexOf(0x0a, at + 1)) this.#lines += 1;
+    if (this.#lines < this.#part.length) return;
+    this.#part = nextPart(this.#parts, this.#answers());
+    this.#write();
   }
 
   /** Hands a part Git did not finish the answers that came for it, and closes the questions. */
   end(): void {
-    if (this.#answers.length > 0) this.#parts.next(this.#answers);
+    this.#parts.next(this.#answers());
     this.#parts.return();
   }
 
-  #answer(line: string): void {
-    if (this.#part === undefined) return;
-    this.#answers.push(line);
-    if (this.#answers.length < this.#part.length) return;
-    this.#part = nextPart(this.#parts, this.#answers);
-    this.#answers = [];
-    this.#write();
+  /** The whole lines of the chunks kept, without their newlines (a line Git was cut off in is left out); the chunks go. */
+  #answers(): string[] {
+    const lines = Buffer.concat(this.#chunks).toString("utf8").split("\n").slice(0, this.#lines);
+    this.#chunks = [];
+    this.#lines = 0;
+    return lines;
   }
 
   /** Writes the part to be answered, or ends the input once none is left. A write to a Git that has exited fails unseen ({@link streamGit}). */
@@ -2098,20 +2107,6 @@ class PartsAsked {
 function nextPart(parts: BatchCheckParts, answers: readonly string[]): readonly string[] | undefined {
   const next = parts.next(answers);
   return next.done === true ? undefined : next.value;
-}
-
-/** Hands `onLine` each whole line of the chunks it is given, without its newline, decoded once whole. */
-function lineReader(onLine: (line: string) => void): (chunk: Buffer) => void {
-  let rest: Buffer = Buffer.alloc(0);
-  return chunk => {
-    const bytes = rest.length === 0 ? chunk : Buffer.concat([rest, chunk]);
-    let start = 0;
-    for (let end = bytes.indexOf(0x0a); end !== -1; end = bytes.indexOf(0x0a, start)) {
-      onLine(bytes.toString("utf8", start, end));
-      start = end + 1;
-    }
-    rest = bytes.subarray(start);
-  };
 }
 
 /** How long a read waits for Git's output to close once the Git it ended has exited. */
