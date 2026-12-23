@@ -462,7 +462,9 @@ export class OwedEdits {
   readonly #latest = new Map<string, number>();
   // not checkout-keyed: files of this record's one checkout, as in #latest.
   readonly #bases = new Map<string, OwedReport>();
-  readonly #recovering = new WeakSet<Gathered>();
+  /** Per file, the revision its owed check was last tried again at: a second miss at that revision waits for the turn's end. */
+  // not checkout-keyed: files of this record's one checkout, as in #latest.
+  readonly #recovering = new Map<string, number>();
   /** Files a reading of the rules released from a hold: their next check runs the rules unchanged by then (`holds`). */
   readonly #released = new WeakSet<Gathered>();
   // not checkout-keyed: files of this record's one checkout, as in #latest.
@@ -690,6 +692,7 @@ export class OwedEdits {
     for (const file of files) {
       this.#bases.delete(fileKey(file));
       this.#pending.delete(fileKey(file));
+      this.#recovering.delete(fileKey(file));
     }
   }
 
@@ -702,18 +705,27 @@ export class OwedEdits {
     return { status, violations: [], failures };
   }
 
-  /** A fresh worker can recover a failed check. If it fails too, wait for turn end rather than starting
-   * workers in a loop. A queue wait consumed no worker. Neither retry extends the first attempt's promise. */
+  /**
+   * A check of `files` that failed or missed its turn is tried again at once: a fresh worker can recover a failed check,
+   * and a queue wait used none. One already tried again at its revision that fails or misses again waits for the
+   * turn's end (`turnEnded`), so no check runs in a loop while its cause stays. Neither retry extends the first
+   * attempt's promise.
+   */
   missed(files: readonly Gathered[], reason: "waited" | "failed", run: Retry): Promise<void> | undefined {
+    return this.#tryAgain(files, reason, run, true);
+  }
+
+  /** Starts `run` for each of `files` that may run now (with `once`, one not tried again at its revision); parks the rest. */
+  #tryAgain(files: readonly Gathered[], reason: "waited" | "failed", run: Retry, once: boolean): Promise<void> | undefined {
     const ready: Gathered[] = [];
     for (const file of this.current(files)) {
-      const candidate = file.projectOnRead ? file : this.#retryFile(file, reason);
+      const key = fileKey(file);
+      const candidate = once && this.#recovering.get(key) === file.revision ? undefined : this.#retryFile(file, reason);
       if (candidate === undefined) {
-        this.#pending.set(fileKey(file), { ...this.#pending.get(fileKey(file)), file, run, rulesRead: undefined });
+        this.#pending.set(key, { ...this.#pending.get(key), file, run, rulesRead: undefined });
       } else {
-        this.#recovering.add(file);
-        this.#recovering.add(candidate);
-        this.#pending.delete(fileKey(file));
+        this.#recovering.set(key, file.revision);
+        this.#pending.delete(key);
         ready.push(candidate);
       }
     }
@@ -721,7 +733,7 @@ export class OwedEdits {
   }
 
   #retryFile(file: Gathered, reason: "waited" | "failed"): Gathered | undefined {
-    if (reason === "failed" && this.#recovering.has(file)) return undefined;
+    if (file.projectOnRead) return file;
     if (reason === "waited" && this.#allowDiskProjection) return survivingDisk(this.#root, file);
     return asWritten(this.#root, file) ? file : undefined;
   }
@@ -762,13 +774,26 @@ export class OwedEdits {
   rulesChanged(version: string): void {
     const due = [...this.#pending.values()].filter(item => item.rulesRead !== undefined && (item.rulesRead !== version || !this.#released.has(item.file)));
     for (const item of due) this.#released.add(item.file);
-    void this.#checkAgain(due);
+    void this.#checkAgain(due, false);
     void this.#recoverDropped();
   }
 
+  /**
+   * An event of the session, where the native checks look for what they owe: each owed file not yet tried again at its
+   * revision is checked now, and one that was waits for the turn's end. A dropped steer is looked for too.
+   */
+  event(): Promise<void> | undefined {
+    return this.#owedNow(true);
+  }
+
+  /** The agent's turn ended: every owed file is checked again, and a dropped steer is looked for. */
   turnEnded(): Promise<void> | undefined {
+    return this.#owedNow(false);
+  }
+
+  #owedNow(once: boolean): Promise<void> | undefined {
     const started: Promise<void>[] = [];
-    const pending = this.#checkAgain([...this.#pending.values()].filter(item => item.rulesRead === undefined));
+    const pending = this.#checkAgain([...this.#pending.values()].filter(item => item.rulesRead === undefined), once);
     if (pending !== undefined) started.push(pending);
     const recovered = this.#recoverDropped();
     if (recovered !== undefined) started.push(recovered);
@@ -792,13 +817,13 @@ export class OwedEdits {
       this.#latest.set(path, now);
       due.push({ file: { ...sent.file, revision: now }, run: sent.run, rulesRead: undefined });
     }
-    return this.#checkAgain(due);
+    return this.#checkAgain(due, false);
   }
 
-  #checkAgain(due: readonly Pending[]): Promise<void> | undefined {
+  #checkAgain(due: readonly Pending[], once: boolean): Promise<void> | undefined {
     const started: Promise<void>[] = [];
     for (const [run, pending] of Map.groupBy(due, item => item.run)) {
-      const ran = this.missed(pending.map(item => item.file), "waited", run);
+      const ran = this.#tryAgain(pending.map(item => item.file), "waited", run, once);
       if (ran !== undefined) started.push(ran);
     }
     if (started.length === 0) return undefined;
@@ -811,6 +836,7 @@ export class OwedEdits {
     this.#bases.clear();
     this.#pending.clear();
     this.#sent.clear();
+    this.#recovering.clear();
   }
 }
 

@@ -1177,7 +1177,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
 
   #retryOwed(): void {
     try {
-      this.#owed.turnEnded();
+      this.#owed.event();
     } catch (error) {
       this.#readFailures.set("catalog", failure("catalog", "adapter-error", errorMessage(error), undefined, "evaluate"));
     }

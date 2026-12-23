@@ -224,6 +224,33 @@ describe("a session's .rerail runs after its edits", () => {
     }
   });
 
+  it("checks an edit whose run keeps missing its turn once more at once, then only at the turn's end, and steers it once", async () => {
+    vi.useFakeTimers();
+    const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
+    const { runs, finished, steers, write, slots, edits } = session([assert]);
+    const held = Promise.withResolvers<void>();
+    void slots.take(() => held.promise);
+    try {
+      write(1, written("a.py"));
+      await vi.advanceTimersByTimeAsync(1);
+      for (let wait = 0; wait < 4; wait += 1) await vi.advanceTimersByTimeAsync(30_010);
+      edits.turnEnded();
+      await vi.advanceTimersByTimeAsync(30_010);
+      expect(finished.map(result => result.failures?.map(failure => failure.code))).toEqual([["budget-exceeded"], ["budget-exceeded"], ["budget-exceeded"]]);
+      held.resolve();
+      edits.turnEnded();
+      await vi.advanceTimersByTimeAsync(1);
+      runs.at(-1)!.end(completed([finding("rr-sample-assert", "a.py", 0, 0, 5)]));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(runs).toHaveLength(1);
+      expect(steers.map(s => s.metadata?.revision)).toEqual([1]);
+    } finally {
+      held.resolve();
+      edits.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("reports the oldest unchecked lines only at the newest revision when a write overtakes a retry", async () => {
     vi.useFakeTimers();
     const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);

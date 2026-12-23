@@ -95,6 +95,36 @@ it.each([
   }
 });
 
+it("checks an edit whose check always throws once more at the next event, then only at the turn's end", async () => {
+  const root = await realpath(await temporaryDirectory());
+  const generatedText = "a = NEEDLE\n";
+  await writeFile(join(root, "a.py"), generatedText);
+  const ended: string[] = [];
+  const enforcer = new NativeCodeRuleEnforcer(needleCatalog(), {
+    workspaceRoot: root, scope: "ai-output", mode: "steer",
+    audits: { start: input => input.paths.join(","), finish(id, result) { ended.push(`${id} ${result.status}`); }, progress() {}, interrupt() {} },
+    steerDelivery: { requestSteer: async () => {} },
+  });
+  try {
+    await enforcer.openWorkspace("throws");
+    vi.spyOn(loadNativeBinding().CodeRuleDslWorkspace.prototype, "tryApply").mockImplementation(() => { throw new Error("evaluation failed"); });
+    await enforcer.auditGeneratedEdits("throws", {
+      revision: 1, checkpoints: ["edit"], edits: [{ path: "a.py", language: "python", previousText: "a = 1\n", generatedText }],
+    });
+    await enforcer.settleGeneratedEdits();
+    for (let event = 0; event < 3; event += 1) {
+      enforcer.refreshCodeRules();
+      await enforcer.settleGeneratedEdits();
+    }
+    enforcer.turnEnded();
+    await enforcer.settleGeneratedEdits();
+    expect(ended).toEqual(["a.py failed", "a.py failed", "a.py failed"]);
+  } finally {
+    vi.restoreAllMocks();
+    await enforcer.close();
+  }
+});
+
 it.each([
   { failure: "check", scope: "ai-output", lines: [2] },
   { failure: "send", scope: "ai-output", lines: [2] },
