@@ -190,13 +190,16 @@ describe("RerailLocalChecks", () => {
     }
   });
 
-  it.each<[string, (local: RerailLocalChecks) => Promise<void>, number, (policies: number) => boolean, string | undefined]>([
-    ["an edit's check, a worker holding it", local => local.check([{ path: "a.ts", language: "typescript", generatedText: "const x = 1;\n", previousText: "" }], 1, "ai-output", "steer", "session"), 128, () => true, undefined],
-    ["an opening, a worker holding it", local => local.warm(), 128, () => true, undefined],
-    ["an edit's check of a small program", local => local.check([{ path: "a.ts", language: "typescript", generatedText: "const x = 1;\n", previousText: "" }], 1, "ai-output", "steer", "session"), 1, () => false, undefined],
+  const tsEdit = (local: RerailLocalChecks): Promise<void> => local.check([{ path: "a.ts", language: "typescript", generatedText: "const x = 1;\n", previousText: "" }], 1, "ai-output", "steer", "session");
+  // Another session's opening asked for the build (no command), or the daemon's start did ({}), whose child gives way.
+  it.each<[string, (local: RerailLocalChecks) => Promise<void>, number, (policies: number) => boolean, string | undefined, programs.CommandPreparation | undefined]>([
+    ["an edit's check, a worker holding it", tsEdit, 128, () => true, undefined, undefined],
+    ["an opening, a worker holding it", local => local.warm(), 128, () => true, undefined, undefined],
+    ["an edit's check of a small program", tsEdit, 1, () => false, undefined, undefined],
     // An earlier edit, behind another program's build, ran the pack in two halves: a worker holds each half.
-    ["an edit's check of an installed pack, workers holding its halves", local => local.check([{ path: "a.ts", language: "typescript", generatedText: "const x = 1;\n", previousText: "" }], 1, "ai-output", "steer", "session"), 252, policies => policies === 126, "typescript"],
-  ])("does not wait for the daemon's build of its own program: %s", async (_name, act, size, holds, pack) => {
+    ["an edit's check of an installed pack, workers holding its halves", tsEdit, 252, policies => policies === 126, "typescript", undefined],
+    ["an edit's check while the daemon's start builds its program below the daemon's priority", tsEdit, 128, () => false, undefined, {}],
+  ])("does not wait for the daemon's build of its own program: %s", async (_name, act, size, holds, pack, command) => {
     vi.mocked(programs.prepareLocalProgram).mockRestore();
     const root = tempDir("rr-local-held-");
     const ruleDir = tempDir("rr-local-held-rules-");
@@ -215,7 +218,8 @@ describe("RerailLocalChecks", () => {
       const rule = makeRule(ruleDir, `no-bad-ts-${index}`, ["**/*.ts"], "typescript");
       return { ...rule, provenance: { ...rule.provenance, source } };
     });
-    const build = programs.prepareLocalProgram(defaultRerailHome(), programs.groupProgram(root, rules), {});
+    const build = programs.prepareLocalProgram(defaultRerailHome(), programs.groupProgram(root, rules), command);
+    await vi.waitFor(() => expect(childProcess.runChild).toHaveBeenCalled());
     const ran: (readonly string[])[] = [];
     const pool = {
       canDivide: pack !== undefined,
@@ -264,8 +268,8 @@ describe("RerailLocalChecks", () => {
       const rule = makeRule(ruleDir, `python-${index}`, ["**/*.py"], "python");
       return { ...rule, provenance: { ...rule.provenance, source } };
     });
-    // The daemon builds the pack's defaults, the program this checkout runs, as large as the Python pack.
-    const build = programs.prepareLocalProgram(defaultRerailHome(), programs.localProgram(rules, programs.groupName("", "python")), { pack: "python" });
+    // Another session's opening builds the program this checkout runs, as large as the Python pack, at the daemon's priority.
+    const build = programs.prepareLocalProgram(defaultRerailHome(), programs.localProgram(rules, programs.groupName("", "python")));
     const ran: number[] = [];
     const pool = {
       canDivide: true,

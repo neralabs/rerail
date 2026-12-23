@@ -185,15 +185,19 @@ it("keeps one group's refused program refused while another group's program is s
   }
 });
 
-it("prepares under the full run's deadline, neither the description's nor the file check's, below the daemon's priority", async () => {
+it.each<[string, (home: string) => Promise<unknown>, boolean]>([
+  ["a command's request, below the daemon's priority", home => prepareLocalProgram(home, large, {}), true],
+  ["a session's ask, at the daemon's priority", home => prepareLocalProgram(home, large), false],
+  ["a command's request a session asks for before its child starts", home => Promise.all([prepareLocalProgram(home, large, {}), prepareLocalProgram(home, large)]), false],
+])("prepares under the full run's deadline, neither the description's nor the file check's: %s", async (_name, ask, givesWay) => {
   const home = mkdtempSync(join(tmpdir(), "rr-deadline-"));
   vi.spyOn(checks, "engineBuild").mockReturnValue("engine");
   vi.stubEnv("RERAIL_RR_DESCRIBE_DEADLINE_MS", "1");
   vi.stubEnv("RERAIL_RR_DEADLINE_MS", "1");
   const child = vi.spyOn(childProcess, "runChild").mockResolvedValue({ status: "completed", value: true, wallMs: 1, peakRssBytes: 0 });
   try {
-    await prepareLocalProgram(home, large);
-    expect(child.mock.calls.map(([, options]) => [options.budgets?.deadlineMs, options.budgets?.givesWay])).toEqual([[10 * 60_000, true]]);
+    await ask(home);
+    expect(child.mock.calls.map(([, options]) => [options.budgets?.deadlineMs, options.budgets?.givesWay])).toEqual([[10 * 60_000, givesWay]]);
   } finally {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();

@@ -110,30 +110,55 @@ export function checkGroups(home: string, rules: RerailRuleEntry[], canDivide = 
   return parts(home, key, rules);
 }
 
-/** Recheck all inputs after the last child exits. An update may have changed either half during the build. */
+// not checkout-keyed: per Rerail home, the programs in line that a session's opening or edit asked for; each build's own
+// `finally` ends its entry.
+const asked = new Map<string, Set<string>>();
+
+// not checkout-keyed: per Rerail home, the programs whose build's child runs below the daemon's priority; each build's
+// own `finally` ends its entry.
+const yielding = new Map<string, Set<string>>();
+
+function keyed(sets: Map<string, Set<string>>, home: string): Set<string> {
+  const known = sets.get(home) ?? new Set<string>();
+  sets.set(home, known);
+  return known;
+}
+
+function unkeyed(sets: Map<string, Set<string>>, home: string, key: string): void {
+  sets.get(home)?.delete(key);
+  if (sets.get(home)?.size === 0) sets.delete(home);
+}
+
+/**
+ * Recheck all inputs after the last child exits. An update may have changed either half during the build. A build no
+ * session has asked for by the time its child starts gives way to the sessions (`buildYields`); one a session's opening
+ * or edit asked for runs at the daemon's priority.
+ */
 async function build(home: string, key: string, program: LocalProgram, pack: string | undefined): Promise<void> {
   if (stored(home, key, program)) return;
-  await stageProgram(home, program, async stage => {
+  const givesWay = asked.get(home)?.has(key) !== true;
+  if (givesWay) keyed(yielding, home).add(key);
+  await stageProgram(home, program, givesWay, async stage => {
     if (unchangedRules([{ id: key, files: program.files! }]).failures.length !== 0) return;
     await publishImage(home, key, stage, { pack, used: usedPrograms(home) });
   });
 }
 
 /** Consume the closed store before the child's scratch directory goes away. */
-async function stageProgram(home: string, program: LocalProgram, consume: (stage: string) => Promise<void>): Promise<void> {
+async function stageProgram(home: string, program: LocalProgram, givesWay: boolean, consume: (stage: string) => Promise<void>): Promise<void> {
   const policies = [...program.policies];
   const samples = programSamples(program.rules ?? []).all;
   const outcome = await runChild(out => ({ kind: "prepare", policies, options: program.options, samples, out }),
-    { cwd: home, budgets: preparationBudgets() }, async (directory, ended) => {
+    { cwd: home, budgets: preparationBudgets(givesWay) }, async (directory, ended) => {
       if (!prepared(ended)) return;
       const stage = join(directory, "image");
-      await sealOrSplit(home, stage, program.rules ?? []);
+      await sealOrSplit(home, stage, program.rules ?? [], givesWay);
       await consume(stage);
     });
   if (!prepared(outcome)) throw new Error(notPrepared(outcome));
 }
 
-async function sealOrSplit(home: string, stage: string, rules: readonly LocalRule[]): Promise<void> {
+async function sealOrSplit(home: string, stage: string, rules: readonly LocalRule[], givesWay: boolean): Promise<void> {
   try {
     return await sealImage(stage);
   } catch (error) {
@@ -143,7 +168,7 @@ async function sealOrSplit(home: string, stage: string, rules: readonly LocalRul
   await removeScratch(stage);
   await mkdir(stage, { mode: 0o700 });
   for (const [side, half] of halves(rules).entries()) {
-    await stageProgram(home, localProgram(half), part => stageHalf(stage, side, part));
+    await stageProgram(home, localProgram(half), givesWay, part => stageHalf(stage, side, part));
   }
 }
 
@@ -202,13 +227,16 @@ export function preparationWaitMs(): number {
   return preparationBudgets().deadlineMs;
 }
 
-/** `command`: a command's preparation; a session's opening gives none. */
+/** `command`: a command's preparation, the daemon's start's included; a session's opening or edit gives none. */
 export async function prepareLocalProgram(home: string, program: LocalProgram, command?: CommandPreparation): Promise<boolean> {
-  if (program.policies.length === 0) return false;
-  const key = programKey(program);
+  const key = program.policies.length === 0 ? undefined : programKey(program);
   if (key === undefined) return false;
-  const known = knownOutcome(home, key, program);
-  if (known !== undefined) return known;
+  return knownOutcome(home, key, program) ?? inLine(home, key, program, command);
+}
+
+/** The build of `program` in the home's line, joined where it is there, else put at the line's end. */
+function inLine(home: string, key: string, program: LocalProgram, command: CommandPreparation | undefined): Promise<boolean> {
+  if (command === undefined) keyed(asked, home).add(key);
   const builds = preparing.get(home) ?? new Map<string, Promise<boolean>>();
   const existing = builds.get(key);
   if (existing) return existing;
@@ -216,10 +244,21 @@ export async function prepareLocalProgram(home: string, program: LocalProgram, c
   const result = Promise.all(builds.values()).then(() => publish(home, key, program, command)).finally(() => {
     builds.delete(key);
     if (builds.size === 0) preparing.delete(home);
+    unkeyed(asked, home, key);
+    unkeyed(yielding, home, key);
   });
   builds.set(key, result);
   preparing.set(home, builds);
   return result;
+}
+
+/**
+ * Whether `program`'s build runs now below the daemon's priority: its child started before any session asked for it.
+ * Under load such a child gets little of a core, so a session's worker prepares its own copy rather than wait for it.
+ */
+export function buildYields(home: string, program: LocalProgram): boolean {
+  const key = programKey(program);
+  return key !== undefined && yielding.get(home)?.has(key) === true;
 }
 
 /**
