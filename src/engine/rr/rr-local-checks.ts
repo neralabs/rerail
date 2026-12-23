@@ -15,7 +15,7 @@ import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit
 import { asWritten, reportScope, type Gathered } from "./rr-edit-runs.js";
 import type { RrLocalOutcome, RrLocalPool } from "./rr-local-pool.js";
 import { defaultRerailHome } from "../storage/rerail-home.js";
-import { buildingOther, checkGroups, groupProgram, localGroups, localProgram, prepareLocalProgram, useProgram } from "./programs/rr-pack-program.js";
+import { buildingOther, checkGroups, groupProgram, largeProgram, localGroups, localProgram, prepareLocalProgram, useProgram } from "./programs/rr-pack-program.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { insideAny, takes } from "./rr-rule-scope.js";
@@ -191,7 +191,9 @@ export class RerailLocalChecks {
     const home = defaultRerailHome();
     this.#programs.push(useProgram(home, program));
     const build = prepareLocalProgram(home, program);
-    if (!this.#held(group)) await build;
+    // A small program's worker compiles it itself, so the opening waits for no preparation of it, nor for the line of
+    // other packs' preparations its own stands in.
+    if (largeProgram(group) && !this.#held(group)) await build;
     // Measure every program for the first hook's wait, stored or not, so a quick pack's first edit is waited for in
     // its own hook. A worker that finds no stored program prepares its own copy, which the edit then runs in.
     for (const { key, rules } of checkGroups(home, group)) {
@@ -256,12 +258,12 @@ export class RerailLocalChecks {
    * The shared build of `group`'s program (`prepareLocalProgram`: joined where it runs, started where the line is
    * empty), for an edit to wait for. Behind another program's build the edit does not wait, as the daemon prepares one
    * program at a time: its own build stays in line for later sessions, and its worker prepares a copy now. Nor where
-   * a worker holds the program (`#held`).
+   * a worker holds the program (`#held`), nor for a small program (`largeProgram`), which its worker compiles itself.
    */
   #shared(home: string, group: readonly RerailRuleEntry[]): Promise<boolean> | undefined {
     const program = groupProgram(this.#host.workspaceRoot, group);
     const build = prepareLocalProgram(home, program);
-    return buildingOther(home, program) || this.#held(group) ? undefined : build;
+    return !largeProgram(group) || buildingOther(home, program) || this.#held(group) ? undefined : build;
   }
 
   /**

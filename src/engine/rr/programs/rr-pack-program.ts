@@ -91,9 +91,14 @@ function stored(home: string, key: string, program: LocalProgram): boolean {
   return parts(home, key, [...program.rules ?? []]).every(part => hasImage(home, part.key));
 }
 
+/** A large program, of 128 rules or more. A smaller one its worker compiles itself, as before packs were prepared. */
+export function largeProgram(rules: readonly unknown[]): boolean {
+  return rules.length >= 128;
+}
+
 /** Keep small packs on one worker. For a large cold pack, give each worker at least 64 rules to amortize its start. */
 function divideCold(home: string, key: string, rules: RerailRuleEntry[]): boolean {
-  return rules.length >= 128 && wholePackGroup(rules) && !hasImage(home, key) && !splitImage(home, key);
+  return largeProgram(rules) && wholePackGroup(rules) && !hasImage(home, key) && !splitImage(home, key);
 }
 
 export function checkGroups(home: string, rules: RerailRuleEntry[], canDivide = false): { rules: RerailRuleEntry[]; key: string | null }[] {
