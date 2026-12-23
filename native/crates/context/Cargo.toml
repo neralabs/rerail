@@ -13,7 +13,7 @@ parking_lot = { version = "0.12", features = ["arc_lock"] }
 rayon = "=1.12.0"
 # The patched one (the workspace's `[patch.crates-io]`): a job carries its maker's run (`set_job_carrier`).
 rayon-core = "=1.13.0"
-rustc-hash = "=2.1.4"
+rustc-hash = "=2.1.5"
 
 # The profile's CPU sampler reads each thread's CPU clock (`work`).
 [target.'cfg(unix)'.dependencies]

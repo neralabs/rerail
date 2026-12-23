@@ -149,7 +149,7 @@ fallible-iterator = "0.3"
 ruff_python_parser = "=0.0.10"
 ruff_python_ast = "=0.0.10"
 ruff_text_size = "=0.0.10"
-rustc-hash = "=2.1.4"
+rustc-hash = "=2.1.5"
 serde_json = "1.0"
 serde_yaml_ng = "=0.10.0"
 # Git blob ids, for run artifacts' input digests (`corpus::inputs`, data-layer/RUN-FACTS.md section 4).
