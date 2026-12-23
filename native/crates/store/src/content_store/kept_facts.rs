@@ -876,8 +876,8 @@ fn rows_of<'a>(what: &'a KeptWhat) -> (PutRows<'a>, Option<std::borrow::Cow<'a, 
 /// relation's live rows in its block, a picked put's in its source or block; atom columns (`types` `s`) mapped as they
 /// are read through `map` (a forked process's ids to the store's, `Mapped`). Nothing is gathered into columns or the
 /// writer's scratch first: that was a second copy of every kept row, at eight bytes a value (blocks are never copied,
-/// decision 0353).
-fn put_rows(w: &mut KeptW, meta: Meta, p: &KeptPut, map: Option<MapIds>, path: &Path) -> StoreResult<()> {
+/// decision 0353). An I/O error names `file`, the file `w` writes.
+fn put_rows(w: &mut KeptW, meta: Meta, p: &KeptPut, map: Option<MapIds>, file: &Path) -> StoreResult<()> {
     // A relation's rows in the order their writers recorded (`laid_of`), else sorted on one column (decision 0678
     // step 8); picked rows in their own order (`KeptPicked::order`).
     // A relation of its own's live rows are a set (its dead bits cover the duplicates it dropped): none compared to
@@ -903,7 +903,7 @@ fn put_rows(w: &mut KeptW, meta: Meta, p: &KeptPut, map: Option<MapIds>, path: &
     // `RERAIL_KEPT_PUT_TRACE`: each put's relation, its values and the time its rows took to pack and write.
     let traced = rerail_prof::code_rule_dsl::logic::profile::setting(|| std::env::var_os("RERAIL_KEPT_PUT_TRACE").is_some()).then(std::time::Instant::now);
     let (rows_in, arity) = (rows.n() as u64, rows.arity() as u32);
-    let put = w.put_rows(meta, rows, levels.as_deref(), given, laid.as_ref()).map_err(StoreError::io("write", path))?;
+    let put = w.put_rows(meta, rows, levels.as_deref(), given, laid.as_ref()).map_err(StoreError::io("write", file))?;
     if let Some((path, kind, sealed, sealed_bytes, chunks, shape)) = spike {
         use std::io::Write;
         let [dec, r, d, pl, place] = put.ticks;

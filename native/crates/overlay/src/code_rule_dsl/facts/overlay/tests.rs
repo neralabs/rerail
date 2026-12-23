@@ -66,7 +66,8 @@ fn a_spill_folder_that_cannot_be_made_is_named() {
     assert_eq!(error.to_string(), format!("content store I/O error: make folder {}: {made}", spill.display()));
 }
 
-/// A spilled layer whose file the writer removed after a reader saw the layer reads as no layer: SQLite holds its rows.
+/// A spilled layer whose file is not there, as after the writer removes it once a reader saw the layer, reads as no
+/// layer: SQLite holds its rows.
 #[test]
 fn a_spilled_layer_removed_under_a_reader_is_no_layer() {
     let (store, spill) = store("removed");
