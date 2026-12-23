@@ -200,17 +200,16 @@ describe("gitHeldAtTips", () => {
     const same = "commit refs/heads/t6\ncommitter Rerail <rerail@local> 1 +0000\ndata 0\nfrom :1\n\n";
     execFileSync("git", ["fast-import", "--quiet"], { cwd: root, input: held + own.join("") + file + same });
     const tips = await gitBranchTips(root);
-    // Each distinct tree of the tips, then the tree of src/ each names in turn: the first commit has no src/, and t5's
-    // src is a file.
+    // A tree at a time: each distinct tree of the tips, then the tree of src/ it names; the first commit has no src/,
+    // and t5's src is a file.
     const roots = [...new Set(tips.map(({ tree }) => tree!))];
-    const folders = roots.map(tree => git(root, "ls-tree", tree, "src").split(/\s/u)).filter(([, type]) => type === "tree").map(([, , id]) => id!);
-    const trees = [...roots.map(tree => `${tree}:./`), ...folders];
+    const trees = roots.flatMap(tree => [`${tree}:./`, ...git(root, "ls-tree", tree, "src").split(/\s/u).filter((_, at, [, type]) => at === 2 && type === "tree")]);
     const files = Array.from({ length: 20 }, (_, index) => ({ path: `src/f${index}.py`, ids: [blobId(`${index}\n`)] }));
     // No tip holds the session's own file, as none holds the one its commit added in a new worktree.
     const mine = { path: "src/mine.py", ids: [blobId("mine\n")] };
-    expect(await asksGit(() => gitHeldAtTips(root, tips, [mine]))).toEqual({ given: [], questions: trees });
-    expect(await asksGit(() => gitHeldAtTips(root, tips, [mine, ...files]))).toEqual({ given: files, questions: trees });
-    expect(await asksGit(() => gitHeldAtTips(root, tips, [...files, mine]))).toEqual({ given: files, questions: trees });
+    expect(await asksGit(() => gitHeldAtTips(root, tips, [mine], { treesAtOnce: 1 }))).toEqual({ given: [], questions: trees });
+    expect(await asksGit(() => gitHeldAtTips(root, tips, [mine, ...files], { treesAtOnce: 1 }))).toEqual({ given: files, questions: trees });
+    expect(await asksGit(() => gitHeldAtTips(root, tips, [...files, mine], { treesAtOnce: 1 }))).toEqual({ given: files, questions: trees });
   });
 
   it("reads no tree once every file is held, however many trees the tips have", async () => {
