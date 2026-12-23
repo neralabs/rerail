@@ -360,15 +360,19 @@ describe("RerailLocalChecks", () => {
       steerTarget: { sessionId: "s1", delivery: { requestSteer: async () => undefined }, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
       nestedCheckouts: () => [], pool,
     });
-    const edit = (revision: number): Promise<void> => local.check([{ path: "a.py", language: "python", generatedText: "x = 1\n", previousText: "" }], revision, "ai-output", "steer", "session");
+    const write: CodeRuleEdit = { path: "a.py", language: "python", generatedText: "x = 1\n", previousText: "" };
+    const edit = (revision: number): Promise<void> => local.check([write], revision, "ai-output", "steer", "session");
     try {
       await edit(1);
       release.resolve();
       expect(await build).toBe(true);
       if (gone) workers[1]!.lost = "exited";
+      // The hook waits for the edit by the halves' measured times, while workers hold both.
+      const quick = local.quickWithin(1_000, [write]);
       runs.length = 0;
       await edit(2);
-      expect({ runs, builds: vi.mocked(childProcess.runChild).mock.calls.length }).toEqual({ runs: expected(126, programs.programKey(programs.localProgram(rules))!), builds: 1 });
+      const builds = vi.mocked(childProcess.runChild).mock.calls.length;
+      expect({ quick, runs, builds }).toEqual({ quick: !gone, runs: expected(126, programs.programKey(programs.localProgram(rules))!), builds: 1 });
     } finally {
       release.resolve();
       await local.close();
