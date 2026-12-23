@@ -158,7 +158,7 @@ export function describeDeadlineMs(environment: NodeJS.ProcessEnv = process.env)
 
 /**
  * Compiling a pack is a full program run, not a description or an edit. Keep the full run's safety cap. One that no
- * session has asked for runs beside the sessions, below their priority (`givesWay`).
+ * session waits for runs beside the sessions, below their priority (`givesWay`).
  */
 export function preparationBudgets(givesWay = true): RrBudgets {
   return { deadlineMs: DEADLINE_MS, ...childLimits(process.env, defaultThreads()), store: false, givesWay };
