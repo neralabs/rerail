@@ -215,6 +215,21 @@ describe("RerailLocalChecks", () => {
     expect(steers.map(s => [s?.revision, s?.scope])).toEqual(steered);
   });
 
+  // The session's steer of `assert x` drops as a tie of `assert t` takes the file to revision 2, before the checkout's
+  // rules are read again. The tie's warning, which reaches the session on its own, does not take that steer's place.
+  it("keeps the session's dropped steer, not a tie's taken after it, for the turn's end", async () => {
+    const { checks, edit, busy, release, steers, drops, worker } = busyChecks();
+    release();
+    await busy;
+    await checks.check([edit("a.py")], 1, "ai-output", "steer");
+    drops.drop(steers[0], 2);
+    const tied = edit("a.py", "assert x\n", "assert x\nassert t\n");
+    checks.adopt([tied], 2, "ai-output", "steer");
+    vi.spyOn(worker, "run").mockResolvedValueOnce(assertLines("a.py", tied.generatedText!));
+    await checks.turnEnded();
+    expect(steers.map(steer => [steer?.revision, steer?.generatedEdit?.violations.map(item => item.span?.startLine)])).toEqual([[1, [0]], [2, [0]]]);
+  });
+
   it("reports a line again at the file's next write when the runtime dropped its steer before it reached the agent", async () => {
     const { checks, edit, busy, release, results, steers, drops } = busyChecks();
     release();
