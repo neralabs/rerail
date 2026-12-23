@@ -156,46 +156,15 @@ function checkout(root: string, catalogs: CheckoutCatalogs, pool: RrLocalPool, o
   return { runs, edit };
 }
 
-it("waits for the daemon's preparation of the installed pack and reads it on the first edit", { timeout: PACK_RULE_TIMEOUT }, async () => {
-  const root = mkdtempSync(join(home, "checkout-"));
-  setUpTestRepository(root, { packs: ["python"] });
-  const catalogs = new CheckoutCatalogs();
-  const { pool } = workers(root);
-  const { runs, edit } = checkout(root, catalogs, pool, true);
-  const release = Promise.withResolvers<void>();
-  const child = childProcess.runChild;
-  vi.spyOn(checks, "engineBuild").mockReturnValue("not stored yet");
-  const [group] = activeLocalGroups(catalogs.catalog(root).snapshot().rerailRules);
-  let shared = 0;
-  vi.spyOn(childProcess, "runChild").mockImplementation(async (requestOf, ...rest) => {
-    if (requestOf("").kind === "prepare") {
-      shared += 1;
-      await release.promise;
-    }
-    return child(requestOf, ...rest);
-  });
-  const preparing = prepareLocalProgram(home, localProgram(group!), {});
-  const ask = programs.prepareLocalProgram;
-  const asked = Promise.withResolvers<void>();
-  vi.spyOn(programs, "prepareLocalProgram").mockImplementation(async (...args) => {
-    asked.resolve();
-    return await ask(...args);
-  });
-  const first = edit("first.py", source);
-  try {
-    // Hold the daemon's build until the edit has asked for its program, or has ended without it.
-    await Promise.race([asked.promise, first]);
-    release.resolve();
-    expect(await first).toEqual(expected);
-    // One preparation of the program: the daemon's, which the edit waited for, and none in a worker beside it.
-    expect([shared, compilingRuns(root)]).toEqual([1, 0]);
-  } finally {
-    release.resolve();
-    await Promise.allSettled([preparing, first]);
-    await runs.close();
-    catalogs.close();
+/**
+ * Store each program the opening of `root` asks for, as installation, a setting's change or an earlier session does
+ * before it: a small program nothing stored is its worker's to compile, and these cases read a stored one.
+ */
+async function storeOpening(rerailHome: string, root: string, catalogs: CheckoutCatalogs): Promise<void> {
+  for (const group of activeLocalGroups(catalogs.catalog(root).snapshot().rerailRules)) {
+    await prepareLocalProgram(rerailHome, programs.groupProgram(root, group), {});
   }
-});
+}
 
 it("returns from packs add before preparing and reads the daemon's program on the first edit", { timeout: PACK_RULE_TIMEOUT }, async () => {
   expect(storedAtInstall).toEqual([]);
@@ -261,6 +230,7 @@ it("reads the four JavaScript packs at their defaults without preparing a progra
   const { pool, reports } = workers(root);
   const { runs, edit } = checkout(root, catalogs, pool, true, ["eslint-no-debugger"]);
   try {
+    await storeOpening(jsHome, root, catalogs);
     await openBeforeEdit(runs, pool, root, reports);
     expect(await edit("bad.js", "debugger;\n")).toContain("eslint-no-debugger");
     expectStoredRead(reports());
@@ -327,6 +297,7 @@ it.each(["bad.py", "test_bad.py", "__init__.py", "bad.pyi", "reused.py", "config
         setUpTestRepository(other, { rerailRules: ["bandit-b307-eval", "ruff-pyi010-non-empty-stub-body"] });
         const first = checkout(other, catalogs, pool, true);
         try {
+          await storeOpening(home, other, catalogs);
           const opening = await openBeforeEdit(first.runs, pool, root, reports);
           expect(await first.edit("other.py", source)).toEqual(["bandit-b307-eval", "own-except"]);
           const editReports = reports();
@@ -337,8 +308,11 @@ it.each(["bad.py", "test_bad.py", "__init__.py", "bad.pyi", "reused.py", "config
         }
       }
       let opening: string[] = [];
-      if (name === "configured.py" || name === "upgraded.py") opening = await openBeforeEdit(runs, pool, root, reports);
-      else await runs.open();
+      if (name === "configured.py" || name === "upgraded.py") {
+        // A setting and an engine upgrade each make a new program, stored before the opening that reads it.
+        await storeOpening(home, root, catalogs);
+        opening = await openBeforeEdit(runs, pool, root, reports);
+      } else await runs.open();
       const findings = name === "configured.py" ? [...expected, "ruff-c901-complex-structure"].sort() : expected;
       expect(await edit(`app/${name}`, source)).toEqual(name.endsWith(".pyi") ? ["ruff-e722-bare-except", "ruff-pyi010-non-empty-stub-body"] : findings);
       // The opening measures the stored program, so the edit can find it already open in the worker.
