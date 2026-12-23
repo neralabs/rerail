@@ -5,8 +5,8 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { constants, getPriority, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PACKAGE_ROOT } from "../../../src/engine/package-root.js";
@@ -186,5 +186,28 @@ describe("the Node a .rerail child starts with", () => {
     } finally {
       process.execPath = execPath;
     }
+  });
+});
+
+describe("a .rerail child that gives way", () => {
+  it("runs below this process's priority: nice 19, or below normal on Windows, unless this process is lower", { timeout: 30_000 }, async () => {
+    const pidFile = join(root, "child.pid");
+    const preload = join(root, "report-pid.cjs");
+    writeFileSync(preload, `if (process.argv.some(arg => /rr-child\\.[jt]s$/u.test(arg))) { require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); `
+      + "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0); }\n");
+    vi.stubEnv("NODE_OPTIONS", [process.env.NODE_OPTIONS, `--require ${JSON.stringify(preload)}`].filter(Boolean).join(" "));
+    const stop = new AbortController();
+    const ran = runChild(() => ({ kind: "describe", paths: [] }), {
+      cwd: PACKAGE_ROOT,
+      budgets: { deadlineMs: 30_000, threads: 1, memoryBytes: 2 ** 31, store: false, givesWay: true },
+      signal: stop.signal,
+    });
+    await expect.poll(() => existsSync(pidFile), { timeout: 20_000 }).toBe(true);
+    // Read after runChild returned its promise, so after it set the child's priority.
+    const priority = getPriority(Number(readFileSync(pidFile, "utf8")));
+    stop.abort();
+    await ran;
+    const lower = process.platform === "win32" ? constants.priority.PRIORITY_BELOW_NORMAL : constants.priority.PRIORITY_LOW;
+    expect(priority).toBe(Math.max(getPriority(), lower));
   });
 });

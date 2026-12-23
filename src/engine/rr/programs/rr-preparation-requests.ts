@@ -26,9 +26,9 @@ export function requestPreparation(home: string, folder?: string): void {
 }
 
 /** Prepare defaults first so a checkout that uses them shares the installed pack's image. */
-async function selections(files: string[], startup: boolean): Promise<Set<string>> {
-  const folders = new Set<string>();
-  let installed = startup;
+async function selections(files: string[], checkouts: readonly string[]): Promise<Set<string>> {
+  const folders = new Set(checkouts);
+  let installed = false;
   for (const file of files) {
     const folder = await readFile(file, "utf8");
     if (folder === "") installed = true;
@@ -37,20 +37,28 @@ async function selections(files: string[], startup: boolean): Promise<Set<string
   return installed ? new Set(["", ...folders]) : folders;
 }
 
-/** A write during preparation gets a new name, so completing this batch cannot lose it. */
-export async function prepareRequests(home: string, prepare: (folder: string) => Promise<void>, startup = false): Promise<void> {
+/**
+ * A write during preparation gets a new name, so completing this batch cannot lose it. `checkouts`: folders prepared
+ * with the requests, as if each had asked.
+ */
+export async function prepareRequests(home: string, prepare: (folder: string) => Promise<void>, checkouts: readonly string[] = []): Promise<void> {
   const directory = requests(home);
   const files = (await readdir(directory)).filter(name => name.endsWith(".request")).map(name => join(directory, name));
-  for (const target of await selections(files, startup)) await prepare(target).catch(report);
+  for (const target of await selections(files, checkouts)) await prepare(target).catch(report);
   for (const file of files) await unlink(file);
 }
 
-/** Watch before the first read. Collapse notifications while a build runs into one more read, without polling at idle. */
-export function watchPreparations(home: string, run: (startup: boolean) => Promise<void>): () => void {
+/**
+ * Watch before the first read. Collapse notifications while a build runs into one more read, without polling at idle.
+ * The start's read (`run(true)`) waits for `answered`, the daemon's first answer; a command's request is read at once.
+ */
+export function watchPreparations(home: string, run: (startup: boolean) => Promise<void>, answered: Promise<void> = Promise.resolve()): () => void {
   let watcher: FSWatcher | undefined;
   let pending = false;
   let running = false;
-  async function drain(startup: boolean): Promise<void> {
+  let startOwed = false;
+  let stopped = false;
+  async function drain(): Promise<void> {
     if (running) {
       pending = true;
       return;
@@ -58,19 +66,24 @@ export function watchPreparations(home: string, run: (startup: boolean) => Promi
     running = true;
     do {
       pending = false;
+      const startup = startOwed;
+      startOwed = false;
       await run(startup).catch(report);
-      startup = false;
     } while (pending);
     running = false;
   }
   try {
-    watcher = watch(requests(home), { persistent: false }, () => void drain(false));
+    watcher = watch(requests(home), { persistent: false }, () => void drain());
     watcher.on("error", report);
   } catch (error) {
     report(error);
   }
-  void drain(true);
+  void answered.then(() => {
+    startOwed = !stopped;
+    if (startOwed) void drain();
+  });
   return () => {
+    stopped = true;
     watcher?.close();
     pending = false;
   };
