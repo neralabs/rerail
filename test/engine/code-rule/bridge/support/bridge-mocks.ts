@@ -55,16 +55,21 @@ export const asyncGitCalls = {
   before: undefined as ((args: readonly string[]) => void) | undefined,
 };
 
-/** The stdin of each `cat-file --batch-check` Rerail started without blocking, its writes counted ({@link batchCheckWrites}). */
-const batchCheckInputs: Array<{ readonly write: MockInstance<Writable["write"]>; readonly end: MockInstance<Writable["end"]> }> = [];
+/** The stdin of each `cat-file --batch` or `--batch-check` Rerail started without blocking, with its form, its writes counted ({@link batchWrites}). */
+const batchInputs: Array<{ readonly form: string; readonly write: MockInstance<Writable["write"]>; readonly end: MockInstance<Writable["end"]> }> = [];
 
-/** The questions of each write to a `cat-file --batch-check`'s stdin so far, one list a write, written as text or bytes, for the tests that bound what a walk asks. */
-export function batchCheckWrites(): string[][] {
-  return batchCheckInputs
-    .flatMap(({ write, end }) => [...write.mock.calls, ...end.mock.calls].map(([chunk]) => chunk as unknown))
-    .map(chunk => (chunk instanceof Uint8Array ? Buffer.from(chunk).toString("utf8") : chunk))
-    .filter((chunk): chunk is string => typeof chunk === "string" && chunk !== "")
-    .map(chunk => chunk.split("\n").slice(0, -1));
+/**
+ * Each `cat-file --batch` or `--batch-check` Rerail started so far: the argument that names its form, and the questions
+ * of each write to its stdin, one list a write, written as text or bytes, for the tests that bound what a walk asks.
+ */
+export function batchWrites(): Array<{ readonly form: string; readonly writes: string[][] }> {
+  return batchInputs.map(({ form, write, end }) => ({
+    form,
+    writes: [...write.mock.calls, ...end.mock.calls].map(([chunk]) => chunk as unknown)
+      .map(chunk => (chunk instanceof Uint8Array ? Buffer.from(chunk).toString("utf8") : chunk))
+      .filter((chunk): chunk is string => typeof chunk === "string" && chunk !== "")
+      .map(chunk => chunk.split("\n").slice(0, -1)),
+  }));
 }
 
 /**
@@ -208,9 +213,8 @@ export function mockChildProcess(actual: typeof ChildProcess) {
     const held = heldGit.reads;
     const child = spawn(...call);
     if (heldGit.reads < held) heldGit.started?.();
-    if (Array.isArray(call[1]) && (call[1] as readonly string[]).some(arg => arg.startsWith("--batch-check")) && child.stdin !== null) {
-      batchCheckInputs.push({ write: vi.spyOn(child.stdin, "write"), end: vi.spyOn(child.stdin, "end") });
-    }
+    const form = Array.isArray(call[1]) ? (call[1] as readonly string[]).find(arg => arg.startsWith("--batch")) : undefined;
+    if (form !== undefined && child.stdin !== null) batchInputs.push({ form, write: vi.spyOn(child.stdin, "write"), end: vi.spyOn(child.stdin, "end") });
     return child;
   };
   return { ...actual, spawn: spawnTold };
@@ -366,7 +370,7 @@ export function resetBridgeMocks(): void {
   heldGit.reads = 0;
   heldGit.started = undefined;
   asyncGitCalls.before = undefined;
-  batchCheckInputs.length = 0;
+  batchInputs.length = 0;
   readBuffers.watching = false;
   readBuffers.seen.clear();
 }

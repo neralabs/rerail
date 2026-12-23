@@ -4,9 +4,10 @@ import { existsSync, realpathSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, delimiter, join, win32 } from "node:path";
+import type { Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, type MockInstance, vi } from "vitest";
 
 vi.mock("node:child_process", { spy: true });
 vi.mock("../../src/engine/child-process.js", { spy: true });
@@ -33,15 +34,15 @@ function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", ["-c", "user.name=Rerail", "-c", "user.email=rerail@local", ...args], { cwd, encoding: "utf8" });
 }
 
-/** The id Git gives a blob of `text` in a SHA-1 repository. */
-function blobId(text: string): string {
-  return createHash("sha1").update(`blob ${Buffer.byteLength(text)}\0${text}`).digest("hex");
+/** The id Git gives a blob of `text` in a SHA-1 repository, or with `algorithm` sha256 a SHA-256 one. */
+function blobId(text: string, algorithm: "sha1" | "sha256" = "sha1"): string {
+  return createHash(algorithm).update(`blob ${Buffer.byteLength(text)}\0${text}`).digest("hex");
 }
 
-async function repository(files: Record<string, string>): Promise<string> {
+async function repository(files: Record<string, string>, objectFormat: "sha1" | "sha256" = "sha1"): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "rerail-git-blobs-"));
   roots.push(root);
-  git(root, "init", "--quiet");
+  git(root, "init", "--quiet", `--object-format=${objectFormat}`);
   for (const [path, text] of Object.entries(files)) await writeFile(join(root, path), text);
   git(root, "add", "--", ...Object.keys(files));
   git(root, "commit", "--quiet", "-m", "seed");
@@ -116,47 +117,12 @@ describe("readGitBlobIds", () => {
     roots.push(root);
     await expect(readGitBlobIds(root, ["HEAD:./a.py"])).resolves.toEqual(new Map());
   });
-
-  it("reads a part's answers whole when Git's output reaches it cut inside a line and inside a character of a path", async () => {
-    const root = await repository({ "a.py": "1\n", "b.py": "2\n" });
-    // `é.py` is missing, so Git's answer repeats its two-byte `é`. The output reaches the read in three pieces: the first
-    // ends inside `é`, the second holds two newlines and ends inside b.py's line.
-    const output = Buffer.from(`HEAD:./é.py missing\n${blobId("1\n")} blob\n${blobId("2\n")} blob\n`);
-    const cuts = [0, output.indexOf("é") + 1, output.length - 4, output.length];
-    vi.mocked(spawn).mockImplementation((git, args, options) => {
-      if (!args.some(arg => arg.startsWith("--batch-check"))) return actualChildProcess.spawn(git, args, options);
-      vi.mocked(spawn).mockImplementation(actualChildProcess.spawn);
-      const child = actualChildProcess.spawn(git, args, options);
-      const stdout = child.stdout!;
-      const on = stdout.on.bind(stdout);
-      // The read's own listener, added through this stdout's `on` alone, gets Git's whole output, once all of it came,
-      // in the pieces `cuts` marks.
-      stdout.on = ((event: string | symbol, listener: (chunk: Buffer) => void) => {
-        if (event !== "data") return on(event, listener);
-        const came: Buffer[] = [];
-        return on("data", (chunk: Buffer) => {
-          came.push(chunk);
-          const all = Buffer.concat(came);
-          if (all.length === output.length) cuts.slice(1).forEach((end, index) => listener(all.subarray(cuts[index], end)));
-        });
-      }) as typeof stdout.on;
-      return child;
-    });
-    await expect(readGitBlobIds(root, ["HEAD:./é.py", "HEAD:./a.py", "HEAD:./b.py"]))
-      .resolves.toEqual(new Map([["HEAD:./a.py", blobId("1\n")], ["HEAD:./b.py", blobId("2\n")]]));
-  });
-
-  it("keeps the ids Git named before it stopped", async () => {
-    const root = await repository({ "a.py": "1\n" });
-    // Asked from the Git folder, Git answers the first and stops at the second: `./` names a path in a working tree.
-    await expect(readGitBlobIds(join(root, ".git"), ["HEAD:a.py", "HEAD:./a.py", "HEAD:a.py"]))
-      .resolves.toEqual(new Map([["HEAD:a.py", blobId("1\n")]]));
-  });
 });
 
 describe("gitHeldAtTips", () => {
-  // Two folders named `sub`, one inside `dir`: a folder is told from another by its whole path.
-  const paths = ["a.py", "dir/b.py", "dir/sub/c.py", "d e.py", "sub/c.py"];
+  // Two folders named `sub`, one inside `dir`; `dir/sub` is also asked as a file, which a tip holding `dir/sub/c.py`
+  // holds as a folder; `é.py`'s name is two bytes longer in Git than in a string.
+  const paths = ["a.py", "dir/b.py", "dir/sub", "dir/sub/c.py", "d e.py", "sub/c.py", "é.py"];
   const texts = ["1\n", "2\n", "3\n", "4\n"];
 
   /** A fixed sequence of numbers from 0 to below 1 for `seed` (mulberry32), one a call. */
@@ -171,14 +137,16 @@ describe("gitHeldAtTips", () => {
   }
 
   /**
-   * 16 commits by `git fast-import` on four branches, each from the first commit or an earlier one, setting or removing
-   * up to two of `paths`: one that changes nothing has its parent's tree. An annotated tag `kept` names the eighth.
+   * 16 commits by `git fast-import` on four branches, each from the first commit or an earlier one, setting (as a file,
+   * or as a link one time in four) or removing up to two of `paths`: one that changes nothing has its parent's tree.
+   * An annotated tag `kept` names the eighth.
    */
   function history(root: string, next: () => number): void {
     const pick = <T>(items: readonly T[]): T => items[Math.floor(next() * items.length)]!;
+    const set = (): string => `M ${next() < 0.25 ? "120000" : "100644"} inline ${pick(paths)}\ndata 2\n${pick(texts)}`;
     const parents = [git(root, "rev-parse", "HEAD").trim()];
     const commits = Array.from({ length: 16 }, (_, index) => {
-      const changes = Array.from({ length: Math.floor(next() * 3) }, () => next() < 0.25 ? `D ${pick(paths)}\n` : `M 100644 inline ${pick(paths)}\ndata 2\n${pick(texts)}`);
+      const changes = Array.from({ length: Math.floor(next() * 3) }, () => next() < 0.25 ? `D ${pick(paths)}\n` : set());
       const from = pick(parents);
       parents.push(`:${index + 1}`);
       return `commit refs/heads/b${Math.floor(next() * 4)}\nmark :${index + 1}\ncommitter Rerail <rerail@local> ${index} +0000\ndata 0\nfrom ${from}\n${changes.join("")}\n`;
@@ -187,51 +155,106 @@ describe("gitHeldAtTips", () => {
     execFileSync("git", ["fast-import", "--quiet"], { cwd: root, input: commits.join("") + tag });
   }
 
-  /** What `run` gives, and how many times it looked one of `files` up in a set meanwhile. */
-  async function looksUp<T>(files: readonly unknown[], run: () => Promise<T>): Promise<{ given: T; lookups: number }> {
-    const has = Set.prototype.has;
-    let lookups = 0;
-    Set.prototype.has = function counted(this: Set<unknown>, value: unknown): boolean {
-      if (files.includes(value)) lookups += 1;
-      return has.call(this, value);
-    };
+  /** What `run` gives, and each question it wrote to a `git cat-file --batch` or `--batch-check`, in order. */
+  async function asksGit<T>(run: () => Promise<T>): Promise<{ given: T; questions: string[] }> {
+    const writes: Array<MockInstance<Writable["write"]>> = [];
+    vi.mocked(spawn).mockImplementation((git, args, options) => {
+      const child = actualChildProcess.spawn(git, args, options);
+      if (args.some(arg => arg.startsWith("--batch"))) writes.push(vi.spyOn(child.stdin!, "write"));
+      return child;
+    });
     try {
-      return { given: await run(), lookups };
+      const given = await run();
+      return { given, questions: writes.flatMap(write => write.mock.calls.flatMap(([chunk]) => String(chunk).split("\n").slice(0, -1))) };
     } finally {
-      Set.prototype.has = has;
+      vi.mocked(spawn).mockImplementation(actualChildProcess.spawn);
     }
   }
 
-  it.each([1, 2, 3])("finds what asking each file at each tip finds, in a history made from seed %i", async seed => {
-    const root = await repository({ "a.py": "1\n" });
+  it.each([["SHA-1", 1], ["SHA-1", 2], ["SHA-1", 3], ["SHA-256", 4]] as const)("finds what asking each file at each tip finds, in a %s history made from seed %i", async (format, seed) => {
+    const algorithm = format === "SHA-1" ? "sha1" : "sha256";
+    const root = await repository({ "a.py": "1\n" }, algorithm);
     history(root, numbers(seed));
-    // A remote-tracking ref to the tag, which Git lists with no tree: the tag's tree is asked.
+    // A remote-tracking ref to the tag, which Git lists with no tree: the tag's tree is read.
     git(root, "update-ref", "refs/remotes/origin/kept", "refs/tags/kept");
     const tips = await gitBranchTips(root);
-    const files = paths.flatMap(path => texts.map((text, index) => ({ path, ids: index % 2 === 0 ? [blobId(text)] : [blobId("none\n"), blobId(text)] })));
+    const files = paths.flatMap(path => texts.map((text, index) => ({ path, ids: index % 2 === 0 ? [blobId(text, algorithm)] : [blobId("none\n", algorithm), blobId(text, algorithm)] })));
     // Every file at every tip in one input, read as one Git answers it.
     const questions = files.flatMap(({ path }) => tips.map(({ commit }) => `${commit}:./${path}`));
     const input = questions.map(question => `${question}\n`).join("");
     const answers = execFileSync("git", ["cat-file", "--batch-check=%(objectname) %(objecttype)"], { cwd: root, input, encoding: "utf8" }).split("\n");
-    const named = new Map(questions.map((question, index) => [question, /^([0-9a-f]{40}) blob$/u.exec(answers[index]!)?.[1]]));
+    const named = new Map(questions.map((question, index) => [question, /^([0-9a-f]{40}|[0-9a-f]{64}) blob$/u.exec(answers[index]!)?.[1]]));
     const expected = files.filter(({ path, ids }) => tips.some(({ commit }) => ids.includes(named.get(`${commit}:./${path}`) ?? "")));
-    expect(await gitHeldAtTips(root, tips, files, { questionsAtOnce: 3 })).toEqual(expected);
+    expect(await gitHeldAtTips(root, tips, files, { treesAtOnce: 3 })).toEqual(expected);
   });
 
-  it("looks a file up no more once every file is held, however many trees the tips have", async () => {
+  it("reads each tree on the files' paths once, however many files a folder holds and whether a tip holds the first", async () => {
     const root = await repository({ "a.py": "1\n" });
-    // `held` holds every one of `paths`; 60 tips more, each `held` with a file of its own, have a tree each.
+    // `held` holds 20 files in src/; five tips more, each `held` with a file of its own there, have a src/ each, a
+    // sixth has a file named src, and a seventh is another commit of `held`'s tree.
     const seed = git(root, "rev-parse", "HEAD").trim();
-    const held = `commit refs/heads/held\nmark :1\ncommitter Rerail <rerail@local> 0 +0000\ndata 0\nfrom ${seed}\n${paths.map((path, index) => `M 100644 inline ${path}\ndata 2\n${texts[index % texts.length]}`).join("")}\n`;
+    const held = `commit refs/heads/held\nmark :1\ncommitter Rerail <rerail@local> 0 +0000\ndata 0\nfrom ${seed}\n${Array.from({ length: 20 }, (_, index) => `M 100644 inline src/f${index}.py\ndata ${String(index).length + 1}\n${index}\n`).join("")}\n`;
+    const own = Array.from({ length: 5 }, (_, index) =>
+      `commit refs/heads/t${index}\ncommitter Rerail <rerail@local> 0 +0000\ndata 0\nfrom :1\nM 100644 inline src/tip.txt\ndata ${String(index).length}\n${index}\n\n`);
+    const file = "commit refs/heads/t5\ncommitter Rerail <rerail@local> 0 +0000\ndata 0\nfrom :1\nD src\nM 100644 inline src\ndata 2\n5\n\n";
+    const same = "commit refs/heads/t6\ncommitter Rerail <rerail@local> 1 +0000\ndata 0\nfrom :1\n\n";
+    execFileSync("git", ["fast-import", "--quiet"], { cwd: root, input: held + own.join("") + file + same });
+    const tips = await gitBranchTips(root);
+    // Each distinct tree of the tips, then the tree of src/ each names in turn: the first commit has no src/, and t5's
+    // src is a file.
+    const roots = [...new Set(tips.map(({ tree }) => tree!))];
+    const folders = roots.map(tree => git(root, "ls-tree", tree, "src").split(/\s/u)).filter(([, type]) => type === "tree").map(([, , id]) => id!);
+    const trees = [...roots.map(tree => `${tree}:./`), ...folders];
+    const files = Array.from({ length: 20 }, (_, index) => ({ path: `src/f${index}.py`, ids: [blobId(`${index}\n`)] }));
+    // No tip holds the session's own file, as none holds the one its commit added in a new worktree.
+    const mine = { path: "src/mine.py", ids: [blobId("mine\n")] };
+    expect(await asksGit(() => gitHeldAtTips(root, tips, [mine]))).toEqual({ given: [], questions: trees });
+    expect(await asksGit(() => gitHeldAtTips(root, tips, [mine, ...files]))).toEqual({ given: files, questions: trees });
+    expect(await asksGit(() => gitHeldAtTips(root, tips, [...files, mine]))).toEqual({ given: files, questions: trees });
+  });
+
+  it("reads no tree once every file is held, however many trees the tips have", async () => {
+    const root = await repository({ "a.py": "1\n" });
+    // `held` holds every one of `paths` but `dir/sub`, a folder; 60 tips more, each `held` with a file of its own,
+    // have a tree each.
+    const asked = paths.filter(path => path !== "dir/sub");
+    const seed = git(root, "rev-parse", "HEAD").trim();
+    const held = `commit refs/heads/held\nmark :1\ncommitter Rerail <rerail@local> 0 +0000\ndata 0\nfrom ${seed}\n${asked.map((path, index) => `M 100644 inline ${path}\ndata 2\n${texts[index % texts.length]}`).join("")}\n`;
     const own = Array.from({ length: 60 }, (_, index) =>
       `commit refs/heads/t${index}\ncommitter Rerail <rerail@local> 0 +0000\ndata 0\nfrom :1\nM 100644 inline tip.txt\ndata ${String(index).length}\n${index}\n\n`);
     execFileSync("git", ["fast-import", "--quiet"], { cwd: root, input: held + own.join("") });
     const tips = await gitBranchTips(root);
-    const files = paths.map((path, index) => ({ path, ids: [blobId(texts[index % texts.length]!)] }));
-    // `held`, the first tip, alone, then with the others.
-    const alone = await looksUp(files, () => gitHeldAtTips(root, tips.slice(0, 1), files));
+    const files = asked.map((path, index) => ({ path, ids: [blobId(texts[index % texts.length]!)] }));
+    // `held`, the first tip, alone, then with the 61 others, a tree at a time.
+    const alone = await asksGit(() => gitHeldAtTips(root, tips.slice(0, 1), files, { treesAtOnce: 1 }));
     expect(alone.given).toEqual(files);
-    expect(await looksUp(files, () => gitHeldAtTips(root, tips, files))).toEqual(alone);
+    expect(await asksGit(() => gitHeldAtTips(root, tips, files, { treesAtOnce: 1 }))).toEqual(alone);
+  });
+
+  it("takes each tree whole when Git's answers reach it a byte at a time", async () => {
+    const root = await repository({ "a.py": "1\n" });
+    await mkdir(join(root, "dir"));
+    await writeFile(join(root, "dir", "b.py"), "2\n");
+    git(root, "add", "--", "dir/b.py");
+    git(root, "commit", "--quiet", "-m", "more");
+    const files = [{ path: "a.py", ids: [blobId("1\n")] }, { path: "dir/b.py", ids: [blobId("2\n")] }];
+    vi.mocked(spawn).mockImplementation((git, args, options) => {
+      const child = actualChildProcess.spawn(git, args, options);
+      if (!args.includes("--batch")) return child;
+      const stdout = child.stdout!;
+      const on = stdout.on.bind(stdout);
+      // The read's own listener, added through this stdout's `on` alone, gets each chunk a byte at a time.
+      stdout.on = ((event: string | symbol, listener: (chunk: Buffer) => void) => {
+        if (event !== "data") return on(event, listener);
+        return on("data", (chunk: Buffer) => [...chunk.keys()].forEach(at => listener(chunk.subarray(at, at + 1))));
+      }) as typeof stdout.on;
+      return child;
+    });
+    try {
+      expect(await gitHeldAtTips(root, await gitBranchTips(root), files)).toEqual(files);
+    } finally {
+      vi.mocked(spawn).mockImplementation(actualChildProcess.spawn);
+    }
   });
 });
 

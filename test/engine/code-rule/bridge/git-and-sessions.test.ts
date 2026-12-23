@@ -7,7 +7,7 @@ import { CodeRuleBridge, type SourceObservationCache } from "../../../../src/eng
 import { RepositoryClaims } from "../../../../src/engine/code-rule/attribution/claims.js";
 import type { CodeRuleEditBatch } from "../../../../src/engine/code-rule/code-rule.js";
 import { effectOf } from "../../../support/engine/tool-effects.js";
-import { asyncGitCalls, batchCheckWrites, discovery } from "./support/bridge-mocks.js";
+import { asyncGitCalls, batchWrites, discovery } from "./support/bridge-mocks.js";
 import { auditor, awaitClockAfter, checkoutsAt, commitAll, createBridge, directories, git, gitReads, listsBranches, nestedCheckout, opened, passes, readsHead, registerBridgeCleanup, response, shell, twoBranches, whileVerdictsRead, workingIn, workspace } from "./support/bridge-harness.js";
 
 vi.mock("../../../../src/engine/git-head-reader.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGitHeadReader(await importOriginal()));
@@ -156,7 +156,7 @@ describe("CodeRuleBridge and Git's own writes", () => {
     ]);
   });
 
-  it("asks Git about restored files in writes of 1,000 questions at most, the first once a tree at most and the next once, at the tree that holds it, among 1,002 branches", async () => {
+  it("asks Git about restored files in writes of 1,000 questions at most, each a tree on their paths read once, among 1,002 branches", async () => {
     const root = await twoBranches();
     // 1,000 more branches, each main with a file of its own, so each has a tree of its own, as branches of a real
     // repository have.
@@ -164,17 +164,16 @@ describe("CodeRuleBridge and Git's own writes", () => {
     const commits = Array.from({ length: 1_000 }, (_, index) =>
       `commit refs/remotes/origin/b${index}\ncommitter Rerail <rerail@local> 0 +0000\ndata 0\nfrom ${seed}\nM 100644 inline tip.txt\ndata ${String(index).length}\n${index}\n\n`);
     execFileSync("git", ["fast-import", "--quiet"], { cwd: root, input: commits.join("") });
-    const trees = new Set(execFileSync("git", ["for-each-ref", "--format=%(tree)", "refs/heads", "refs/remotes"], { cwd: root, encoding: "utf8" }).trim().split("\n"));
-    const other = execFileSync("git", ["rev-parse", "other^{tree}"], { cwd: root, encoding: "utf8" }).trim();
+    const roots = execFileSync("git", ["for-each-ref", "--format=%(tree)", "refs/heads", "refs/remotes"], { cwd: root, encoding: "utf8" }).trim().split("\n");
+    const src = ["main", "other"].map(branch => execFileSync("git", ["rev-parse", `${branch}:src`], { cwd: root, encoding: "utf8" }).trim());
     const { bridge, auditGeneratedEdits } = await opened(root);
     await shell(bridge, () => git(root, "checkout", "other", "--", "src/a.py", "src/new.py"));
     expect(auditGeneratedEdits).not.toHaveBeenCalled();
-    const writes = batchCheckWrites();
-    expect(writes.map(questions => questions.length).filter(length => length > 1_000)).toEqual([]);
-    const asked = writes.flat();
-    expect(asked.filter(question => question.endsWith("new.py"))).toEqual([`${other}:./src/new.py`]);
-    const first = asked.filter(question => question.endsWith("a.py")).map(question => question.slice(0, question.indexOf(":")));
-    expect({ trees: new Set(first).size, others: first.filter(tree => !trees.has(tree)) }).toEqual({ trees: first.length, others: [] });
+    const calls = batchWrites();
+    expect(calls.flatMap(({ writes }) => writes).map(questions => questions.length).filter(length => length > 1_000)).toEqual([]);
+    // The branch check reads the first 1,000 root trees, then the two trees of src/ they name, which hold both files.
+    const trees = calls.filter(({ form, writes }) => form === "--batch" && writes[0]?.[0]?.endsWith(":./")).flatMap(({ writes }) => writes.flat());
+    expect(trees).toEqual([...roots.slice(0, 1_000).map(tree => `${tree}:./`), ...src]);
   });
 
   it("audits a file restored from a branch its own command committed it to", async () => {
