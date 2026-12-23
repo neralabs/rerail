@@ -297,7 +297,7 @@ describe("a session's .rerail runs of one checkout", () => {
     expect(vi.mocked(childProcess.runChild).mock.settledResults.map(result => result.type)).toEqual(["fulfilled"]);
   });
 
-  it("delivers both findings by Stop on a first JavaScript Write without a stored program", async () => {
+  it("prepares one dialect sample at most for a first JavaScript Write without a stored program", async () => {
     preparations();
     const root = realpathSync(mkdtempSync(join(tmpdir(), "rr-first-js-")));
     tempDirs.push(root);

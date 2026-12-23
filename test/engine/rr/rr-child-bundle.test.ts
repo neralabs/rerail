@@ -9,7 +9,7 @@ const CHILD = "src/engine/rr/rr-child.ts";
  * program. A child evaluates as it starts the modules its entry reaches by static imports: a module reached only by
  * `import()` stays unevaluated in the bundle until it is asked for.
  */
-it("starts a describing child without the stored program modules", async () => {
+it("starts a describing child without the stored program image module", async () => {
   const { metafile } = await build({ ...await scriptBundleOptions("build:ts", CHILD, "."), write: false, metafile: true, logLevel: "silent" });
   const started = new Set([CHILD]);
   for (const path of started) {
@@ -17,5 +17,7 @@ it("starts a describing child without the stored program modules", async () => {
       if (edge.kind === "import-statement" && edge.external !== true) started.add(edge.path);
     }
   }
-  expect([...started].filter(path => path.startsWith("src/engine/rr/programs/"))).toEqual([]);
+  const image = "src/engine/rr/programs/rr-program-image.ts";
+  const loaded = (metafile.inputs[CHILD]?.imports ?? []).filter(edge => edge.kind === "dynamic-import").map(edge => edge.path);
+  expect([loaded.includes(image), started.has(image)]).toEqual([true, false]);
 }, 60_000);

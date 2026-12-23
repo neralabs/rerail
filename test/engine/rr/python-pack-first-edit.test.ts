@@ -11,7 +11,7 @@ import { setRuleSetting } from "../../../src/engine/catalog/rule-configuration.j
 import { CheckoutCatalogs } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import * as fileLock from "../../../src/engine/native/file-lock.js";
 import { loadNativeBinding } from "../../../src/engine/native/native.js";
-import { localWorkerBudgets, preparationBudgets } from "../../../src/engine/rr/rr-budgets.js";
+import { localWorkerBudgets, preparationBudgets, type RrBudgets } from "../../../src/engine/rr/rr-budgets.js";
 import { CheckoutRerailRuns } from "../../../src/engine/rr/rr-checkout-runs.js";
 import { RrLocalPool } from "../../../src/engine/rr/rr-local-pool.js";
 import { prepareRequestedPrograms } from "../../../src/engine/rr/programs/rr-checkout-programs.js";
@@ -21,7 +21,7 @@ import { activeLocalGroups } from "../../../src/engine/rr/rr-local-checks.js";
 import { RrSession } from "../../../src/engine/rr/rr-session.js";
 import { addPackSpecs } from "../../../src/setup/index.js";
 import { PACK_RULE_TIMEOUT } from "../../support/engine/pack-rerail-rule.js";
-import { profileRequests } from "../../support/engine/rr-profile.js";
+import type { RrSessionRequest } from "../../../src/engine/rr/rr-messages.js";
 import { installPack, linkingPackStore, pythonPackOf } from "../../support/installed-packs.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 import { setUpTestRepository } from "../../support/repository-rules.js";
@@ -92,45 +92,51 @@ afterEach(() => {
 });
 afterAll(() => removeFolder(home));
 
-/** Profile the actual workers, never the separate process building an image at open. */
-function workers(root: string) {
-  const folder = join(root, "reports");
-  const reports = profileRequests(folder);
-  vi.stubEnv("RERAIL_PROFILE", undefined);
-  const pool = new RrLocalPool(reported => {
-    vi.stubEnv("RERAIL_PROFILE", folder);
-    const session = new RrSession(localWorkerBudgets(), reported);
-    vi.stubEnv("RERAIL_PROFILE", undefined);
-    return session;
-  }, undefined, () => 1);
-  return { pool, reports };
+/** A worker's request to its child: a stored program it opened and whether the store held it, or a run in a program. */
+type Asked = { readonly opened: string; readonly read: boolean } | { readonly ran: string | null; readonly prepares: boolean };
+
+/**
+ * Records each request a worker sends its child, as the child's protocol states it: an opened program and its answer
+ * (`openProgram`), and a run, the program it runs in, and whether it carries samples, which only a private preparation
+ * of the program does. A memory report carries no id.
+ */
+function recorded(started: childProcess.StartedSessionChild, asked: Asked[]): childProcess.StartedSessionChild {
+  const { child } = started;
+  const opening = new Map<number, string>();
+  const send = child.send.bind(child) as (request: RrSessionRequest, sent?: (error: Error | null) => void) => boolean;
+  child.send = ((request: RrSessionRequest, sent?: (error: Error | null) => void) => {
+    if ("openProgram" in request) opening.set(request.id, request.openProgram);
+    if ("run" in request) asked.push({ ran: request.program ?? null, prepares: request.samples !== undefined });
+    return send(request, sent);
+  }) as typeof child.send;
+  child.on("message", (answer: { id?: number; ok?: boolean; value?: unknown }) => {
+    const key = answer.id === undefined ? undefined : opening.get(answer.id);
+    if (key !== undefined) asked.push({ opened: key, read: answer.ok === true && answer.value === true });
+  });
+  return started;
 }
 
-/** Opening can answer before a worker finishes warming. Keep its store reads separate from the edit's. */
-async function openBeforeEdit(runs: CheckoutRerailRuns, pool: RrLocalPool, root: string, reports: () => string[]): Promise<string[]> {
+/** The pool's workers, never the separate process building an image at open; `asked` takes their requests so far. */
+function workers() {
+  const asked: Asked[] = [];
+  const start = (budgets: RrBudgets) => recorded(childProcess.startSessionChild(budgets), asked);
+  const pool = new RrLocalPool(reported => new RrSession(localWorkerBudgets(), reported, { start }), undefined, () => 1);
+  return { pool, asked: () => asked.splice(0) };
+}
+
+/** Opening can answer before a worker finishes warming: wait for its warm-ups, so the edit finds the program open. */
+async function openBeforeEdit(runs: CheckoutRerailRuns, pool: RrLocalPool): Promise<void> {
   const preparing = vi.spyOn(programs, "prepareLocalProgram");
   const warming = vi.spyOn(pool, "warm");
   await runs.open();
   await Promise.all(preparing.mock.results.map(result => result.value));
   await Promise.all(warming.mock.results.map(result => result.value));
-  const profiled = readdirSync(join(root, "reports"), { recursive: true, encoding: "utf8" }).some(name => name.endsWith("profile.txt"));
-  return profiled ? reports() : [];
 }
 
-/** A worker report's decision that it compiled a program rather than read one. */
-const compiled = (line: string): boolean => line === "  - prepared" || line.startsWith("  - prepared,");
-
-// A private preparation can itself be followed by a store read. Check both decisions in every worker report.
-function expectStoredRead(decisions: string[]): void {
-  expect(decisions.filter(compiled)).toEqual([]);
-  expect(decisions.some(line => line.startsWith("  - read from the store:"))).toBe(true);
-}
-
-/** How many of the workers' engine runs at `root` (`workers`) compiled a program: each run writes its own report. */
-function compilingRuns(root: string): number {
-  const folder = join(root, "reports");
-  return readdirSync(folder, { recursive: true, encoding: "utf8" }).filter(name => name.endsWith("profile.txt"))
-    .filter(name => readFileSync(join(folder, name), "utf8").split("\n").some(compiled)).length;
+/** The workers read a stored program and prepared none of their own: a miss would be followed by a preparation. */
+function expectStoredRead(asked: readonly Asked[]): void {
+  expect(asked.filter(request => "prepares" in request && request.prepares)).toEqual([]);
+  expect(asked.some(request => "read" in request && request.read)).toBe(true);
 }
 
 function checkout(root: string, catalogs: CheckoutCatalogs, pool: RrLocalPool, opening: boolean, watched = expected) {
@@ -173,12 +179,12 @@ it("returns from packs add before preparing and reads the daemon's program on th
   setUpTestRepository(root, { packs: ["python"] });
   const before = stored();
   const catalogs = new CheckoutCatalogs();
-  const { pool, reports } = workers(root);
+  const { pool, asked } = workers();
   const { runs, edit } = checkout(root, catalogs, pool, true);
   try {
     await runs.open();
     expect(await edit("app/first.py", source)).toEqual(expected);
-    expectStoredRead(reports());
+    expectStoredRead(asked());
     // The daemon stored one program. The opening and the edit both used its key.
     expect([storedByDaemon.map(([, pack]) => pack), stored()]).toEqual([["python"], before]);
   } finally {
@@ -193,7 +199,7 @@ it("prepares the program when rules import turns a Ruff rule off, and the first 
   const repositoryKey = setUpTestRepository(root, { packs: ["python"] });
   const before = stored();
   const catalogs = new CheckoutCatalogs();
-  const { pool, reports } = workers(root);
+  const { pool, asked } = workers();
   const { runs, edit } = checkout(root, catalogs, pool, true);
   try {
     const dump = exportRulesDump(catalogs.database);
@@ -209,7 +215,7 @@ it("prepares the program when rules import turns a Ruff rule off, and the first 
     const calibrated = stored();
     await runs.open();
     expect(await edit("app/calibrated.py", source)).toEqual(expected);
-    expectStoredRead(reports());
+    expectStoredRead(asked());
     // The repository's own program, stored by that preparation, is the one its opening asked for.
     expect([calibrated.filter(image => !before.some(([key]) => key === image[0])).map(([, pack]) => pack), stored()]).toEqual([[undefined], calibrated]);
     expect(progress.mock.calls.filter(([line]) => String(line).startsWith("Preparing pack rules for "))).toEqual([[`Preparing pack rules for ${root}…\n`]]);
@@ -227,13 +233,13 @@ it("reads the four JavaScript packs at their defaults without preparing a progra
   const root = mkdtempSync(join(jsHome, "checkout-"));
   setUpTestRepository(root, { packs });
   const catalogs = new CheckoutCatalogs();
-  const { pool, reports } = workers(root);
+  const { pool, asked } = workers();
   const { runs, edit } = checkout(root, catalogs, pool, true, ["eslint-no-debugger"]);
   try {
     await storeOpening(jsHome, root, catalogs);
-    await openBeforeEdit(runs, pool, root, reports);
+    await openBeforeEdit(runs, pool);
     expect(await edit("bad.js", "debugger;\n")).toContain("eslint-no-debugger");
-    expectStoredRead(reports());
+    expectStoredRead(asked());
   } finally {
     await runs.close();
     catalogs.close();
@@ -244,7 +250,7 @@ it("uses the program another process publishes as it releases the opening's lock
   const root = mkdtempSync(join(home, "checkout-"));
   setUpTestRepository(root, { packs: ["python"] });
   const catalogs = new CheckoutCatalogs();
-  const { pool, reports } = workers(root);
+  const { pool, asked } = workers();
   const { runs, edit } = checkout(root, catalogs, pool, true);
   const image = join(home, "rr-programs", storedByDaemon[0]![0]);
   const stage = join(home, "publishing");
@@ -253,7 +259,7 @@ it("uses the program another process publishes as it releases the opening's lock
     await whileAnotherPrepares(async () => {
       await runs.open();
       expect(await edit("first.py", source)).toEqual(expected);
-      expectStoredRead(reports());
+      expectStoredRead(asked());
     }, () => renameSync(stage, image));
   } finally {
     await runs.close();
@@ -267,7 +273,7 @@ it.each(["bad.py", "test_bad.py", "__init__.py", "bad.pyi", "reused.py", "config
     mkdirSync(join(root, "app"));
     const repositoryKey = setUpTestRepository(root, { packs: ["python"] });
     const catalogs = new CheckoutCatalogs();
-    const { pool, reports } = workers(root);
+    const { pool, asked } = workers();
     if (name === "configured.py") {
       // Force only the combined store over its byte limit. The worker must read both smaller stores, options included.
       const run = childProcess.runChild;
@@ -298,25 +304,26 @@ it.each(["bad.py", "test_bad.py", "__init__.py", "bad.pyi", "reused.py", "config
         const first = checkout(other, catalogs, pool, true);
         try {
           await storeOpening(home, other, catalogs);
-          const opening = await openBeforeEdit(first.runs, pool, root, reports);
+          await openBeforeEdit(first.runs, pool);
+          const opening = asked();
+          expectStoredRead(opening);
           expect(await first.edit("other.py", source)).toEqual(["bandit-b307-eval", "own-except"]);
-          const editReports = reports();
-          expectStoredRead([...opening, ...editReports]);
-          expect(editReports).toContainEqual(expect.stringMatching(/^  - reused: this process prepared the same program/u));
+          // The edit runs once in each program the opening read, and opens and prepares nothing more.
+          const read = opening.flatMap(request => "read" in request && request.read ? [request.opened] : []);
+          expect(asked().map(request => "ran" in request && !request.prepares ? request.ran : request).sort()).toEqual(read.sort());
         } finally {
           await first.runs.close();
         }
       }
-      let opening: string[] = [];
       if (name === "configured.py" || name === "upgraded.py") {
         // A setting and an engine upgrade each make a new program, stored before the opening that reads it.
         await storeOpening(home, root, catalogs);
-        opening = await openBeforeEdit(runs, pool, root, reports);
+        await openBeforeEdit(runs, pool);
       } else await runs.open();
       const findings = name === "configured.py" ? [...expected, "ruff-c901-complex-structure"].sort() : expected;
       expect(await edit(`app/${name}`, source)).toEqual(name.endsWith(".pyi") ? ["ruff-e722-bare-except", "ruff-pyi010-non-empty-stub-body"] : findings);
       // The opening measures the stored program, so the edit can find it already open in the worker.
-      expectStoredRead([...opening, ...reports()]);
+      expectStoredRead(asked());
       if (name === "configured.py") {
         const images = join(home, "rr-programs");
         expect(stored().some(([key]) => ["0", "1"].every(side => existsSync(join(images, key, side, "digest"))))).toBe(true);
@@ -335,13 +342,13 @@ it("finds what a full run without the stored program finds in the reported file,
   mkdirSync(join(root, "app"));
   setUpTestRepository(root, { packs: ["python"] });
   const catalogs = new CheckoutCatalogs();
-  const { pool, reports } = workers(root);
+  const { pool, asked } = workers();
   const { runs, edit } = checkout(root, catalogs, pool, false);
   try {
     await runs.open();
     writeFileSync(join(root, "app", "other.py"), source);
     const checked = await edit("app/bad.py", source);
-    expectStoredRead(reports());
+    expectStoredRead(asked());
     const rules = catalogs.catalog(root).snapshot().rerailRules.filter(rule => rule.fileLocal && rule.placement.some(entry => entry.mode !== null));
     const { policies, options } = localProgram(rules);
     const full = new RrSession(preparationBudgets());

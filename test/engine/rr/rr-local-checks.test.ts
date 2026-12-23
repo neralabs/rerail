@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -135,13 +135,24 @@ describe("RerailLocalChecks", () => {
     vi.mocked(programs.prepareLocalProgram).mockRestore();
     const root = tempDir("rr-local-line-");
     const ruleDir = tempDir("rr-local-line-rules-");
-    vi.stubEnv("RERAIL_HOME", tempDir("rr-local-line-home-"));
+    const home = tempDir("rr-local-line-home-");
+    vi.stubEnv("RERAIL_HOME", home);
     writeFileSync(join(root, "a.ts"), "const x = 1;\n");
     vi.spyOn(compileChecks, "engineBuild").mockReturnValue("engine");
     const release = Promise.withResolvers<void>();
-    vi.spyOn(childProcess, "runChild").mockImplementation(async () => {
-      await release.promise;
-      return { status: "failed", message: "held" };
+    let builds = 0;
+    // The other program's build holds the line and fails; the next one in line stores what it prepared.
+    vi.spyOn(childProcess, "runChild").mockImplementation(async (_request, _options, afterExit) => {
+      if (++builds === 1) {
+        await release.promise;
+        return { status: "failed", message: "held" };
+      }
+      const directory = mkdtempSync(join(home, "child-"));
+      mkdirSync(join(directory, "image", "store"), { recursive: true });
+      writeFileSync(join(directory, "image", "store", "session.sqlite"), "prepared");
+      const outcome = { status: "completed", value: true, wallMs: 1, peakRssBytes: 0 } as const;
+      await afterExit?.(directory, outcome);
+      return outcome;
     });
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     // The daemon prepares another pack's defaults, one build at a time.
@@ -166,6 +177,10 @@ describe("RerailLocalChecks", () => {
     const acted = act(local).then(() => { ended = true; });
     try {
       await vi.waitFor(() => expect({ ran, ended }).toEqual({ ran: [files], ended: true }));
+      release.resolve();
+      // A session's close waits for the builds it asked for: its own program is stored once the other build ends.
+      await local.close();
+      expect(readdirSync(join(home, "rr-programs"))).toEqual([programs.programKey(programs.groupProgram(root, rules))]);
     } finally {
       release.resolve();
       await Promise.all([acted, other]);
@@ -483,15 +498,15 @@ describe("RerailLocalChecks", () => {
     }
   });
 
-  it("reports a file its groups could not parse once, the incomplete read over the partial one", async () => {
+  it.each(["own-ts", "small-ts"])("reports a file its groups could not parse once, the incomplete read over the partial one, %s stopped", async stopped => {
     const root = tempDir("rr-local-gaps-");
     const ruleDir = tempDir("rr-local-gaps-rules-");
     writeFileSync(join(root, "a.ts"), "const x = 1;\n");
     const own = makeRule(ruleDir, "own-ts", ["**/*.ts"], "typescript");
     const other = makeRule(ruleDir, "small-ts", ["**/*.ts"], "typescript");
     const small: RerailRuleEntry = { ...other, provenance: { ...other.provenance, source: { kind: "pack", id: "small", packId: "small" } } };
-    // The first group read stops in the file and the second keeps part of it: the stopped read stands, whatever comes after.
-    const gap = (policies: readonly string[]): RrSourceGap => policies.includes(own.documents[0]!.path)
+    // One group's read stops in the file and the other keeps part of it: the stopped read stands, in either order.
+    const gap = (policies: readonly string[]): RrSourceGap => policies.includes(join(ruleDir, `${stopped}.rerail`))
       ? { path: "a.ts", code: "source-incomplete", message: "file has syntax errors at line 1" }
       : { path: "a.ts", code: "source-partial", message: "partial" };
     const runs: string[][] = [];
