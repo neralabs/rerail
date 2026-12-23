@@ -337,7 +337,7 @@ describe("a session's .rerail runs of one checkout", () => {
       // The shared preparation fails as the engine ends: the edit goes on to its worker, which prepares its own copy.
       await asked.promise;
       await runs.settleUnwaited();
-      expect({ delivered, sampled }).toEqual({ delivered: ids, sampled: [1] });
+      expect({ delivered, sampled }).toEqual({ delivered: ids, sampled: [1, 0] });
     } finally {
       await runs.close();
     }
