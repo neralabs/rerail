@@ -1172,11 +1172,13 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     }
   }
 
+  /** Checks again what this session's native checks owe; a failure to look is listed under its own name until a look succeeds. */
   #retryOwed(): void {
     try {
       this.#owed.event();
+      this.#readFailures.delete("owed");
     } catch (error) {
-      this.#readFailures.set("catalog", failure("catalog", "adapter-error", errorMessage(error), undefined, "evaluate"));
+      this.#readFailures.set("owed", failure("owed", "adapter-error", errorMessage(error), undefined, "evaluate"));
     }
   }
 

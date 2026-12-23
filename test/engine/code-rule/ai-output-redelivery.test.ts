@@ -125,6 +125,40 @@ it("checks an edit whose check always throws once more at the next event, then o
   }
 });
 
+it("lists an event's failed look for what the checks owe under its own name, until a later look succeeds", async () => {
+  const root = await realpath(await temporaryDirectory());
+  await writeFile(join(root, "a.py"), "a = NEEDLE\n");
+  let refused = false;
+  const enforcer = new NativeCodeRuleEnforcer(needleCatalog(), {
+    workspaceRoot: root, scope: "ai-output", mode: "steer",
+    steerDelivery: {
+      sourceRevision: () => 1,
+      wasUndelivered: () => {
+        if (refused) throw new Error("drop query failed");
+        return false;
+      },
+      requestSteer: async () => {},
+    },
+  });
+  try {
+    await enforcer.openWorkspace("owed");
+    await enforcer.auditGeneratedEdits("owed", {
+      revision: 1, checkpoints: ["edit"], edits: [{ path: "a.py", language: "python", previousText: "a = 1\n", generatedText: "a = NEEDLE\n" }],
+    });
+    await enforcer.settleGeneratedEdits();
+    refused = true;
+    enforcer.refreshCodeRules();
+    const failed = enforcer.snapshotStatus().failures;
+    refused = false;
+    enforcer.refreshCodeRules();
+    expect([failed, enforcer.snapshotStatus().failures]).toEqual([
+      [{ clauseId: "owed", code: "adapter-error", message: "drop query failed", stage: "evaluate" }], [],
+    ]);
+  } finally {
+    await enforcer.close();
+  }
+});
+
 it.each([
   { failure: "check", scope: "ai-output", lines: [2] },
   { failure: "send", scope: "ai-output", lines: [2] },

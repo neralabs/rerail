@@ -712,6 +712,22 @@ describe("a session's .rerail runs when the session or its rules change", () => 
     expect(finishedAudits).toMatchObject([{ status: "failed", failures: [{ code: "adapter-error" }] }]);
     expect(retried).toEqual([["unsettled.py"]]);
   });
+
+  it("writes an error a check throws after recording its outcome to the daemon's log, once", async () => {
+    const owed = new OwedEdits(root);
+    const file = owed.note({ edit: written("settled.py"), base: written("settled.py"), revision: 1, scope: "touched-files", mode: "steer" });
+    const finished: AuditResult[] = [];
+    const log = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    try {
+      await owed.runAttempt([file], { finish: result => void finished.push(result), retry: async () => undefined }, attempt => {
+        attempt.complete({ status: "completed" });
+        throw new Error("steer failed");
+      });
+      expect([finished, log.mock.calls]).toEqual([[{ status: "completed" }], [["rerail: a .rerail check failed after it recorded its outcome: steer failed\n"]]]);
+    } finally {
+      log.mockRestore();
+    }
+  });
 });
 
 describe("an audit's .rerail run", () => {

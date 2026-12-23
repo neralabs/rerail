@@ -381,9 +381,12 @@ export class OwedAttempt {
     }
   }
 
-  /** A thrown error or an early return owes the same files as a failed check. */
+  /** A thrown error or an early return owes the same files as a failed check; one after the outcome goes to the log. */
   ensureSettled(error?: unknown): void {
-    if (this.#settled) return;
+    if (this.#settled) {
+      lateFailure(error);
+      return;
+    }
     this.#settled = true;
     const current = this.current();
     const message = error === undefined
@@ -393,6 +396,14 @@ export class OwedAttempt {
     this.#hooks.finish({ status: current.length === 0 ? "superseded" : "failed", violations: [], failures: [failure] });
     if (current.length > 0) void this.#owed.missed(current, "failed", this.#hooks.retry);
   }
+}
+
+/**
+ * An error a `.rerail` check threw after it recorded its outcome (a steer that throws once the audit ended) changes no
+ * record, so the daemon's log keeps it.
+ */
+function lateFailure(error: unknown): void {
+  if (error !== undefined) process.stderr.write(`rerail: a .rerail check failed after it recorded its outcome: ${error instanceof Error ? error.message : String(error)}\n`);
 }
 
 /** Findings a steer carried in files its edits did not write, by file: each by its `lineKeys` key. */
