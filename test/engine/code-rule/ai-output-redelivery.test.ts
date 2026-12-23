@@ -82,7 +82,7 @@ it.each([
     if (loss === "evaluation threw") enforcer.turnEnded();
     else enforcer.refreshCodeRules();
     await enforcer.settleGeneratedEdits();
-    expect(queued).toMatchObject([{ revision, generatedEdit: { violations: [
+    expect(queued).toMatchObject([{ revision, generatedEdit: { trigger: { kind: "edit" }, violations: [
       { ruleId: "test:needle", path: "a.py", span: { startLine: line, startColumn: 4 } },
     ] } }]);
     enforcer.refreshCodeRules();

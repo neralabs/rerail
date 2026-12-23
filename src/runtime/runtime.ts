@@ -1662,7 +1662,7 @@ function survivingFindings(state: RuntimeSessionState, pending: PendingSteer): N
   const scope = pending.scope.filter(path => (state.codeRuleSourceVersions.get(path) ?? 0) <= pending.revision);
   if (scope.length === pending.scope.length) return undefined;
   const violations = pending.generatedEdit.violations.filter(violation => violation.path !== undefined && scope.includes(violation.path));
-  return violations.length === 0 ? undefined : { scope, violations, sourceOf: pending.generatedEdit.sourceOf };
+  return violations.length === 0 ? undefined : { ...pending.generatedEdit, scope, violations };
 }
 
 /** A steer's lane and generated-edit findings, kept on its pending steer. */
@@ -4518,16 +4518,17 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
   #trimPendingSteer(state: RuntimeSessionState, pending: PendingSteer): PendingSteer | undefined {
     const surviving = survivingFindings(state, pending);
     if (surviving === undefined) return undefined;
-    const { scope, violations, sourceOf } = surviving;
+    const { scope, ...generatedEdit } = surviving;
     const sensitive = checkoutPathBoundary(state.checkout.cwd).sensitive;
-    const steer = buildSteer(violations, { kind: "edit" }, sourceOf, sensitive, steerShell(state.descriptor.host));
+    const { violations, sourceOf, trigger = { kind: "edit" } } = generatedEdit;
+    const steer = buildSteer(violations, trigger, sourceOf, sensitive, steerShell(state.descriptor.host));
     let content = steer.content;
     if (pending.delivery.strategy === "subagent") content = subagentSteer(content, state.descriptor.host);
     if (pending.late === true) content = asLateSteer(content);
     return {
       ...pending,
       scope,
-      generatedEdit: { violations, sourceOf },
+      generatedEdit,
       delivery: {
         ...pending.delivery,
         content,

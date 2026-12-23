@@ -122,7 +122,7 @@ export async function deliverSteer(target: SteerTarget, request: SteerRequest): 
     rules: steer.rules,
     background: true,
     ...(request.lane === undefined ? {} : { lane: request.lane }),
-    ...(request.generatedEdit ? { generatedEdit: { violations: steerable, sourceOf: request.sourceOf } } : {}),
+    ...(request.generatedEdit ? { generatedEdit: { violations: steerable, sourceOf: request.sourceOf, trigger: request.trigger } } : {}),
   });
   return outcome === "discarded" ? "discarded" : "queued";
 }

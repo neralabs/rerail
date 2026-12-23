@@ -11,6 +11,7 @@ import {
   type CodeRuleViolation,
   type RuleSteerDelivery,
   type SteerRuleSource,
+  type SteerTrigger,
 } from "../../../src/engine/index.js";
 import { RerailRuntime } from "../../../src/runtime/runtime.js";
 import { effectOf } from "../../support/engine/tool-effects.js";
@@ -52,12 +53,12 @@ function shown(deliveries: readonly AdapterDelivery[]) {
 
 /**
  * A two-file steer of a.py and b.py once a newer revision of a.py overtook it: b.py's finding alone, under the first
- * line of a check that ended after the agent moved on (`late`), else of an edit's, its command in the shell
- * `renderSteer` writes for by default, which is Claude Code's on each system.
+ * line of a check that ended after the agent moved on (`late`), else of what it answers (an edit's check unless
+ * `trigger` says), its command in the shell `renderSteer` writes for by default, which is Claude Code's on each system.
  */
-function bAlone(vB: CodeRuleViolation, late = true) {
+function bAlone(vB: CodeRuleViolation, late = true, trigger: SteerTrigger = { kind: "edit" }) {
   return [{
-    content: late ? asLateSteer(renderSteer([vB])) : renderSteer([vB]),
+    content: late ? asLateSteer(renderSteer([vB], trigger)) : renderSteer([vB], trigger),
     ruleIds: [RULE],
     rules: [{ id: RULE, title: "Do not use assert", state: "steered", origin: "From your rule library." }],
   }];
@@ -440,9 +441,10 @@ describe("exact finding delivery in RerailRuntime", () => {
     }
   });
 
-  // The turn's end waits for the session's checks; one ends meanwhile with a steer of a.py and b.py at revision 1, which
-  // a.py's revision 2 overtook. The agent hears b.py's finding in that turn's answer, as an edit's, not a late one.
-  it("trims a multi-file steer that arrives while the turn's end waits for it, under an edit's first line", async () => {
+  // The turn's end waits for the session's checks; one ends meanwhile with a steer of a.py and b.py at revision 1, an
+  // edit's check or a re-check, which a.py's revision 2 overtook. The agent hears b.py's finding in that turn's answer
+  // under the steer's own first line, not a late one.
+  it.each([{ kind: "edit" }, { kind: "resteer" }] as const)("trims a multi-file steer that arrives while the turn's end waits for it, under its own first line ($kind)", async trigger => {
     const vA = violation("a.py", 0, "assert a");
     const vB = violation("b.py", 0, "assert b");
     let ending = false;
@@ -451,16 +453,16 @@ describe("exact finding delivery in RerailRuntime", () => {
         if (!ending) return;
         ending = false;
         delivery.revised?.("delivery-s1", 2, ["a.py"]);
-        await delivery.requestSteer("delivery-s1", "steer", renderSteer([vA, vB]), {
+        await delivery.requestSteer("delivery-s1", "steer", renderSteer([vA, vB], trigger), {
           revision: 1, scope: ["a.py", "b.py"], lane: "rr-local", ruleIds: [RULE], rules: [{ id: RULE, state: "steered" }],
-          background: true, generatedEdit: { violations: [vA, vB], sourceOf: fromLibrary },
+          background: true, generatedEdit: { violations: [vA, vB], sourceOf: fromLibrary, trigger },
         });
       },
     }), { "a.py": "assert a\n", "b.py": "assert b\n" });
     try {
       ending = true;
       const answered = await runtime.ingest({ kind: "turn-end", eventId: "end", sessionId: session.sessionId, session, text: "" });
-      expect(shown(answered.filter(delivery => delivery.ruleIds.length > 0))).toEqual(bAlone(vB, false));
+      expect(shown(answered.filter(delivery => delivery.ruleIds.length > 0))).toEqual(bAlone(vB, false, trigger));
     } finally {
       await runtime.dispose();
     }

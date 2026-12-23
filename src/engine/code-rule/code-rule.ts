@@ -1537,6 +1537,8 @@ export interface GeneratedEditFindings {
   readonly violations: readonly CodeRuleViolation[];
   /** Where each of their rules comes from, as the content names it. */
   readonly sourceOf: SteerSourceOf;
+  /** What the steer answers, which its first line says: an edit's check where none is given. */
+  readonly trigger?: SteerTrigger;
 }
 
 export interface SteerMetadata {
