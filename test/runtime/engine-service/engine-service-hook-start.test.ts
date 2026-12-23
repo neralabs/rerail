@@ -95,9 +95,11 @@ it.each([
 ])("sends the event on a new connection once the daemon closed its admitted request, with $there listening", async ({ restarts }) => {
   const { checkout, socketPath, close, restart } = await hookService();
   const first = await admitted(socketPath, checkout, async (opened, taken) => {
+    // The request reports the cut as an error before its close, so the wait listens for the close alone.
+    const closed = new Promise(resolve => opened.sent.once("close", resolve));
     // What the daemon's close does to an admitted request that has sent no event yet.
     taken.socket.destroy();
-    if (!opened.sent.destroyed) await once(opened.sent, "close");
+    await closed;
     return opened;
   });
   await close();
