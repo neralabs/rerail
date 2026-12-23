@@ -191,7 +191,7 @@ describe("RerailLocalChecks", () => {
   });
 
   const tsEdit = (local: RerailLocalChecks): Promise<void> => local.check([{ path: "a.ts", language: "typescript", generatedText: "const x = 1;\n", previousText: "" }], 1, "ai-output", "steer", "session");
-  // Another session's opening asked for the build (no command), or the daemon's start did ({}), whose child gives way.
+  // Another session's opening waits for the build (no command), or the daemon's start asked for it ({}): its child gives way.
   it.each<[string, (local: RerailLocalChecks) => Promise<void>, number, (policies: number) => boolean, string | undefined, programs.CommandPreparation | undefined]>([
     ["an edit's check, a worker holding it", tsEdit, 128, () => true, undefined, undefined],
     ["an opening, a worker holding it", local => local.warm(), 128, () => true, undefined, undefined],
@@ -219,6 +219,7 @@ describe("RerailLocalChecks", () => {
       return { ...rule, provenance: { ...rule.provenance, source } };
     });
     const build = programs.prepareLocalProgram(defaultRerailHome(), programs.groupProgram(root, rules), command);
+    if (command === undefined) programs.waitedFor(defaultRerailHome(), programs.groupProgram(root, rules));
     await vi.waitFor(() => expect(childProcess.runChild).toHaveBeenCalled());
     const ran: (readonly string[])[] = [];
     const pool = {
@@ -268,8 +269,9 @@ describe("RerailLocalChecks", () => {
       const rule = makeRule(ruleDir, `python-${index}`, ["**/*.py"], "python");
       return { ...rule, provenance: { ...rule.provenance, source } };
     });
-    // Another session's opening builds the program this checkout runs, as large as the Python pack, at the daemon's priority.
-    const build = programs.prepareLocalProgram(defaultRerailHome(), programs.localProgram(rules, programs.groupName("", "python")));
+    // The daemon builds the pack's defaults, the program this checkout runs, as large as the Python pack. Its child has
+    // not started when the edit or the opening comes, which waits for it and so runs it at the daemon's priority.
+    const build = programs.prepareLocalProgram(defaultRerailHome(), programs.localProgram(rules, programs.groupName("", "python")), { pack: "python" });
     const ran: number[] = [];
     const pool = {
       canDivide: true,
@@ -293,7 +295,8 @@ describe("RerailLocalChecks", () => {
       const waiting = [...ran];
       release.resolve();
       await acted;
-      expect({ waiting, ran }).toEqual({ waiting: [], ran: sizes });
+      const givesWay = vi.mocked(childProcess.runChild).mock.calls.map(([, options]) => options.budgets.givesWay);
+      expect({ waiting, ran, givesWay }).toEqual({ waiting: [], ran: sizes, givesWay: [false] });
     } finally {
       release.resolve();
       await Promise.allSettled([acted, build]);

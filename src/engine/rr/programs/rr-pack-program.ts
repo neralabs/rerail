@@ -112,13 +112,13 @@ export function checkGroups(home: string, rules: RerailRuleEntry[], canDivide = 
 
 /**
  * Recheck all inputs after the last child exits. An update may have changed either half during the build. A build no
- * session has asked for by the time its child starts gives way to the sessions (`buildYields`); one a session's opening
- * or edit asked for runs at the daemon's priority.
+ * session waits for by the time its child starts gives way to the sessions (`buildYields`); one a session's opening or
+ * edit waits for (`waitedFor`) runs at the daemon's priority.
  */
 async function build(home: string, key: string, program: LocalProgram, pack: string | undefined): Promise<void> {
   if (stored(home, key, program)) return;
   const line = lineOf(home, key);
-  const givesWay = line?.asked !== true;
+  const givesWay = line?.waited !== true;
   if (line !== undefined) line.yields = givesWay;
   await stageProgram(home, program, givesWay, async stage => {
     if (unchangedRules([{ id: key, files: program.files! }]).failures.length !== 0) return;
@@ -165,10 +165,10 @@ function notPrepared(outcome: RrChildOutcome): string {
   return "the engine did not prepare it";
 }
 
-/** A build in a home's line: its answer, whether a session's opening or edit asked for it, and whether its child gives way. */
+/** A build in a home's line: its answer, whether a session's opening or edit waits for it, and whether its child gives way. */
 interface Line {
   answer: Promise<boolean>;
-  asked: boolean;
+  waited: boolean;
   yields: boolean;
 }
 
@@ -227,15 +227,12 @@ export async function prepareLocalProgram(home: string, program: LocalProgram, c
   return knownOutcome(home, key, program) ?? inLine(home, key, program, command);
 }
 
-/**
- * The build of `program` in the home's line, joined where it is there, else put at the line's end. A session's ask (no
- * `command`) runs it at the daemon's priority if its child has not started (`build`).
- */
+/** The build of `program` in the home's line, joined where it is there, else put at the line's end. */
 function inLine(home: string, key: string, program: LocalProgram, command: CommandPreparation | undefined): Promise<boolean> {
   const builds = preparing.get(home) ?? new Map<string, Line>();
-  const line = builds.get(key) ?? { answer: Promise.resolve(false), asked: false, yields: false };
-  line.asked ||= command === undefined;
-  if (builds.has(key)) return line.answer;
+  const joined = builds.get(key);
+  if (joined) return joined.answer;
+  const line: Line = { answer: Promise.resolve(false), waited: false, yields: false };
   // Only one child in this process spends the preparation budget for a home at a time.
   const before = [...builds.values()].map(other => other.answer);
   line.answer = Promise.all(before).then(() => publish(home, key, program, command)).finally(() => {
@@ -247,8 +244,15 @@ function inLine(home: string, key: string, program: LocalProgram, command: Comma
   return line.answer;
 }
 
+/** A session's opening or edit waits for `program`'s build in the line: a child not started yet runs at the daemon's priority. */
+export function waitedFor(home: string, program: LocalProgram): void {
+  const key = programKey(program);
+  const line = key === undefined ? undefined : lineOf(home, key);
+  if (line !== undefined) line.waited = true;
+}
+
 /**
- * Whether `program`'s build runs now below the daemon's priority: its child started before any session asked for it.
+ * Whether `program`'s build runs now below the daemon's priority: its child started before any session waited for it.
  * Under load such a child gets little of a core, so a session's worker prepares its own copy rather than wait for it.
  */
 export function buildYields(home: string, program: LocalProgram): boolean {

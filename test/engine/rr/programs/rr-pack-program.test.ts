@@ -8,7 +8,7 @@ import type { RerailRuleEntry } from "../../../../src/engine/code-rule/code-rule
 import * as fileLock from "../../../../src/engine/native/file-lock.js";
 import * as childProcess from "../../../../src/engine/rr/rr-child-process.js";
 import { READING_IN_BACKGROUND } from "../../../../src/engine/rr/rr-rule-reads.js";
-import { checkGroups, localGroups, localProgram, prepareInstalledPacks, prepareLocalProgram, programKey, usedPrograms, useProgram } from "../../../../src/engine/rr/programs/rr-pack-program.js";
+import { checkGroups, localGroups, localProgram, prepareInstalledPacks, prepareLocalProgram, programKey, usedPrograms, useProgram, waitedFor } from "../../../../src/engine/rr/programs/rr-pack-program.js";
 import { publishImage, restoreImage, sealImage, type ImageOwner } from "../../../../src/engine/rr/programs/rr-program-image.js";
 import { RerailLocalChecks, type RerailLocalChecksHost } from "../../../../src/engine/rr/rr-local-checks.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
@@ -187,8 +187,11 @@ it("keeps one group's refused program refused while another group's program is s
 
 it.each<[string, (home: string) => Promise<unknown>, boolean]>([
   ["a command's request, below the daemon's priority", home => prepareLocalProgram(home, large, {}), true],
-  ["a session's ask, at the daemon's priority", home => prepareLocalProgram(home, large), false],
-  ["a command's request a session asks for before its child starts", home => Promise.all([prepareLocalProgram(home, large, {}), prepareLocalProgram(home, large)]), false],
+  ["a command's request a session waits for before its child starts, at the daemon's priority", async home => {
+    const build = prepareLocalProgram(home, large, {});
+    waitedFor(home, large);
+    await build;
+  }, false],
 ])("prepares under the full run's deadline, neither the description's nor the file check's: %s", async (_name, ask, givesWay) => {
   const home = mkdtempSync(join(tmpdir(), "rr-deadline-"));
   vi.spyOn(checks, "engineBuild").mockReturnValue("engine");

@@ -15,7 +15,7 @@ import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit
 import { asWritten, reportScope, type Gathered } from "./rr-edit-runs.js";
 import type { RrLocalOutcome, RrLocalPool } from "./rr-local-pool.js";
 import { defaultRerailHome } from "../storage/rerail-home.js";
-import { buildingOther, buildYields, checkGroups, groupProgram, largeProgram, localGroups, localProgram, prepareLocalProgram, useProgram, type LocalProgram } from "./programs/rr-pack-program.js";
+import { buildingOther, buildYields, checkGroups, groupProgram, largeProgram, localGroups, localProgram, prepareLocalProgram, useProgram, waitedFor, type LocalProgram } from "./programs/rr-pack-program.js";
 import { preparationsEnded } from "./programs/rr-preparation-requests.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
 import { unchangedRules } from "./rr-rule-files.js";
@@ -197,7 +197,7 @@ export class RerailLocalChecks {
     const build = this.#prepare(home, program);
     // A small program's worker compiles it itself, so the opening waits for no preparation of it, nor for the line of
     // other packs' preparations its own stands in.
-    if (this.#waits(home, group, program)) await build;
+    if (this.#waits(home, group, program)) await this.#waitFor(home, program, build);
     // Measure every program for the first hook's wait, stored or not, so a quick pack's first edit is waited for in
     // its own hook. A worker that finds no stored program prepares its own copy, which the edit then runs in.
     for (const { key, rules } of checkGroups(home, group)) {
@@ -281,7 +281,7 @@ export class RerailLocalChecks {
   #shared(home: string, group: readonly RerailRuleEntry[]): Promise<boolean> | undefined {
     const program = groupProgram(this.#host.workspaceRoot, group);
     const build = this.#prepare(home, program);
-    return buildingOther(home, program) || !this.#waits(home, group, program) ? undefined : build;
+    return buildingOther(home, program) || !this.#waits(home, group, program) ? undefined : this.#waitFor(home, program, build);
   }
 
   /**
@@ -291,6 +291,15 @@ export class RerailLocalChecks {
    */
   #waits(home: string, group: readonly RerailRuleEntry[], program: LocalProgram): boolean {
     return largeProgram(group) && !this.#held(home, group) && !buildYields(home, program);
+  }
+
+  /**
+   * `build`, which an opening or an edit waits for: its child, not started yet, runs at the daemon's priority
+   * (`waitedFor`). A build nobody waits for, a small program's included, gives way to the sessions.
+   */
+  #waitFor(home: string, program: LocalProgram, build: Promise<boolean>): Promise<boolean> {
+    waitedFor(home, program);
+    return build;
   }
 
   /**
