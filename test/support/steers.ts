@@ -4,10 +4,14 @@ import { ADAPTER_CAPABILITIES, type RuleSteerDelivery, steerBlock, type RerailHo
 type SteerMetadata = Parameters<RuleSteerDelivery["requestSteer"]>[3];
 
 /**
- * The steers a test has the runtime drop before they reach the agent, kept as the runtime keeps them (`droppedSince` in
- * src/runtime/runtime.ts): by the steer's lane and file, the highest revision dropped. `wasUndelivered` answers a lane's
- * question of a file at a revision as the runtime does: true where that lane's steer of it at that revision or later
- * was dropped. `sourceRevision` answers with the revision that dropped it.
+ * The steers a test has the runtime drop before they reach the agent, kept by the steer's lane and file, the highest
+ * revision dropped, as `droppedSince` in src/runtime/runtime.ts keeps them. `wasUndelivered` is true where that lane's
+ * steer of a file at a revision or later was dropped; `sourceRevision` answers with the revision that dropped it.
+ *
+ * It models less than the runtime: it keeps the revision given at the drop, where the runtime raises a file's revision
+ * with each later batch; it matches a lane exactly, with none of the runtime's drops of a steer that names no lane; it
+ * keeps one record for every session, whatever `sessionId` asks; `sourceRevision` answers undefined for a file no drop
+ * named, where the runtime answers 0; and a drop with no `now` takes the revision after the steer's.
  */
 export function droppedSteers() {
   const drops = new Map<string, number>();

@@ -958,25 +958,15 @@ one and each worktree) share.
   a run over the whole checkout after edits, a scan's run), so a ready checkout's check waits only for the turn going
   on. No run waits in the queue longer than its own deadline: one whose turn has not come by then starts no process
   and records each of its rules as not checked, saying how long it waited behind how many runs, so every check's audit
-  ends within its wait and its deadline. An edit check that missed its turn, or whose worker or run failed, is checked
-  again without another write of the file: a file-local check keeps its place in the queue and is checked there, and
-  an attempt that fails again waits for the agent's next turn end. A check stopped at its own time or memory limit is
-  not run again.
-  A native edit check that throws runs again at the next event or turn end. If a batch reaches its 60 s deadline,
-  Rerail retries each edit separately. A second timeout stops only the edit that timed out alone. If rules change
-  during a check, the new rules check the latest edit, including sources whose package facts the edit changed.
-  If another writer's change makes a warning stale before or after it enters the queue, `touched-files` checks
-  the current file on disk. In `ai-output`, the next reading of the rules or the end of the turn checks the
-  agent's surviving lines on disk. A log audit reports the other writer's change separately.
-  If a `.rerail` rule file changed since Rerail read it, the check waits for the next reading. It then runs the
-  current rules. A rule edited by hand under `created-rules/` may still need a daemon restart. The check reports
-  lines written since the oldest unreported edit, once the file on disk holds them. Where another program changed
-  the file before or during a check, the end of the turn checks the agent's lines the file still holds. A tie's
-  warning, which a check in another session found, is kept the same way in each session it reaches: one dropped
-  before the agent read it is checked again at the next event or turn end. A session that still owes an earlier
-  warning of the same file keeps that one alone: the tie's can then be said twice, or not again once dropped
-  (#1903). At turn end,
-  the wait for checks that can steer includes the session's queued file-local checks.
+  ends within its wait and its deadline. An edit check that missed its turn or failed, or whose warning was dropped
+  before the agent read it, is checked again without another write of the file: once right away (a file-local check
+  at the place it kept in the queue, a native check at the next event), then only at the agent's turn end while it
+  keeps failing. A check stopped at its own time or memory limit is not run again; native checks retry alone, once,
+  each edit of a batch that reached its 60 s deadline. A check one of whose `.rerail` rule files changed since Rerail
+  read it waits for the next reading of the rules (a rule edited by hand under `created-rules/` may need a daemon
+  restart). At turn end, the wait for checks that can steer includes the session's queued file-local checks. What is
+  owed is kept in the daemon's memory: a check still owed when its session or the daemon ends is not run.
+  [Decision 0799](final-shape/decisions/0799-an-edit-whose-rerail-check-did-not-run-is-checked-again.md) has the rest.
   The children's memory together is bounded (`RERAIL_RR_MEMORY_MB`, half the
   machine's by default, which also bounds each child on its own; past it, the session no check used for longest and
   none is using or waiting for now is ended, and one a check waits for only once every other is). Each child's engine

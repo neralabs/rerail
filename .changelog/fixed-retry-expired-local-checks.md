@@ -1,1 +1,1 @@
-Rerail checks an edit again without another write when its check did not run, and recovers dropped warnings, including many an edit caused in another file or lost when two sessions tied on a change. Native checks follow rule changes and retry a timeout once.
+Rerail checks an edit again without another write when its check did not run or failed, and recovers warnings dropped before the agent read them, including findings an edit caused in another file and most warnings lost when two sessions tied on a change. Native checks follow rule changes and retry a timeout once.
