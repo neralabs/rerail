@@ -4,13 +4,14 @@
 // for a realpath whichever form the reader calls.
 import { lstatSync, openSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import type * as Fs from "node:fs";
-import { mkdir, mkdtemp, realpath, rename, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
 import type * as FsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { NativeCodeRuleEnforcer } from "../../../../src/engine/code-rule/code-rule-enforcer.js";
 import { codeRuleSchema } from "../../../../src/engine/code-rule/code-rule-schema.js";
+import type { AuditResult } from "../../../../src/engine/audit/audit.js";
 import type { SteerMetadata } from "../../../../src/engine/code-rule/code-rule.js";
 import { loadNativeBinding } from "../../../../src/engine/native/native.js";
 import { temporaryDirectories } from "../../../support/hook-events.js";
@@ -33,14 +34,28 @@ const NEEDLE = testCodeRuleCatalog([codeRuleSchema.parse({
   }],
 })]);
 
-/** Checks `src/a.py` once, its evaluation throwing, runs `meanwhile` and ends the turn: the steers the check from disk queued. */
-async function retriedFromDisk(root: string, meanwhile: () => Promise<void>): Promise<SteerMetadata[]> {
+/** What the check from disk did: the steers it queued, the audits recorded after the edit's own, how often it opened `src/a.py`. */
+interface Retried {
+  readonly queued: SteerMetadata[];
+  readonly ended: AuditResult[];
+  readonly opened: number;
+}
+
+/**
+ * Checks `src/a.py` once, its evaluation throwing, runs `meanwhile` and ends the turn; with `events`, lets that many
+ * events and one more turn end pass.
+ */
+async function retriedFromDisk(root: string, meanwhile: () => Promise<void>, events = 0): Promise<Retried> {
   const generatedText = "a = NEEDLE\n";
+  const file = join(root, "src", "a.py");
   await mkdir(join(root, "src"));
-  await writeFile(join(root, "src", "a.py"), generatedText);
+  await writeFile(file, generatedText);
   const queued: SteerMetadata[] = [];
+  const ended: AuditResult[] = [];
+  let started = 0;
   const enforcer = new NativeCodeRuleEnforcer(NEEDLE, {
     workspaceRoot: root, scope: "ai-output", mode: "steer",
+    audits: { start: () => `audit-${(started += 1)}`, finish: (_id, result) => void ended.push(result), progress() {}, interrupt() {} },
     steerDelivery: { requestSteer: async (_session, _delivery, _content, metadata) => { queued.push(metadata!); } },
   });
   try {
@@ -51,9 +66,16 @@ async function retriedFromDisk(root: string, meanwhile: () => Promise<void>): Pr
     });
     await enforcer.settleGeneratedEdits();
     await meanwhile();
+    vi.mocked(openSync).mockClear();
     enforcer.turnEnded();
     await enforcer.settleGeneratedEdits();
-    return queued;
+    for (let event = 0; event < events; event += 1) {
+      enforcer.refreshCodeRules();
+      await enforcer.settleGeneratedEdits();
+    }
+    if (events > 0) enforcer.turnEnded();
+    await enforcer.settleGeneratedEdits();
+    return { queued, ended: ended.slice(1), opened: vi.mocked(openSync).mock.calls.filter(([asked]) => String(asked) === file).length };
   } finally {
     vi.restoreAllMocks();
     for (const spied of [realpathSync, openSync, lstatSync, realpath]) vi.mocked(spied).mockReset();
@@ -88,11 +110,20 @@ async function afterOpening(path: string, change: () => void): Promise<void> {
   }) as typeof lstatSync);
 }
 
+/** `openSync` as the system gives it, except for `path`, which it refuses as a file this account may not read. */
+async function refuseOpen(path: string): Promise<void> {
+  const actual = await vi.importActual<typeof Fs>("node:fs");
+  vi.mocked(openSync).mockImplementation((asked, flags, mode) => {
+    if (String(asked) === path) throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+    return actual.openSync(asked, flags, mode);
+  });
+}
+
 // Where names ignore case (Windows, and macOS by default) the realpath spells each name as the disk stores it, not as
 // the session wrote it: stood in by a disk that stores the session's `src/a.py` as `Src/A.py`.
 it("reads a file whose name the disk stores in another case than the session wrote it", async () => {
   const root = await realpath(await temporaryDirectory());
-  const queued = await retriedFromDisk(root, () => realpathOf(join(root, "src", "a.py"), join(root, "Src", "A.py")));
+  const { queued } = await retriedFromDisk(root, () => realpathOf(join(root, "src", "a.py"), join(root, "Src", "A.py")));
   expect(queued).toMatchObject([{ revision: 1, generatedEdit: { violations: [
     { ruleId: "test:needle", path: "src/a.py", span: { startLine: 0, startColumn: 4 } },
   ] } }]);
@@ -108,7 +139,7 @@ it.each([
   const root = await realpath(await temporaryDirectory());
   const outside = await mkdtemp(join(tmpdir(), "rerail-outside-"));
   try {
-    const queued = await retriedFromDisk(root, async () => {
+    const { queued } = await retriedFromDisk(root, async () => {
       if (change.startsWith("a folder")) {
         await writeFile(join(outside, "a.py"), "a = NEEDLE\n");
         await rename(join(root, "src"), join(root, "moved"));
@@ -127,4 +158,21 @@ it.each([
   } finally {
     await removeFolder(outside);
   }
+});
+
+// When the check from disk comes, the file is gone, holds no line the agent wrote, or cannot be read: it is read once
+// and owed no more, and one that cannot be read is recorded with the failure the edit's own check records.
+it.each([
+  { change: "it was deleted", failures: [] },
+  { change: "another program rewrote the line the agent wrote", failures: [] },
+  { change: "it cannot be read", failures: [[{ clauseId: "source", code: "source-incomplete", message: "EACCES: permission denied", path: "src/a.py", stage: "read" }]] },
+])("opens the file once and checks it no more when $change", async ({ change, failures }) => {
+  const root = await realpath(await temporaryDirectory());
+  const file = join(root, "src", "a.py");
+  const { ended, opened } = await retriedFromDisk(root, async () => {
+    if (change === "it was deleted") await rm(file);
+    else if (change === "it cannot be read") await refuseOpen(file);
+    else await writeFile(file, "a = 2\n");
+  }, 2);
+  expect({ opened, failures: ended.map(result => result.failures) }).toEqual({ opened: 1, failures });
 });

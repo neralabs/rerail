@@ -2128,8 +2128,10 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     if (version >= file.revision) await this.#pump;
     const revision = this.#retryRevision(file, version);
     const edit = this.#currentEdit(path, language);
+    if (!this.#owesFromDisk(file, edit, attributed)) return;
     const stored = await this.#retryFromDisk(file, edit, version, attributed);
-    // A new write takes the record. A log batch only makes this read stale: leave it for the next event.
+    // A new write takes the record. A log batch or another session's change only makes this read stale: it waits for
+    // the turn's end, which checks the file again.
     if (stored && this.#retryStillCurrent(file, version, revision)) {
       stored.timedOut = timedOut;
       this.#retryEdit({ ...file, revision }, stored);
@@ -2145,10 +2147,23 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     return this.#owed.current([file]).length > 0 && this.#versions.get(file.edit.path) === version && this.#retryRevision(file, version) === revision;
   }
 
+  /**
+   * Whether `edit`, the file on disk now, still holds lines the check from disk owes `file`. In ai-output scope one that
+   * is gone or holds none of the agent's lines owes nothing more, and one that cannot be read is recorded with the
+   * failure the edit's own check records (`#readFailureForEdit`): each is forgotten, so no later event reads it again.
+   */
+  #owesFromDisk(file: Gathered, edit: CodeRuleEdit, attributed: AuditAttributed): boolean {
+    const { scope, mode, revision } = file;
+    if (scope !== "ai-output" || (edit.generatedText !== undefined && hasSurvivingGeneratedLines(scope, file.edit, file.base, edit.generatedText))) return true;
+    const unread = this.#readFailureForEdit(edit.path, edit);
+    if (unread !== undefined) this.#recordImmediate(scope, mode, revision, [edit.path], [unread], attributed);
+    this.#owed.forget([file]);
+    return false;
+  }
+
   async #retryFromDisk(file: Gathered, edit: CodeRuleEdit, version: number, attributed: AuditAttributed): Promise<StoredEdit | undefined> {
     const { scope, mode } = file;
-    const { path, generatedText } = edit;
-    if (scope === "ai-output" && (generatedText === undefined || !hasSurvivingGeneratedLines(scope, file.edit, file.base, generatedText))) return undefined;
+    const { path } = edit;
     try {
       const stored = await this.#store(edit, version, scope, mode, attributed);
       if (scope === "ai-output") stored.projected = { edit: file.edit, base: file.base };
