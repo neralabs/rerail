@@ -1995,9 +1995,9 @@ function objectOfType(answer: string | undefined, type: "blob" | "tree"): string
 }
 
 /**
- * The questions for one `git cat-file --batch-check` ({@link askInParts}), in parts: the generator gives each part once
- * Git has answered every question of the part before, and is handed those answers, one line a question, in order
- * ({@link objectOfType}).
+ * The questions for one `git cat-file --batch-check` ({@link askInParts}), in parts of at least one question: the
+ * generator gives each part once Git has answered every question of the part before, and is handed those answers, one
+ * line a question, in order ({@link objectOfType}).
  */
 type BatchCheckParts = Generator<readonly string[], void, readonly string[]>;
 
@@ -2025,10 +2025,10 @@ async function askInParts(cwd: string, parts: BatchCheckParts, options: GitReadO
 /** {@link askInParts}'s side of the conversation: the part Git is answering, and the answers that came for it. */
 class PartsAsked {
   readonly #parts: BatchCheckParts;
+  readonly #read = lineReader(line => this.#answer(line));
   #part: readonly string[] | undefined;
   #answers: string[] = [];
   #stdin: Writable | undefined;
-  #read: (chunk: Buffer) => void = () => undefined;
 
   constructor(parts: BatchCheckParts) {
     this.#parts = parts;
@@ -2040,11 +2040,9 @@ class PartsAsked {
     return this.#part !== undefined;
   }
 
-  /** Writes the part to be answered to a Git that just started: a start that found no program was answered nothing. */
+  /** Writes the part to be answered to a Git that just started: one started again had found no program, and printed nothing. */
   start(stdin: Writable): void {
     this.#stdin = stdin;
-    this.#answers = [];
-    this.#read = lineReader(line => this.#answer(line));
     this.#write();
   }
 
@@ -2067,19 +2065,17 @@ class PartsAsked {
     this.#write();
   }
 
+  /** Writes the part to be answered, or ends the input once none is left. A write to a Git that has exited fails unseen ({@link streamGit}). */
   #write(): void {
-    const stdin = this.#stdin;
-    if (this.#part === undefined) stdin?.end();
-    else if (stdin?.writable === true) stdin.write(this.#part.map(question => `${question}\n`).join(""));
+    if (this.#part === undefined) this.#stdin?.end();
+    else this.#stdin?.write(this.#part.map(question => `${question}\n`).join(""));
   }
 }
 
-/** The next part of `parts` that asks anything, handing it `answers`; undefined once there is none. */
+/** The next part of `parts`, handing it `answers`; undefined once there is none. */
 function nextPart(parts: BatchCheckParts, answers: readonly string[]): readonly string[] | undefined {
-  for (let next = parts.next(answers); next.done !== true; next = parts.next([])) {
-    if (next.value.length > 0) return next.value;
-  }
-  return undefined;
+  const next = parts.next(answers);
+  return next.done === true ? undefined : next.value;
 }
 
 /** Hands `onLine` each whole line of the chunks it is given, without its newline, decoded once whole. */

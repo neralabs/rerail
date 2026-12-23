@@ -33,6 +33,11 @@ function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", ["-c", "user.name=Rerail", "-c", "user.email=rerail@local", ...args], { cwd, encoding: "utf8" });
 }
 
+/** The id Git gives a blob of `text` in a SHA-1 repository. */
+function blobId(text: string): string {
+  return createHash("sha1").update(`blob ${Buffer.byteLength(text)}\0${text}`).digest("hex");
+}
+
 async function repository(files: Record<string, string>): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "rerail-git-blobs-"));
   roots.push(root);
@@ -112,11 +117,20 @@ describe("readGitBlobIds", () => {
     await expect(readGitBlobIds(root, ["HEAD:./a.py"])).resolves.toEqual(new Map());
   });
 
+  it("names each blob of a part whose answers reach it in more than one read", async () => {
+    const files = Object.fromEntries(Array.from({ length: 10 }, (_, index) => [`f${index}.py`, `${index}\n`]));
+    const root = await repository(files);
+    // Most answers repeat a missing path of some 200 characters: over 200 KB in all, more than the pipe gives at once.
+    const revisions = Array.from({ length: 1_000 }, (_, index) => index % 100 === 0 ? `HEAD:./f${index / 100}.py` : `HEAD:./${"long/".repeat(40)}${index}.py`);
+    expect(Object.fromEntries(await readGitBlobIds(root, revisions)))
+      .toEqual(Object.fromEntries(Object.entries(files).map(([path, text]) => [`HEAD:./${path}`, blobId(text)])));
+  });
+
   it("keeps the ids Git named before it stopped", async () => {
     const root = await repository({ "a.py": "1\n" });
     // Asked from the Git folder, Git answers the first and stops at the second: `./` names a path in a working tree.
     await expect(readGitBlobIds(join(root, ".git"), ["HEAD:a.py", "HEAD:./a.py", "HEAD:a.py"]))
-      .resolves.toEqual(new Map([["HEAD:a.py", git(root, "rev-parse", "HEAD:a.py").trim()]]));
+      .resolves.toEqual(new Map([["HEAD:a.py", blobId("1\n")]]));
   });
 });
 
@@ -150,8 +164,6 @@ describe("gitHeldAtTips", () => {
     });
     execFileSync("git", ["fast-import", "--quiet"], { cwd: root, input: commits.join("") });
   }
-
-  const blobId = (text: string): string => createHash("sha1").update(`blob ${Buffer.byteLength(text)}\0${text}`).digest("hex");
 
   it.each([1, 2, 3])("finds what asking each file at each tip finds, in a history made from seed %i", async seed => {
     const root = await repository({ "a.py": "1\n" });
