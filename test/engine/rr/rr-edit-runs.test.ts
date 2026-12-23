@@ -253,13 +253,14 @@ describe("a session's .rerail runs after its edits", () => {
     }
   });
 
-  // The check from disk reads the file as the native one does: a link at its name or a FIFO is no file it can check.
+  // In ai-output scope the retry reads the file, as the native check from disk does: a link at its name or a FIFO is no
+  // file it can check.
   it.for(["a link to a file outside the checkout that holds the text it wrote", "a FIFO"])(
     "runs nothing for a waited edit whose file became %s", async (became, context) => {
       if (became === "a FIFO" && process.platform === "win32") context.skip("Windows has no FIFO");
       vi.useFakeTimers();
       const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
-      const { runs, finished, write, slots, edits } = session([assert]);
+      const { runs, finished, write, slots, edits } = session([assert], "ai-output");
       const held = Promise.withResolvers<void>();
       void slots.take(() => held.promise);
       const outside = mkdtempSync(join(tmpdir(), "rr-edit-runs-outside-"));
