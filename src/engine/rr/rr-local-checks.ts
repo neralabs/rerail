@@ -15,7 +15,7 @@ import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit
 import { asWritten, reportScope, type Gathered } from "./rr-edit-runs.js";
 import type { RrLocalOutcome, RrLocalPool } from "./rr-local-pool.js";
 import { defaultRerailHome } from "../storage/rerail-home.js";
-import { buildingOther, checkGroups, groupProgram, largeProgram, localGroups, localProgram, prepareLocalProgram, useProgram } from "./programs/rr-pack-program.js";
+import { buildingOther, checkGroups, groupProgram, largeProgram, localGroups, localProgram, prepareLocalProgram, useProgram, type LocalProgram } from "./programs/rr-pack-program.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { insideAny, takes } from "./rr-rule-scope.js";
@@ -119,6 +119,9 @@ export class RerailLocalChecks {
   #closed = false;
   /** The stored programs the last warm-up asked for: each image stays while this checkout's session is open. */
   #programs: (() => void)[] = [];
+  /** The shared builds this session's opening and edits asked for and may not have waited for: its close waits for them. */
+  // not checkout-keyed: this checkout's own builds, each removed once it ends.
+  readonly #preparing = new Set<Promise<boolean>>();
 
   constructor(host: RerailLocalChecksHost) {
     this.#host = host;
@@ -190,7 +193,7 @@ export class RerailLocalChecks {
     const program = groupProgram(this.#host.workspaceRoot, group);
     const home = defaultRerailHome();
     this.#programs.push(useProgram(home, program));
-    const build = prepareLocalProgram(home, program);
+    const build = this.#prepare(home, program);
     // A small program's worker compiles it itself, so the opening waits for no preparation of it, nor for the line of
     // other packs' preparations its own stands in.
     if (largeProgram(group) && !this.#held(group)) await build;
@@ -203,8 +206,11 @@ export class RerailLocalChecks {
     }
   }
 
-  /** End all open checks as `interrupted` while the audit store is still open. */
-  close(): void {
+  /**
+   * End all open checks as `interrupted` while the audit store is still open. Resolves once every shared build this
+   * session asked for has ended, so no preparation child it started outlives it.
+   */
+  async close(): Promise<void> {
     this.#closed = true;
     this.#releasePrograms();
     this.#bases.clear();
@@ -213,6 +219,16 @@ export class RerailLocalChecks {
       check.controller.abort();
       this.#finish(check, { status: "interrupted" });
     }
+    await Promise.allSettled(this.#preparing);
+  }
+
+  /** `prepareLocalProgram`, kept until it ends for `close` to wait for. */
+  #prepare(home: string, program: LocalProgram): Promise<boolean> {
+    const build = prepareLocalProgram(home, program);
+    this.#preparing.add(build);
+    const ended = (): void => { this.#preparing.delete(build); };
+    void build.then(ended, ended);
+    return build;
   }
 
   async #runWritten(written: readonly Gathered[], owner: AuditOwner): Promise<void> {
@@ -262,7 +278,7 @@ export class RerailLocalChecks {
    */
   #shared(home: string, group: readonly RerailRuleEntry[]): Promise<boolean> | undefined {
     const program = groupProgram(this.#host.workspaceRoot, group);
-    const build = prepareLocalProgram(home, program);
+    const build = this.#prepare(home, program);
     return !largeProgram(group) || buildingOther(home, program) || this.#held(group) ? undefined : build;
   }
 

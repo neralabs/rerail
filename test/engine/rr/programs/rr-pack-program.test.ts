@@ -241,10 +241,10 @@ it("holds the program of the rules on in some folder that a session's warm-up as
   try {
     await local.warm();
     const packs = Object.keys(counts).map(id => rest.filter(rule => rule.provenance.source.packId === id));
-    expect(lock).toHaveBeenCalledTimes(6);
     expect(usedPrograms(home)).toEqual(new Set([entries, ...packs].map(group => programKey(localProgram(group)))));
-    local.close();
-    expect(usedPrograms(home)).toEqual(new Set());
+    // The small programs' builds go on past the opening; the close ends once each has asked for the home's lock.
+    await local.close();
+    expect([lock.mock.calls.length, usedPrograms(home)]).toEqual([6, new Set()]);
   } finally {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();

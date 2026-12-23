@@ -169,7 +169,7 @@ describe("RerailLocalChecks", () => {
     } finally {
       release.resolve();
       await Promise.all([acted, other]);
-      local.close();
+      await local.close();
       vi.unstubAllEnvs();
     }
   });
@@ -216,7 +216,40 @@ describe("RerailLocalChecks", () => {
     } finally {
       release.resolve();
       await Promise.all([acted, build]);
-      local.close();
+      await local.close();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("closes once the build its opening asked for has ended", async () => {
+    vi.mocked(programs.prepareLocalProgram).mockRestore();
+    const root = tempDir("rr-local-close-");
+    const ruleDir = tempDir("rr-local-close-rules-");
+    vi.stubEnv("RERAIL_HOME", tempDir("rr-local-close-home-"));
+    vi.spyOn(compileChecks, "engineBuild").mockReturnValue("engine");
+    const release = Promise.withResolvers<void>();
+    let built = false;
+    vi.spyOn(childProcess, "runChild").mockImplementation(async () => {
+      await release.promise;
+      built = true;
+      return { status: "failed", message: "held" };
+    });
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const rules = [makeRule(ruleDir, "no-bad-ts", ["**/*.ts"], "typescript")];
+    const local = new RerailLocalChecks({
+      sessionId: "s1", workspaceRoot: root, rules: () => rules, catalogRevision: () => "v1",
+      audits: { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
+      steerTarget: { sessionId: "s1", delivery: { requestSteer: async () => undefined }, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
+      nestedCheckouts: () => [], pool: { canDivide: false, holds: () => false, warm: async () => undefined } as unknown as RrLocalPool,
+    });
+    try {
+      // A small program's opening ends while its build still runs.
+      await local.warm();
+      setImmediate(() => release.resolve());
+      await local.close();
+      expect(built).toBe(true);
+    } finally {
+      release.resolve();
       vi.unstubAllEnvs();
     }
   });

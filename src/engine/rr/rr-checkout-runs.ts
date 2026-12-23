@@ -320,15 +320,15 @@ export class CheckoutRerailRuns {
   /**
    * The session's checks end: every run of theirs is left or killed, no audit of theirs is left running, and the
    * checkout's session is let go (with the last session working in the checkout, its child is killed). Resolves once
-   * that child has exited.
+   * that child has exited, and every preparation the session asked for has ended.
    */
   async close(): Promise<void> {
-    this.#local.close();
+    const preparations = this.#local.close();
     this.#checks.close();
     this.#edits.close();
     for (const run of this.#audits.values()) run.abort();
     this.#audits.clear();
     this.#localPool.forget(this.#host.workspaceRoot);
-    await Promise.all([this.#session.release(), this.#localPool.release()]);
+    await Promise.all([this.#session.release(), this.#localPool.release(), preparations]);
   }
 }
