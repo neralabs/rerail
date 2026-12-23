@@ -9,7 +9,7 @@ import { rulePackFileSchema } from "../../../src/engine/catalog/rule-packs.js";
 import type { CodeRuleEdit, RuleSteerDelivery, SteerMetadata } from "../../../src/engine/code-rule/code-rule.js";
 import type { RerailRuleEntry, RerailRunDocument } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { RrAuditRun } from "../../../src/engine/rr/rr-audit-run.js";
-import { OwedEdits, RerailEditRuns } from "../../../src/engine/rr/rr-edit-runs.js";
+import { editRunTiming, OwedEdits, RerailEditRuns } from "../../../src/engine/rr/rr-edit-runs.js";
 import { RrRunQueue } from "../../../src/engine/rr/rr-run-queue.js";
 import { RrRunSlots } from "../../../src/engine/rr/rr-run-slots.js";
 import type { RrBudgets, RrFinding, RrRun, RrRunOutcome } from "../../../src/engine/rr/rr-runner.js";
@@ -58,10 +58,10 @@ const completed = (findings: RrFinding[]): RrRunOutcome => ({ status: "completed
 const BUDGETS: RrBudgets = { deadlineMs: 30_000, threads: 2, memoryBytes: 1024 ** 3, store: false };
 
 /**
- * A session's `.rerail` runs over fakes in the checkout at `at`: a runner whose runs end when the test says, the
- * audits and steers it records.
+ * A session's `.rerail` runs over fakes in the checkout at `at`, its queue starting a run once the checkout went
+ * `quietMs` without a write: a runner whose runs end when the test says, the audits and steers it records.
  */
-function session(rules: RerailRuleEntry[], scope: AuditScope = "touched-files", at = root) {
+function session(rules: RerailRuleEntry[], scope: AuditScope = "touched-files", at = root, quietMs = 1) {
   const runs: { run: RrRun; end: (outcome: RrRunOutcome) => void }[] = [];
   const runner = (run: RrRun): Promise<RrRunOutcome> => {
     const { promise, resolve } = Promise.withResolvers<RrRunOutcome>();
@@ -91,7 +91,7 @@ function session(rules: RerailRuleEntry[], scope: AuditScope = "touched-files", 
     sourceRevision: runtime.drops.sourceRevision,
   };
   const slots = new RrRunSlots(runner);
-  const queue = new RrRunQueue(at, { deadlineMs: 30_000, quietMs: 1 }, slots);
+  const queue = new RrRunQueue(at, { deadlineMs: 30_000, quietMs }, slots);
   const edits = new RerailEditRuns({
     sessionId: "session",
     workspaceRoot: at,
@@ -386,15 +386,17 @@ describe("a session's .rerail runs after its edits", () => {
   ])("checks at the turn's end, with no other write, the session's lines a file another writer changed $when still holds, and none of that writer's", async ({ when, first }) => {
     vi.useFakeTimers();
     const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
-    const { runs, started, finished, steers, write, edits } = session([assert], "ai-output");
+    // The product's own quiet period, which the check the turn's end owes does not wait for.
+    const { quietMs } = editRunTiming({});
+    const { runs, started, finished, steers, write, edits } = session([assert], "ai-output", root, quietMs);
     const changed = "import os\nassert os\nx = 1\nassert y\n";
     const found = completed([finding(assert.id, "shop/views.py", 1, 10, 19), finding(assert.id, "shop/views.py", 3, 26, 34)]);
     try {
       onDisk("shop/views.py", "x = 1\nassert y\n");
       write(1, written("shop/views.py", "x = 1\nassert y\n", "x = 1\n"));
       if (when === "before the run's turn") onDisk("shop/views.py", changed);
-      // The queue's quiet period of 1 ms passes and the run's turn comes.
-      await vi.advanceTimersByTimeAsync(1);
+      // The queue's quiet period passes and the run's turn comes.
+      await vi.advanceTimersByTimeAsync(quietMs);
       if (when === "while the run went on") {
         onDisk("shop/views.py", changed);
         runs[0]!.end(found);
@@ -405,7 +407,7 @@ describe("a session's .rerail runs after its edits", () => {
       expect(finished).toEqual(first);
       expect(steers).toEqual([]);
       edits.turnEnded();
-      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(0);
       expect(runs).toHaveLength(first.length + 1);
       runs.at(-1)!.end(found);
       await vi.advanceTimersByTimeAsync(0);

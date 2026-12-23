@@ -64,9 +64,17 @@ export class RrRunQueue {
 
   /** `owner` wrote files it has gathered: it joins the next run, which starts once the checkout is quiet. */
   want(owner: RrRunOwner): void {
+    this.#flushed = false;
+    this.rejoin(owner);
+  }
+
+  /**
+   * `owner` gathered again files a run did not check (a retry): it joins the next run as a write does, but a retry is
+   * no write of the agent's, so a run the turn's end asked for (`flush`) still starts at once.
+   */
+  rejoin(owner: RrRunOwner): void {
     this.#waiting.add(owner);
     this.#lastWriteAt = performance.now();
-    this.#flushed = false;
     this.#schedule();
   }
 
