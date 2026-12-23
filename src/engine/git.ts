@@ -1917,7 +1917,7 @@ function* blobIdsOf(revisions: readonly string[], ids: Map<string, string>): Bat
   for (const part of inParts(revisions, QUESTIONS_AT_ONCE)) {
     const answers = yield part;
     part.forEach((revision, index) => {
-      const id = objectOfType(answers[index], "blob");
+      const id = blobOf(answers[index]);
       if (id !== undefined) ids.set(revision, id);
     });
   }
@@ -1931,13 +1931,12 @@ export interface FileAtTips {
 
 /**
  * Of `files`, in their order, those one of the commits `tips` holds at its path as one of its ids: what asking Git for
- * each file at each tip (`<tip>:./<path>`) finds. Each distinct tree of the tips is asked once, since `<tip>:./<path>`
- * reads the tip's tree: the trees that hold the first file first, then the rest, each group in the tips' order, as the
- * files a restore or a new worktree brings mostly come from one tree. A file is asked no more once a tree holds it, so
- * the order changes which questions are asked, never what is held. Every question goes to one
- * `git cat-file --batch-check` in parts of `questionsAtOnce` ({@link askInParts}), so what is held at once stays one
- * part whatever files × tips is. A file no answer placed is not held: past the read's time limit, without Git, once
- * `options.signal` is aborted, and a path holding a newline, which cannot be asked.
+ * each file at each tip (`<tip>:./<path>`) finds. The tips are asked in turn: those that hold the first file first, then
+ * the rest, each group in the tips' order, as the files a restore or a new worktree brings mostly come from one tip. A
+ * file is asked no more once a tip holds it, so the order changes which questions are asked, never what is held. Every
+ * question goes to one `git cat-file --batch-check` in parts of `questionsAtOnce` ({@link askInParts}), so what is held
+ * at once stays one part whatever files × tips is. A file no answer placed is not held: past the read's time limit,
+ * without Git, once `options.signal` is aborted, and a path holding a newline, which cannot be asked.
  */
 export async function gitHeldAtTips<T extends FileAtTips>(
   cwd: string,
@@ -1951,50 +1950,36 @@ export async function gitHeldAtTips<T extends FileAtTips>(
   return files.filter(file => held.has(file));
 }
 
-/** Asks each distinct tree of `tips` in turn for the files of `files` none before it held, putting in `held` each it holds. */
+/** Asks each of `tips` in turn for the files of `files` none before it held, putting in `held` each it holds. */
 function* heldAtTips(tips: readonly string[], files: readonly FileAtTips[], held: Set<FileAtTips>, size: number): BatchCheckParts {
-  const trees = [...(yield* treesOf(tips, size))];
   const [first, ...rest] = files;
-  const order = first === undefined ? trees : yield* holdersFirst(trees, first, held, size);
-  for (const tree of order) yield* heldInTree(tree, rest.filter(file => !held.has(file)), held, size);
+  const order = first === undefined ? tips : yield* holdersFirst(tips, first, held, size);
+  for (const tip of order) yield* heldAtTip(tip, rest.filter(file => !held.has(file)), held, size);
 }
 
-/** `trees`, those that hold `file` first, each group in its order; `file` goes in `held` once one holds it. */
-function* holdersFirst(trees: readonly string[], file: FileAtTips, held: Set<FileAtTips>, size: number): Generator<readonly string[], string[], readonly string[]> {
+/** `tips`, those that hold `file` first, each group in its order; `file` goes in `held` once one holds it. */
+function* holdersFirst(tips: readonly string[], file: FileAtTips, held: Set<FileAtTips>, size: number): Generator<readonly string[], string[], readonly string[]> {
   const holding = new Set<string>();
-  for (const part of inParts(trees, size)) {
-    const answers = yield part.map(tree => `${tree}:./${file.path}`);
-    part.forEach((tree, index) => {
-      if (holds(file, answers[index])) holding.add(tree);
+  for (const part of inParts(tips, size)) {
+    const answers = yield part.map(tip => `${tip}:./${file.path}`);
+    part.forEach((tip, index) => {
+      if (holds(file, answers[index])) holding.add(tip);
     });
   }
   if (holding.size > 0) held.add(file);
-  return [...trees.filter(tree => holding.has(tree)), ...trees.filter(tree => !holding.has(tree))];
+  return [...tips.filter(tip => holding.has(tip)), ...tips.filter(tip => !holding.has(tip))];
 }
 
 /** Whether a batch check's `answer` names one of `file`'s blob ids. */
 function holds(file: FileAtTips, answer: string | undefined): boolean {
-  const id = objectOfType(answer, "blob");
+  const id = blobOf(answer);
   return id !== undefined && file.ids.includes(id);
 }
 
-/** The distinct trees of `tips` (`<tip>^{tree}`), in the order of the first tip of each; a tip with none is left out. */
-function* treesOf(tips: readonly string[], size: number): Generator<readonly string[], Set<string>, readonly string[]> {
-  const trees = new Set<string>();
-  for (const part of inParts(tips, size)) {
-    const answers = yield part.map(tip => `${tip}^{tree}`);
-    for (const answer of answers) {
-      const tree = objectOfType(answer, "tree");
-      if (tree !== undefined) trees.add(tree);
-    }
-  }
-  return trees;
-}
-
-/** Asks `tree` for `files` a part at a time, putting in `held` each it holds at its path as one of its ids. */
-function* heldInTree(tree: string, files: readonly FileAtTips[], held: Set<FileAtTips>, size: number): BatchCheckParts {
+/** Asks `tip` for `files` a part at a time, putting in `held` each it holds at its path as one of its ids. */
+function* heldAtTip(tip: string, files: readonly FileAtTips[], held: Set<FileAtTips>, size: number): BatchCheckParts {
   for (const part of inParts(files, size)) {
-    const answers = yield part.map(({ path }) => `${tree}:./${path}`);
+    const answers = yield part.map(({ path }) => `${tip}:./${path}`);
     part.forEach((file, index) => {
       if (holds(file, answers[index])) held.add(file);
     });
@@ -2007,19 +1992,18 @@ function* inParts<T>(items: readonly T[], size: number): Generator<readonly T[],
 }
 
 /**
- * The id `answer`, a line of `git cat-file --batch-check=%(objectname) %(objecttype)`, names when its object is a
- * `type`. A line is `<oid> <type>`, or `<question> missing` (or `ambiguous`), which repeats the question and so may hold
- * any text, spaces included: only a whole line of an object id and the type names one.
+ * The blob id `answer`, a line of `git cat-file --batch-check=%(objectname) %(objecttype)`, names. A line is
+ * `<oid> <type>`, or `<question> missing` (or `ambiguous`), which repeats the question and so may hold any text, spaces
+ * included: only a whole line of an object id and `blob` names one.
  */
-function objectOfType(answer: string | undefined, type: "blob" | "tree"): string | undefined {
-  const [, id, named] = /^([0-9a-f]{40}|[0-9a-f]{64}) (blob|tree)$/u.exec(answer ?? "") ?? [];
-  return named === type ? id : undefined;
+function blobOf(answer: string | undefined): string | undefined {
+  return /^([0-9a-f]{40}|[0-9a-f]{64}) blob$/u.exec(answer ?? "")?.[1];
 }
 
 /**
  * The questions for one `git cat-file --batch-check` ({@link askInParts}), in parts of at least one question: the
  * generator gives each part once Git has answered every question of the part before, and is handed those answers, one
- * line a question, in order ({@link objectOfType}).
+ * line a question, in order ({@link blobOf}).
  */
 type BatchCheckParts = Generator<readonly string[], void, readonly string[]>;
 
