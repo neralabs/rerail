@@ -2153,10 +2153,12 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * Whether `edit`, the file on disk now, still holds lines the check from disk owes `file`. In ai-output scope one that
    * is gone or holds none of the agent's lines owes nothing more, and one that cannot be read is recorded with the
    * failure the edit's own check records (`#readFailureForEdit`): each is forgotten, so no later event reads it again.
+   * Nothing is recorded or forgotten for a file a newer write took while this retry waited: that write's check owes it.
    */
   #owesFromDisk(file: Gathered, edit: CodeRuleEdit, attributed: AuditAttributed): boolean {
     const { scope, mode, revision } = file;
     if (scope !== "ai-output" || (edit.generatedText !== undefined && hasSurvivingGeneratedLines(scope, file.edit, file.base, edit.generatedText))) return true;
+    if (this.#owed.current([file]).length === 0) return false;
     const unread = this.#readFailureForEdit(edit.path, edit);
     if (unread !== undefined) this.#recordImmediate(scope, mode, revision, [edit.path], [unread], attributed);
     this.#owed.forget([file]);

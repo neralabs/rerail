@@ -45,7 +45,7 @@ interface Retried {
  * Checks `src/a.py` once, its evaluation throwing, runs `meanwhile` and ends the turn; with `events`, lets that many
  * events and one more turn end pass.
  */
-async function retriedFromDisk(root: string, meanwhile: () => Promise<void>, events = 0): Promise<Retried> {
+async function retriedFromDisk(root: string, meanwhile: (enforcer: NativeCodeRuleEnforcer) => Promise<void>, events = 0): Promise<Retried> {
   const generatedText = "a = NEEDLE\n";
   const file = join(root, "src", "a.py");
   await mkdir(join(root, "src"));
@@ -65,7 +65,7 @@ async function retriedFromDisk(root: string, meanwhile: () => Promise<void>, eve
       revision: 1, checkpoints: ["edit"], edits: [{ path: "src/a.py", language: "python", previousText: "a = 1\n", generatedText }],
     });
     await enforcer.settleGeneratedEdits();
-    await meanwhile();
+    await meanwhile(enforcer);
     vi.mocked(openSync).mockClear();
     enforcer.turnEnded();
     await enforcer.settleGeneratedEdits();
@@ -175,4 +175,23 @@ it.each([
     else await writeFile(file, "a = 2\n");
   }, 2);
   expect({ opened, failures: ended.map(result => result.failures) }).toEqual({ opened: 1, failures });
+});
+
+// A log batch's check of the file holds the queue at the event it brings, where the check from disk of the agent's
+// first write waits for it; the agent writes the file again meanwhile, and that write's check throws too.
+it("tries a newer write's failed check again when it lands while the check from disk of an older one waits", async () => {
+  const root = await realpath(await temporaryDirectory());
+  const { queued } = await retriedFromDisk(root, async enforcer => {
+    const tryApply = vi.spyOn(loadNativeBinding().CodeRuleDslWorkspace.prototype, "tryApply").mockImplementation(() => { throw new Error("evaluation failed"); });
+    await enforcer.auditGeneratedEdits("disk", { revision: 2, mode: "log", checkpoints: ["edit"], edits: [{ path: "src/a.py", language: "python", generatedText: "a = NEEDLE\n" }] });
+    writeFileSync(join(root, "src", "a.py"), "c = NEEDLE\n");
+    await enforcer.auditGeneratedEdits("disk", {
+      revision: 3, checkpoints: ["edit"], edits: [{ path: "src/a.py", language: "python", previousText: "a = NEEDLE\n", generatedText: "c = NEEDLE\n" }],
+    });
+    await enforcer.settleGeneratedEdits();
+    tryApply.mockRestore();
+  });
+  expect(queued).toMatchObject([{ revision: 3, generatedEdit: { violations: [
+    { ruleId: "test:needle", path: "src/a.py", span: { startLine: 0, startColumn: 4 } },
+  ] } }]);
 });

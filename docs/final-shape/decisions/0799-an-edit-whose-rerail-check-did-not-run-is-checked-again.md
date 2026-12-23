@@ -57,7 +57,8 @@ With eight agent sessions editing at once on an 8-core machine, seeded findings 
    waits for the turn's end, as in §1. The retry starts a new audit, reads the file through the reader of §1 and the
    source's current package facts. In `ai-output`, a file that is gone, holds none of the agent's lines or cannot be
    read is not checked again; one that cannot be read is first recorded with the failure the edit's own check
-   records. A failure to look for what is owed (the runtime's drop query throwing) is listed under its own name until
+   records. A newer write that took the file while the retry waited owes the file itself, so the retry records and
+   forgets nothing of it. A failure to look for what is owed (the runtime's drop query throwing) is listed under its own name until
    a look succeeds. When rules change during evaluation, the replacement workspace replays applied edits but
    publishes no findings for them, and the current edit goes back in the queue so the new rules check and report it.
    Each workspace records the package facts it received, replay included; the sources whose facts changed during
@@ -134,7 +135,7 @@ session across lanes with timed backoff, which ended waits and kills `failed`, a
 - `from-disk/retry-read.test.ts`: the native check from disk reads nothing through a folder that became a link out of
   the checkout, one that is such a link but at the first look at it, or a file another took the name of after it was
   opened; a file gone, rewritten by another program or unreadable is opened once and owed no more, the unreadable one
-  recorded.
+  recorded; a newer write that lands while that check waits has its own failed check tried again.
 - `rr-checkout-runs.test.ts`: each read of the rules asks every lane to check what waits for it; a change no session
   made whose resident run failed twice is checked again at the turn's end.
 - `rerail-expired-local-check.test.ts`: through the code-rule enforcer and the checkout's runs, an edit whose
