@@ -2025,7 +2025,7 @@ type BatchCheckParts = Generator<readonly string[], void, readonly string[]>;
 
 /**
  * How many questions a batch check writes to Git at once ({@link askInParts}): about 100 KB of questions and answers,
- * and some 30 ms of Git's work at the pace of a branch tip's path, beside which the wait for each part is small.
+ * enough that Git's work on a part outweighs the wait between parts.
  */
 const QUESTIONS_AT_ONCE = 1_000;
 
