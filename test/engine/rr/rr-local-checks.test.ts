@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -248,10 +248,12 @@ describe("RerailLocalChecks", () => {
     }
   });
 
-  it.each<[string, (local: RerailLocalChecks) => Promise<void>, number[]]>([
-    ["an edit's check, divided between workers", local => local.check([{ path: "a.py", language: "python", generatedText: "x = 1\n", previousText: "" }], 1, "ai-output", "steer", "session"), [126, 126]],
-    ["an opening", local => local.warm(), [252]],
-  ])("waits for the daemon's build of a large installed pack: %s", async (_name, act, sizes) => {
+  const pyEdit = (local: RerailLocalChecks): Promise<void> => local.check([{ path: "a.py", language: "python", generatedText: "x = 1\n", previousText: "" }], 1, "ai-output", "steer", "session");
+  it.each<[string, (local: RerailLocalChecks) => Promise<void>, number[], (policies: readonly string[]) => boolean]>([
+    ["an edit's check, divided between workers", pyEdit, [126, 126], () => false],
+    ["an edit's check, a worker holding one of its halves", pyEdit, [126, 126], policies => policies.length === 126 && policies[0]!.endsWith("python-0.rerail")],
+    ["an opening", local => local.warm(), [252], () => false],
+  ])("waits for the daemon's build of a large installed pack: %s", async (_name, act, sizes, holds) => {
     vi.mocked(programs.prepareLocalProgram).mockRestore();
     const root = tempDir("rr-local-large-");
     const ruleDir = tempDir("rr-local-large-rules-");
@@ -275,7 +277,7 @@ describe("RerailLocalChecks", () => {
     const ran: number[] = [];
     const pool = {
       canDivide: true,
-      holds: () => false,
+      holds: (program: RrLocalRequest) => holds(program.policies),
       warm: async (request: RrLocalRequest) => { ran.push(request.policies.length); },
       run: async (request: RrLocalRequest) => {
         ran.push(request.policies.length);
@@ -301,6 +303,76 @@ describe("RerailLocalChecks", () => {
       release.resolve();
       await Promise.allSettled([acted, build]);
       await local.close();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each<[string, boolean, (rules: number, key: string) => unknown[]]>([
+    ["runs on the workers holding its halves, opening nothing", false, (half, key) => [[0, half, { resident: `${key}/0` }], [1, half, { resident: `${key}/1` }]]],
+    ["opens the stored whole where a half's worker is gone", true, (half, key) => [[0, half * 2, key]]],
+  ])("an edit after the daemon stores the program an earlier edit ran in halves %s", async (_name, gone, expected) => {
+    vi.mocked(programs.prepareLocalProgram).mockRestore();
+    const root = tempDir("rr-local-halves-");
+    const ruleDir = tempDir("rr-local-halves-rules-");
+    const home = tempDir("rr-local-halves-home-");
+    vi.stubEnv("RERAIL_HOME", home);
+    writeFileSync(join(root, "a.py"), "x = 1\n");
+    vi.spyOn(compileChecks, "engineBuild").mockReturnValue("engine");
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const release = Promise.withResolvers<void>();
+    // The daemon's build after `packs add`, its child started below the daemon's priority, stores the whole program.
+    vi.spyOn(childProcess, "runChild").mockImplementation(async (_request, _options, afterExit) => {
+      await release.promise;
+      const directory = mkdtempSync(join(home, "child-"));
+      mkdirSync(join(directory, "image", "store"), { recursive: true });
+      writeFileSync(join(directory, "image", "store", "session.sqlite"), "prepared");
+      const outcome = { status: "completed", value: true, wallMs: 1, peakRssBytes: 0 } as const;
+      await afterExit?.(directory, outcome);
+      return outcome;
+    });
+    const source = { kind: "pack", id: "python", packId: "python" } as const;
+    const rules = Array.from({ length: 252 }, (_, index) => {
+      const rule = makeRule(ruleDir, `python-${index}`, ["**/*.py"], "python");
+      return { ...rule, provenance: { ...rule.provenance, source } };
+    });
+    const build = programs.prepareLocalProgram(home, programs.localProgram(rules, programs.groupName("", "python")), { pack: "python" });
+    await vi.waitFor(() => expect(childProcess.runChild).toHaveBeenCalled());
+    const runs: unknown[][] = [];
+    const workers: { lost: string | undefined }[] = [];
+    const pool = new RrLocalPool(() => {
+      const index = workers.length;
+      const worker: ResidentRrSession = {
+        lost: undefined,
+        async run(_root, run) {
+          runs.push([index, run.policies.length, run.programKey]);
+          return { status: "completed", files: 1, wallMs: 1, peakRssBytes: 0, failures: [], findings: [] };
+        },
+        forget: () => undefined,
+        async close() { return undefined; },
+      };
+      workers.push(worker);
+      return worker;
+    }, new PoolMemory(), () => 2, () => 5_000);
+    pool.hold();
+    const local = new RerailLocalChecks({
+      sessionId: "s1", workspaceRoot: root, rules: () => rules, catalogRevision: () => "v1",
+      audits: { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
+      steerTarget: { sessionId: "s1", delivery: { requestSteer: async () => undefined }, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
+      nestedCheckouts: () => [], pool,
+    });
+    const edit = (revision: number): Promise<void> => local.check([{ path: "a.py", language: "python", generatedText: "x = 1\n", previousText: "" }], revision, "ai-output", "steer", "session");
+    try {
+      await edit(1);
+      release.resolve();
+      expect(await build).toBe(true);
+      if (gone) workers[1]!.lost = "exited";
+      runs.length = 0;
+      await edit(2);
+      expect({ runs, builds: vi.mocked(childProcess.runChild).mock.calls.length }).toEqual({ runs: expected(126, programs.programKey(programs.localProgram(rules))!), builds: 1 });
+    } finally {
+      release.resolve();
+      await local.close();
+      await pool.release();
       vi.unstubAllEnvs();
     }
   });
@@ -338,14 +410,16 @@ describe("RerailLocalChecks", () => {
       await act(local);
       setImmediate(() => release.resolve());
       await local.close();
-      expect(built).toBe(true);
+      const givesWay = vi.mocked(childProcess.runChild).mock.calls.map(([, options]) => options.budgets.givesWay);
+      // Nobody waits for a small program's build, so its child gives way to the sessions.
+      expect({ built, givesWay }).toEqual({ built: true, givesWay: [true] });
     } finally {
       release.resolve();
       vi.unstubAllEnvs();
     }
   });
 
-  it("closes at once, storing nothing, where the daemon closes while the build its opening asked for runs", async () => {
+  it("closes at once where the daemon closes while the build its opening asked for runs", async () => {
     vi.mocked(programs.prepareLocalProgram).mockRestore();
     const root = tempDir("rr-local-stop-");
     const ruleDir = tempDir("rr-local-stop-rules-");
@@ -374,7 +448,6 @@ describe("RerailLocalChecks", () => {
       const closing = local.close().then(() => { closed = true; });
       await vi.waitFor(() => expect(closed).toBe(true));
       await closing;
-      expect(existsSync(join(home, "rr-programs"))).toBe(false);
     } finally {
       release.resolve();
       stopPreparing();

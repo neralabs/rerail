@@ -293,8 +293,9 @@ export async function startDaemon(
       }
       if (daemon.origin !== "") {
         const text = readFileSync(logPath, "utf8");
-        if (text.includes("could not read the installed rule packs")) throw new Error(`the daemon could not read its rule packs; see ${logPath}`);
         if (/ rule packs: /.test(text)) return daemon;
+        // A start whose catalog read failed says so on this line and never names its packs.
+        if (text.includes("rerail: pack preparation request failed: ")) throw new Error(`the daemon could not read its rule packs; see ${logPath}`);
       }
       await delay(HEALTH_EVERY_MS);
     }

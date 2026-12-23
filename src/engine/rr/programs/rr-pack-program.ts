@@ -101,10 +101,22 @@ function divideCold(home: string, key: string, rules: RerailRuleEntry[]): boolea
   return largeProgram(rules) && wholePackGroup(rules) && !hasImage(home, key) && !splitImage(home, key);
 }
 
-export function checkGroups(home: string, rules: RerailRuleEntry[], canDivide = false): { rules: RerailRuleEntry[]; key: string | null }[] {
+/** Whether workers hold a part of a program in memory, having checked files with it. */
+export type Held = (rules: RerailRuleEntry[]) => boolean;
+
+/** A cold program runs in halves, and so does one whose halves workers hold: they serve it once the whole is stored. */
+function divides(home: string, key: string, rules: RerailRuleEntry[], held: Held): boolean {
+  return divideCold(home, key, rules) || halves(rules).every(held);
+}
+
+/**
+ * The parts a check runs `rules`' program in: two halves on two workers where `divides`, else what is stored, the
+ * whole or its split parts.
+ */
+export function checkGroups(home: string, rules: RerailRuleEntry[], canDivide = false, held: Held = () => false): { rules: RerailRuleEntry[]; key: string | null }[] {
   const key = programKey(localProgram(rules));
   if (key === undefined) return [{ rules, key: null }];
-  if (canDivide && divideCold(home, key, rules)) {
+  if (canDivide && divides(home, key, rules, held)) {
     return halves(rules).map((half, side) => ({ rules: half, key: `${key}/${side}` }));
   }
   return parts(home, key, rules);

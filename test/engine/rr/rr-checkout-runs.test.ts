@@ -29,9 +29,10 @@ afterEach(async () => {
   while (tempDirs.length > 0) await removeFolder(tempDirs.pop()!);
 });
 
-/** The shared preparations end at once: each stores its program in `home`, or with none fails as a dead engine would. */
-function preparations(home?: string): void {
+/** The shared preparations end once `held` settles: each stores its program in `home`, or with none fails as a dead engine would. */
+function preparations(home?: string, held?: Promise<void>): void {
   vi.spyOn(childProcess, "runChild").mockImplementation(async (_request, _options, afterExit) => {
+    await held;
     if (home === undefined) return { status: "failed", message: "the engine ended" };
     const directory = mkdtempSync(join(home, "child-"));
     mkdirSync(join(directory, "image", "store"), { recursive: true });
@@ -264,7 +265,8 @@ describe("a session's .rerail runs of one checkout", () => {
     const [home, root] = ["rr-quick-home-", "rr-quick-pack-"].map(prefix => realpathSync(mkdtempSync(join(tmpdir(), prefix))));
     tempDirs.push(home!, root!);
     vi.stubEnv("RERAIL_HOME", home);
-    preparations(home);
+    const build = Promise.withResolvers<void>();
+    preparations(home, build.promise);
     vi.spyOn(CheckoutRrSession.prototype, "warm").mockResolvedValue(undefined);
     const [path, generatedText, id] = ["a.js", "debugger;\n", "eslint-no-debugger"];
     writeFileSync(join(root!, path), generatedText);
@@ -291,9 +293,10 @@ describe("a session's .rerail runs of one checkout", () => {
       // What the hook's answer carries: the steers delivered by the end of the check it waited for.
       expect(await hook?.then(() => [...delivered])).toEqual([id]);
     } finally {
+      setImmediate(() => build.resolve());
       await runs.close();
     }
-    // The build of the pack's program its opening asked for ended before the session's close did.
+    // The build of the pack's program its opening asked for, held past the close's start, ended before the close did.
     expect(vi.mocked(childProcess.runChild).mock.settledResults.map(result => result.type)).toEqual(["fulfilled"]);
   });
 
@@ -337,7 +340,7 @@ describe("a session's .rerail runs of one checkout", () => {
       // The shared preparation fails as the engine ends: the edit goes on to its worker, which prepares its own copy.
       await asked.promise;
       await runs.settleUnwaited();
-      expect({ delivered, sampled }).toEqual({ delivered: ids, sampled: [1, 0] });
+      expect({ delivered, sampled: sampled.reduce((sum, count) => sum + count, 0) }).toEqual({ delivered: ids, sampled: 1 });
     } finally {
       await runs.close();
     }

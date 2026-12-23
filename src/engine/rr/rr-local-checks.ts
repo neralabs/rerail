@@ -266,7 +266,7 @@ export class RerailLocalChecks {
     const home = defaultRerailHome();
     const programs = groups.map(group => group.filter(rule => valid.has(rule)));
     await Promise.all(programs.map(group => this.#shared(home, group)));
-    const ready = programs.flatMap(group => checkGroups(home, group, this.#host.pool.canDivide))
+    const ready = programs.flatMap(group => this.#parts(home, group))
       .filter(({ rules }) => rules.some(rule => selected.has(rule.id)));
     const outcomes = await Promise.all(ready.map(({ rules, key }) => this.#runGroup(check, rules, key)));
     await this.#settle(check, combined(check, ready.map(part => part.rules), outcomes));
@@ -303,13 +303,21 @@ export class RerailLocalChecks {
   }
 
   /**
-   * Whether workers checked files with each part `group`'s program runs in (`checkGroups`: the whole, or two halves
-   * where an edit divided it), and so hold it in memory: they serve the edit, as main's do, and the stored program is
-   * for a process that has none.
+   * Whether workers checked files with each part `group`'s program runs in (`#parts`), and so hold it in memory: they
+   * serve the edit, as main's do, and the stored program is for a process that has none.
    */
   #held(home: string, group: readonly RerailRuleEntry[]): boolean {
-    return checkGroups(home, [...group], this.#host.pool.canDivide)
-      .every(({ rules }) => this.#host.pool.holds?.({ ...localProgram(rules), policyFingerprint: rrRunPolicyFingerprint(rules) }) === true);
+    return this.#parts(home, [...group]).every(({ rules }) => this.#holds(rules));
+  }
+
+  /** The parts an edit runs `group`'s program in (`checkGroups`): the halves workers hold, while they hold both. */
+  #parts(home: string, group: RerailRuleEntry[]): ReturnType<typeof checkGroups> {
+    return checkGroups(home, group, this.#host.pool.canDivide, rules => this.#holds(rules));
+  }
+
+  /** Whether a worker checked files with `rules`' program and so holds it in memory (`RrLocalPool.holds`). */
+  #holds(rules: readonly RerailRuleEntry[]): boolean {
+    return this.#host.pool.holds?.({ ...localProgram(rules), policyFingerprint: rrRunPolicyFingerprint(rules) }) === true;
   }
 
   async #runGroup(check: LocalCheck, rules: readonly RerailRuleEntry[], programKey: string | null): Promise<RrLocalOutcome> {
@@ -329,7 +337,7 @@ export class RerailLocalChecks {
    * them did before groups; unknown while a group has none.
    */
   #groupWallMs(active: readonly RerailRuleEntry[], matching: readonly RerailRuleEntry[]): number | undefined {
-    const groups = localGroups(active, matching).flatMap(group => checkGroups(defaultRerailHome(), group, this.#host.pool.canDivide));
+    const groups = localGroups(active, matching).flatMap(group => this.#parts(defaultRerailHome(), group));
     const times = groups.filter(({ rules }) => rules.some(rule => matching.includes(rule)))
       .map(({ rules }) => this.#host.pool.measuredWallMs?.(rrRunPolicies(rules), rrRunOptions(rules), rrRunPolicyFingerprint(rules)));
     return times.every((time): time is number => time !== undefined) ? times.reduce((sum, time) => sum + time, 0) : undefined;
