@@ -276,11 +276,15 @@ describe("RerailLocalChecks", () => {
     }
   });
 
-  it("closes once the build its opening asked for has ended", async () => {
+  it.each<[string, (local: RerailLocalChecks) => Promise<void>]>([
+    ["opening", local => local.warm()],
+    ["edit", local => local.check([{ path: "a.ts", language: "typescript", generatedText: "const x = 1;\n", previousText: "" }], 1, "ai-output", "steer", "session")],
+  ])("closes once the build its %s asked for has ended", async (_name, act) => {
     vi.mocked(programs.prepareLocalProgram).mockRestore();
     const root = tempDir("rr-local-close-");
     const ruleDir = tempDir("rr-local-close-rules-");
     vi.stubEnv("RERAIL_HOME", tempDir("rr-local-close-home-"));
+    writeFileSync(join(root, "a.ts"), "const x = 1;\n");
     vi.spyOn(compileChecks, "engineBuild").mockReturnValue("engine");
     const release = Promise.withResolvers<void>();
     let built = false;
@@ -295,11 +299,14 @@ describe("RerailLocalChecks", () => {
       sessionId: "s1", workspaceRoot: root, rules: () => rules, catalogRevision: () => "v1",
       audits: { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
       steerTarget: { sessionId: "s1", delivery: { requestSteer: async () => undefined }, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
-      nestedCheckouts: () => [], pool: { canDivide: false, holds: () => false, warm: async () => undefined } as unknown as RrLocalPool,
+      nestedCheckouts: () => [], pool: {
+        canDivide: false, holds: () => false, warm: async () => undefined,
+        run: async () => ({ status: "completed", files: 1, wallMs: 1, peakRssBytes: 0, failures: [], findings: [] }),
+      } as unknown as RrLocalPool,
     });
     try {
-      // A small program's opening ends while its build still runs.
-      await local.warm();
+      // A small program's opening or edit ends while its build still runs.
+      await act(local);
       setImmediate(() => release.resolve());
       await local.close();
       expect(built).toBe(true);
