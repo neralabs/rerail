@@ -1,4 +1,5 @@
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -14,7 +15,7 @@ import { endProcessTree } from "../../src/engine/child-process.js";
 import {
   askedInThread, findGit, gitBehindLauncher, gitBranchTips, gitCandidates, gitCommitsBetween, gitCrlfPaths, gitExcludeFiles, gitExecutable, gitHead, gitHome, gitIgnoreAndConfigFiles, gitStartCounts,
   gitInstalled, gitLook, gitModifiedOrUntrackedListing, gitModifiedOrUntrackedPaths, GitReads, GitUnavailableError, gitUnmergedReader,
-  gitStartEnvironment, headMovedOnlyByCommits, ProcessGit, readGitBlobIds, readGitBlobs, runGit, runGitAsync, searchGitFrom,
+  gitHeldAtTips, gitStartEnvironment, headMovedOnlyByCommits, ProcessGit, readGitBlobIds, readGitBlobs, runGit, runGitAsync, searchGitFrom,
 } from "../../src/engine/git.js";
 import { resetGitStartCounts } from "../../src/engine/git-start.js";
 import type { GitPathProbe, GitProbe } from "../../src/engine/git.js";
@@ -109,6 +110,61 @@ describe("readGitBlobIds", () => {
     const root = await mkdtemp(join(tmpdir(), "rerail-git-ids-"));
     roots.push(root);
     await expect(readGitBlobIds(root, ["HEAD:./a.py"])).resolves.toEqual(new Map());
+  });
+
+  it("keeps the ids Git named before it stopped", async () => {
+    const root = await repository({ "a.py": "1\n" });
+    // Asked from the Git folder, Git answers the first and stops at the second: `./` names a path in a working tree.
+    await expect(readGitBlobIds(join(root, ".git"), ["HEAD:a.py", "HEAD:./a.py", "HEAD:a.py"]))
+      .resolves.toEqual(new Map([["HEAD:a.py", git(root, "rev-parse", "HEAD:a.py").trim()]]));
+  });
+});
+
+describe("gitHeldAtTips", () => {
+  const paths = ["a.py", "dir/b.py", "dir/sub/c.py", "d e.py"];
+  const texts = ["1\n", "2\n", "3\n", "4\n"];
+
+  /** A fixed sequence of numbers from 0 to below 1 for `seed` (mulberry32), one a call. */
+  function numbers(seed: number): () => number {
+    let state = seed;
+    return () => {
+      state = (state + 0x6d2b79f5) | 0;
+      let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+      mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+      return ((mixed ^ (mixed >>> 14)) >>> 0) / 4_294_967_296;
+    };
+  }
+
+  /**
+   * 16 commits by `git fast-import` on four branches, each from the first commit or an earlier one, setting or removing
+   * up to two of `paths`: one that changes nothing has its parent's tree.
+   */
+  function history(root: string, next: () => number): void {
+    const pick = <T>(items: readonly T[]): T => items[Math.floor(next() * items.length)]!;
+    const parents = [git(root, "rev-parse", "HEAD").trim()];
+    const commits = Array.from({ length: 16 }, (_, index) => {
+      const changes = Array.from({ length: Math.floor(next() * 3) }, () => next() < 0.25 ? `D ${pick(paths)}\n` : `M 100644 inline ${pick(paths)}\ndata 2\n${pick(texts)}`);
+      const from = pick(parents);
+      parents.push(`:${index + 1}`);
+      return `commit refs/heads/b${Math.floor(next() * 4)}\nmark :${index + 1}\ncommitter Rerail <rerail@local> ${index} +0000\ndata 0\nfrom ${from}\n${changes.join("")}\n`;
+    });
+    execFileSync("git", ["fast-import", "--quiet"], { cwd: root, input: commits.join("") });
+  }
+
+  const blobId = (text: string): string => createHash("sha1").update(`blob ${Buffer.byteLength(text)}\0${text}`).digest("hex");
+
+  it.each([1, 2, 3])("finds what asking each file at each tip finds, in a history made from seed %i", async seed => {
+    const root = await repository({ "a.py": "1\n" });
+    history(root, numbers(seed));
+    const tips = await gitBranchTips(root);
+    const files = paths.flatMap(path => texts.map((text, index) => ({ path, ids: index % 2 === 0 ? [blobId(text)] : [blobId("none\n"), blobId(text)] })));
+    // Every file at every tip in one input, read as one Git answers it.
+    const questions = files.flatMap(({ path }) => tips.map(tip => `${tip}:./${path}`));
+    const input = questions.map(question => `${question}\n`).join("");
+    const answers = execFileSync("git", ["cat-file", "--batch-check=%(objectname) %(objecttype)"], { cwd: root, input, encoding: "utf8" }).split("\n");
+    const named = new Map(questions.map((question, index) => [question, /^([0-9a-f]{40}) blob$/u.exec(answers[index]!)?.[1]]));
+    const expected = files.filter(({ path, ids }) => tips.some(tip => ids.includes(named.get(`${tip}:./${path}`) ?? "")));
+    expect(await gitHeldAtTips(root, tips, files, { questionsAtOnce: 3 })).toEqual(expected);
   });
 });
 

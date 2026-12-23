@@ -3,6 +3,7 @@ import { access, realpath, stat } from "node:fs/promises";
 import { availableParallelism, homedir } from "node:os";
 import { dirname, join, posix, resolve, win32 } from "node:path";
 import { getSystemErrorMap, promisify } from "node:util";
+import type { Writable } from "node:stream";
 import { MessageChannel, type MessagePort, receiveMessageOnPort, Worker } from "node:worker_threads";
 import { execFile, spawnSync } from "./child-process.js";
 import {
@@ -1901,25 +1902,198 @@ export async function gitFirstSightListing(cwd: string, head: string | undefined
 
 /**
  * The object id of each of `revisions` (as for {@link readGitBlobs}) that names a blob, by one `git cat-file
- * --batch-check`: no blob is read. A revision Git does not resolve to a blob is absent, and so is every revision
- * without Git, outside a repository, or past the timeout; one containing a newline cannot be asked for and is skipped.
+ * --batch-check` asked in parts ({@link askInParts}): no blob is read. A revision Git does not resolve to a blob is
+ * absent, and so is every revision without Git, outside a repository, or past the timeout; one containing a newline
+ * cannot be asked for and is skipped.
  */
 export async function readGitBlobIds(cwd: string, revisions: readonly string[], options: GitReadOptions = {}): Promise<Map<string, string>> {
-  const asked = revisions.filter(revision => !/[\r\n]/u.test(revision));
   const ids = new Map<string, string>();
-  if (asked.length === 0) return ids;
-  const chunks: Buffer[] = [];
-  await streamGit(cwd, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], {
-    input: asked.map(revision => `${revision}\n`).join(""), onData: chunk => chunks.push(chunk), signal: options.signal, question: "read-objects",
-  });
-  // One line per revision, in order: `<oid> <type>`, or `<revision> missing` (or `ambiguous`), which repeats the
-  // revision and so may hold any text, spaces included; only a whole line of an object id and `blob` names one.
-  const lines = Buffer.concat(chunks).toString("utf8").split("\n");
-  asked.forEach((revision, index) => {
-    const id = /^([0-9a-f]{40}|[0-9a-f]{64}) blob$/u.exec(lines[index] ?? "")?.[1];
-    if (id !== undefined) ids.set(revision, id);
-  });
+  await askInParts(cwd, blobIdsOf(revisions.filter(revision => !/[\r\n]/u.test(revision)), ids), options);
   return ids;
+}
+
+/** Asks for `revisions` a part at a time, putting in `ids` the blob each that names one names. */
+function* blobIdsOf(revisions: readonly string[], ids: Map<string, string>): BatchCheckParts {
+  for (const part of inParts(revisions, QUESTIONS_AT_ONCE)) {
+    const answers = yield part;
+    part.forEach((revision, index) => {
+      const id = objectOfType(answers[index], "blob");
+      if (id !== undefined) ids.set(revision, id);
+    });
+  }
+}
+
+/** A file asked of the branches' tips ({@link gitHeldAtTips}): its path relative to the checkout, and the blob ids that count. */
+export interface FileAtTips {
+  readonly path: string;
+  readonly ids: readonly string[];
+}
+
+/**
+ * Of `files`, in their order, those one of the commits `tips` holds at its path as one of its ids: what asking Git for
+ * each file at each tip (`<tip>:./<path>`) finds. Each distinct tree of the tips is asked once, in the tips' order,
+ * since `<tip>:./<path>` reads the tip's tree; a file is asked no more once a tree holds it. Every question goes to one
+ * `git cat-file --batch-check` in parts of `questionsAtOnce` ({@link askInParts}), so what is held at once stays one
+ * part whatever files × tips is. A file no answer placed is not held: past the read's time limit, without Git, once
+ * `options.signal` is aborted, and a path holding a newline, which cannot be asked.
+ */
+export async function gitHeldAtTips<T extends FileAtTips>(
+  cwd: string,
+  tips: readonly string[],
+  files: readonly T[],
+  options: GitReadOptions & { questionsAtOnce?: number } = {},
+): Promise<T[]> {
+  const held = new Set<FileAtTips>();
+  const asked = files.filter(({ path }) => !/[\r\n]/u.test(path));
+  await askInParts(cwd, heldAtTips(tips, asked, held, options.questionsAtOnce ?? QUESTIONS_AT_ONCE), options);
+  return files.filter(file => held.has(file));
+}
+
+/** Asks each distinct tree of `tips` in turn for the files of `files` none before it held, putting in `held` each it holds. */
+function* heldAtTips(tips: readonly string[], files: readonly FileAtTips[], held: Set<FileAtTips>, size: number): BatchCheckParts {
+  const trees = yield* treesOf(tips, size);
+  for (const tree of trees) yield* heldInTree(tree, files.filter(file => !held.has(file)), held, size);
+}
+
+/** The distinct trees of `tips` (`<tip>^{tree}`), in the order of the first tip of each; a tip with none is left out. */
+function* treesOf(tips: readonly string[], size: number): Generator<readonly string[], Set<string>, readonly string[]> {
+  const trees = new Set<string>();
+  for (const part of inParts(tips, size)) {
+    const answers = yield part.map(tip => `${tip}^{tree}`);
+    for (const answer of answers) {
+      const tree = objectOfType(answer, "tree");
+      if (tree !== undefined) trees.add(tree);
+    }
+  }
+  return trees;
+}
+
+/** Asks `tree` for `files` a part at a time, putting in `held` each it holds at its path as one of its ids. */
+function* heldInTree(tree: string, files: readonly FileAtTips[], held: Set<FileAtTips>, size: number): BatchCheckParts {
+  for (const part of inParts(files, size)) {
+    const answers = yield part.map(({ path }) => `${tree}:./${path}`);
+    part.forEach((file, index) => {
+      const id = objectOfType(answers[index], "blob");
+      if (id !== undefined && file.ids.includes(id)) held.add(file);
+    });
+  }
+}
+
+/** `items` in parts of `size`, in order. */
+function* inParts<T>(items: readonly T[], size: number): Generator<readonly T[], void, unknown> {
+  for (let at = 0; at < items.length; at += size) yield items.slice(at, at + size);
+}
+
+/**
+ * The id `answer`, a line of `git cat-file --batch-check=%(objectname) %(objecttype)`, names when its object is a
+ * `type`. A line is `<oid> <type>`, or `<question> missing` (or `ambiguous`), which repeats the question and so may hold
+ * any text, spaces included: only a whole line of an object id and the type names one.
+ */
+function objectOfType(answer: string | undefined, type: "blob" | "tree"): string | undefined {
+  const [, id, named] = /^([0-9a-f]{40}|[0-9a-f]{64}) (blob|tree)$/u.exec(answer ?? "") ?? [];
+  return named === type ? id : undefined;
+}
+
+/**
+ * The questions for one `git cat-file --batch-check` ({@link askInParts}), in parts: the generator gives each part once
+ * Git has answered every question of the part before, and is handed those answers, one line a question, in order
+ * ({@link objectOfType}).
+ */
+type BatchCheckParts = Generator<readonly string[], void, readonly string[]>;
+
+/**
+ * How many questions a batch check writes to Git at once ({@link askInParts}): about 100 KB of questions and answers,
+ * and some 30 ms of Git's work at the pace of a branch tip's path, beside which the wait for each part is small.
+ */
+const QUESTIONS_AT_ONCE = 1_000;
+
+/**
+ * Asks one `git cat-file --batch-check=%(objectname) %(objecttype)` the questions of `parts`, writing each part once Git
+ * answered the one before, so only one part's questions and answers are held at a time. It is one Git under one time
+ * limit, as {@link streamGit} reads: past that limit, without Git, or once `options.signal` is aborted, the part Git
+ * was answering is handed the answers that came, and no part follows it. A question must hold no newline.
+ */
+async function askInParts(cwd: string, parts: BatchCheckParts, options: GitReadOptions): Promise<void> {
+  const asked = new PartsAsked(parts);
+  if (!asked.asking) return;
+  await streamGit(cwd, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], {
+    input: stdin => asked.start(stdin), onData: chunk => asked.read(chunk), signal: options.signal, question: "read-objects",
+  });
+  asked.end();
+}
+
+/** {@link askInParts}'s side of the conversation: the part Git is answering, and the answers that came for it. */
+class PartsAsked {
+  readonly #parts: BatchCheckParts;
+  #part: readonly string[] | undefined;
+  #answers: string[] = [];
+  #stdin: Writable | undefined;
+  #read: (chunk: Buffer) => void = () => undefined;
+
+  constructor(parts: BatchCheckParts) {
+    this.#parts = parts;
+    this.#part = nextPart(parts, []);
+  }
+
+  /** Whether a part is still to be answered. */
+  get asking(): boolean {
+    return this.#part !== undefined;
+  }
+
+  /** Writes the part to be answered to a Git that just started: a start that found no program was answered nothing. */
+  start(stdin: Writable): void {
+    this.#stdin = stdin;
+    this.#answers = [];
+    this.#read = lineReader(line => this.#answer(line));
+    this.#write();
+  }
+
+  read(chunk: Buffer): void {
+    this.#read(chunk);
+  }
+
+  /** Hands a part Git did not finish the answers that came for it, and closes the questions. */
+  end(): void {
+    if (this.#answers.length > 0) this.#parts.next(this.#answers);
+    this.#parts.return();
+  }
+
+  #answer(line: string): void {
+    if (this.#part === undefined) return;
+    this.#answers.push(line);
+    if (this.#answers.length < this.#part.length) return;
+    this.#part = nextPart(this.#parts, this.#answers);
+    this.#answers = [];
+    this.#write();
+  }
+
+  #write(): void {
+    const stdin = this.#stdin;
+    if (this.#part === undefined) stdin?.end();
+    else if (stdin?.writable === true) stdin.write(this.#part.map(question => `${question}\n`).join(""));
+  }
+}
+
+/** The next part of `parts` that asks anything, handing it `answers`; undefined once there is none. */
+function nextPart(parts: BatchCheckParts, answers: readonly string[]): readonly string[] | undefined {
+  for (let next = parts.next(answers); next.done !== true; next = parts.next([])) {
+    if (next.value.length > 0) return next.value;
+  }
+  return undefined;
+}
+
+/** Hands `onLine` each whole line of the chunks it is given, without its newline, decoded once whole. */
+function lineReader(onLine: (line: string) => void): (chunk: Buffer) => void {
+  let rest: Buffer = Buffer.alloc(0);
+  return chunk => {
+    const bytes = rest.length === 0 ? chunk : Buffer.concat([rest, chunk]);
+    let start = 0;
+    for (let end = bytes.indexOf(0x0a); end !== -1; end = bytes.indexOf(0x0a, start)) {
+      onLine(bytes.toString("utf8", start, end));
+      start = end + 1;
+    }
+    rest = bytes.subarray(start);
+  };
 }
 
 /** How long a read waits for Git's output to close once the Git it ended has exited. */
@@ -2057,7 +2231,8 @@ function settleWhenDone(child: GitProcess, settle: (ended: boolean) => void, { t
 
 /** What {@link streamGit} writes to Git and does with what Git prints. */
 interface GitStream extends GitReadOptions {
-  readonly input: string;
+  /** Written to Git's stdin, which is then closed; or what writes to it, and closes it, once Git has started. */
+  readonly input: string | ((stdin: Writable) => void);
   readonly onData: (chunk: Buffer) => void;
   /** `DEFAULT_TIMEOUT_MS` by default. */
   readonly timeout?: number;
@@ -2080,7 +2255,8 @@ async function streamGit(cwd: string, args: readonly string[], stream: GitStream
     settleWhenDone(child, () => settle(), limits);
     // Git exits before reading every line when it cannot start in `cwd`; what it answered before that is kept.
     child.stdin.on("error", () => undefined);
-    child.stdin.end(stream.input);
+    if (typeof stream.input === "string") child.stdin.end(stream.input);
+    else stream.input(child.stdin);
     await Promise.all([promise, exited(child)]);
     return { answer: undefined, missing: missing() };
   });

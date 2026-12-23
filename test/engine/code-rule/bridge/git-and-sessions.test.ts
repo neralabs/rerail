@@ -7,7 +7,7 @@ import { CodeRuleBridge, type SourceObservationCache } from "../../../../src/eng
 import { RepositoryClaims } from "../../../../src/engine/code-rule/attribution/claims.js";
 import type { CodeRuleEditBatch } from "../../../../src/engine/code-rule/code-rule.js";
 import { effectOf } from "../../../support/engine/tool-effects.js";
-import { asyncGitCalls, discovery } from "./support/bridge-mocks.js";
+import { asyncGitCalls, batchCheckWrites, discovery } from "./support/bridge-mocks.js";
 import { auditor, awaitClockAfter, checkoutsAt, commitAll, createBridge, directories, git, gitReads, listsBranches, nestedCheckout, opened, passes, readsHead, registerBridgeCleanup, response, shell, twoBranches, whileVerdictsRead, workingIn, workspace } from "./support/bridge-harness.js";
 
 vi.mock("../../../../src/engine/git-head-reader.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGitHeadReader(await importOriginal()));
@@ -154,6 +154,22 @@ describe("CodeRuleBridge and Git's own writes", () => {
     expect(auditGeneratedEdits.mock.calls.map(([, batch]) => batch.edits)).toEqual([
       [{ path: "src/a.py", language: "python", previousText: "old\nviolation\n", generatedText: "old\nviolation\nmine\n" }],
     ]);
+  });
+
+  it("asks Git about a restored file once a tree until one holds it, and 1,000 questions at most at once, among 1,002 branches", async () => {
+    const root = await twoBranches();
+    // 1,000 more branches, each a commit of its own with main's tree, as a fetch of many branches leaves.
+    const seed = execFileSync("git", ["rev-parse", "main"], { cwd: root, encoding: "utf8" }).trim();
+    const commits = Array.from({ length: 1_000 }, (_, index) =>
+      `commit refs/remotes/origin/b${index}\ncommitter Rerail <rerail@local> 0 +0000\ndata ${String(index).length}\n${index}\nfrom ${seed}\n\n`);
+    execFileSync("git", ["fast-import", "--quiet"], { cwd: root, input: commits.join("") });
+    git(root, "switch", "--quiet", "other");
+    await awaitClockAfter(join(root, "src", "a.py"), join(root, "src", "new.py"));
+    const { bridge, auditGeneratedEdits } = await opened(root);
+    await shell(bridge, () => git(root, "checkout", "main", "--", "src/a.py"));
+    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+    // The blob id of its text; each branch's tree, in parts; main's tree, which holds it, and no tree after it.
+    expect(batchCheckWrites().map(questions => questions.length)).toEqual([1, 1_000, 2, 1]);
   });
 
   it("audits a file restored from a branch its own command committed it to", async () => {

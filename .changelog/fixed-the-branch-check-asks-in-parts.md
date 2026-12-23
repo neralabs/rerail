@@ -1,0 +1,1 @@
+In a repository with many branches, the daemon no longer runs out of memory checking files that Git restored from a branch or that a new worktree brings: it asks Git about each distinct branch tree once, in small parts, and stops at the first tree that holds the file.
