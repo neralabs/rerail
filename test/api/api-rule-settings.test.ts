@@ -423,7 +423,7 @@ describe("rule settings: suppressions and config", () => {
     return { ...original, title: "Our copy", revision: original.revision + 1 };
   };
   /** Your library rule, added to the repository: the rule a delete, a move or a removal of its local copy changes. */
-  const YOURS = "local:no-raw-fetch";
+  const YOURS = "local:mine";
   const addYours = (): void => {
     const rule = codeRuleSchema.parse({
       format: "rerail.policy/v1", id: YOURS, revision: 1, mode: "steer",
@@ -436,7 +436,7 @@ describe("rule settings: suppressions and config", () => {
     await app.request(path, { method, headers: { "content-type": "application/json" }, ...body === undefined ? {} : { body: JSON.stringify(body) } });
   const settingOf = (): unknown => stores.database().select().from(ruleSettings).all().find(row => row.targetId === RULE);
   const yoursGone = (): boolean => getLibraryRule(stores.database(), YOURS) === undefined;
-  const moved = (): boolean => existsSync(join(checkout, ".rerail", "rules", "no-raw-fetch.json"));
+  const moved = (): boolean => existsSync(join(checkout, ".rerail", "rules", "mine.json"));
   it.each<{ method: string; path: string; body: () => unknown; before?: () => Promise<void>; seen: () => unknown; written: unknown }>([
     { method: "PUT", path: "/api/repository/settings", body: () => ({ repository: repositoryKey, owner: "repository", targets: [{ kind: "rule", id: RULE }], mode: "log" }), seen: settingOf, written: expect.objectContaining({ mode: "log" }) },
     { method: "PUT", path: "/api/repository/attachments", body: () => ({ repository: repositoryKey, settings: [{ targetKind: "rule", targetId: RULE, mode: "log" }] }), seen: settingOf, written: expect.objectContaining({ mode: "log" }) },
