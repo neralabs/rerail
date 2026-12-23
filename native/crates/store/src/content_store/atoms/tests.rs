@@ -369,9 +369,10 @@ fn an_unreadable_atom_block_names_its_path() {
     assert_eq!(error.to_string(), format!("corrupt content store: atoms blocks: open {}: {missing}", dir.join("d1.blk").display()));
 }
 
-/// A capture that cannot put the atoms blocks beside its file: the report names the folder it copies them into.
+/// A capture that cannot put the atoms blocks beside its file: the report names the folder it copies them from and
+/// the one it copies them into.
 #[test]
-fn a_capture_that_cannot_copy_its_atoms_names_the_folder() {
+fn a_capture_that_cannot_copy_its_atoms_names_both_folders() {
     let path = path("capture");
     let store = ContentStore::open(&path).unwrap();
     let capture = path.with_file_name("capture.sqlite");
@@ -380,7 +381,34 @@ fn a_capture_that_cannot_copy_its_atoms_names_the_folder() {
     std::fs::write(&into, []).unwrap();
     let error = store.capture_prefilter(&capture, &[]).unwrap_err();
     let cause = std::fs::remove_dir_all(&into).unwrap_err();
-    assert_eq!(error.to_string(), format!("content store I/O error: copy atoms blocks into {}: {cause}", into.display()));
+    let from = atoms_dir(store.database_path());
+    assert_eq!(error.to_string(), format!("content store I/O error: copy {} to {}: {cause}", from.display(), into.display()));
+}
+
+/// A capture whose copy of a kept facts file fails names the file and its copy, whichever one failed: a source that
+/// is a folder, not a file, and a copy whose name a folder holds.
+#[test]
+fn a_capture_copy_that_fails_names_both_files() {
+    let (mut got, mut want) = (Vec::new(), Vec::new());
+    for blocked in ["source", "copy"] {
+        let path = path(blocked);
+        let store = ContentStore::open(&path).unwrap();
+        let capture = path.with_file_name("capture.sqlite");
+        let space = super::super::prefilter::kept::space();
+        let (from, to) = (kept_facts::space_dir(store.database_path(), &space), kept_facts::space_dir(&capture, &space));
+        let (source, copy) = (from.join("c1.blk"), to.join("c1.blk"));
+        if blocked == "source" {
+            prepare_cache_directory(&source).unwrap();
+        } else {
+            prepare_cache_directory(&from).unwrap();
+            std::fs::write(&source, b"facts").unwrap();
+            prepare_cache_directory(&copy).unwrap();
+        }
+        got.push(store.capture_prefilter(&capture, &[]).unwrap_err().to_string());
+        let cause = std::fs::copy(&source, &copy).unwrap_err();
+        want.push(format!("content store I/O error: copy {} to {}: {cause}", source.display(), copy.display()));
+    }
+    assert_eq!(got, want);
 }
 
 /// A-R4: atoms appended in a transaction that rolled back are not the store's. A new process reads none of them and

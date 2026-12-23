@@ -271,6 +271,11 @@ impl StoreError {
     pub fn naming(from: &std::path::Path, to: &std::path::Path, error: std::io::Error) -> Self {
         Self::File { operation: format!("name {} as", from.display()), path: to.to_owned(), error }
     }
+
+    /// The error of copying `from` to `to`, a file or a folder: either side may have failed, so both are named.
+    pub fn copying(from: &std::path::Path, to: &std::path::Path, error: std::io::Error) -> Self {
+        Self::File { operation: format!("copy {} to", from.display()), path: to.to_owned(), error }
+    }
 }
 
 pub type StoreResult<T> = std::result::Result<T, StoreError>;

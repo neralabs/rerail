@@ -221,8 +221,7 @@ impl ContentStore {
                 if let Ok(entries) = std::fs::read_dir(&from) {
                     crate::content_store::prepare_cache_directory(&to).map_err(StoreError::io("make folder", &to))?;
                     for e in entries.flatten() {
-                        let copy = to.join(e.file_name());
-                        std::fs::copy(e.path(), &copy).map_err(StoreError::io("copy to", &copy))?;
+                        copy_file(&e.path(), &to.join(e.file_name()))?;
                     }
                 }
             } else {
@@ -250,13 +249,13 @@ impl ContentStore {
                 if let Ok(entries) = std::fs::read_dir(&from) {
                     crate::content_store::prepare_cache_directory(&to).map_err(StoreError::io("make folder", &to))?;
                     for e in entries.flatten().filter(|e| !e.file_name().to_string_lossy().ends_with(".new")) {
-                        let copy = to.join(e.file_name());
-                        std::fs::copy(e.path(), &copy).map_err(StoreError::io("copy to", &copy))?;
+                        copy_file(&e.path(), &to.join(e.file_name()))?;
                     }
                 }
             }
             // The atoms' blocks (decision 0401), beside the capture as beside the store: what the rows copied name.
-            super::atoms::copy_blocks(&self.database_path, path).map_err(StoreError::io("copy atoms blocks into", &super::atoms::atoms_dir(path)))?;
+            super::atoms::copy_blocks(&self.database_path, path)
+                .map_err(|e| StoreError::copying(&super::atoms::atoms_dir(&self.database_path), &super::atoms::atoms_dir(path), e))?;
             Ok(())
         })();
         if copied.is_err() && !connection.is_autocommit() {
@@ -295,6 +294,11 @@ impl ContentStore {
         let rows = statement.query_map(values, row)?.collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
+}
+
+/// The file at `from` copied to `to`, for a capture: its error names both, since either side may be the one that failed.
+fn copy_file(from: &std::path::Path, to: &std::path::Path) -> StoreResult<()> {
+    std::fs::copy(from, to).map(drop).map_err(|e| StoreError::copying(from, to, e))
 }
 
 /// The prefilter's space as transaction `t` of the store at `store` finds it.
