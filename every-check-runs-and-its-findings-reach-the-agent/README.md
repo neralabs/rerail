@@ -1,6 +1,6 @@
 # Rule checks: retry missed edits and recover dropped steers
 
-For the pull request of branch `JeanFrancoisGagne/every-check-runs-and-its-findings-reach-the-agent`, not opened yet, head 50ad7c10017e. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/every-check-runs-and-its-findings-reach-the-agent`, not opened yet, head 4f27deff1979. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -8,11 +8,11 @@ For the pull request of branch `JeanFrancoisGagne/every-check-runs-and-its-findi
 
 1. The agent hears a missed check's warning without writing the file again.
 
-**We recommend:** check it again and deliver its findings.
+**We recommend:** check it again once, then at each turn's end; deliver its findings.
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 5,840 lines in 29 files: 2,638 ship, 3,202 are tests and text | Maintainer review. A person approves changes to when Rerail steers. | Review and CI. Check the same turn on Windows too. | 3 |
+| 6,216 lines in 30 files: 2,774 ship, 3,442 are tests and text | Maintainer review. A person approves changes to when Rerail steers. | Review and CI. Check the same turn on Windows too. | 3 |
 
 ## 2. Intent, and the gap
 
@@ -34,20 +34,20 @@ A file-local check expired in the queue. A native exception and a tie between tw
 
 ## 3. Where to look
 
-<img src="map.png" width="544" alt="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, Retry missed edits, medium risk, 1,512 lines; B, Deliver dropped warnings, medium risk, 1,126 lines. Read first: rr-edit-runs.ts, rr-local-pool.ts, code-rule-enforcer.ts. To skim: 3,046 lines of tests and 156 lines of design record, reference retries and release note..">
+<img src="map.png" width="544" alt="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, Retry missed edits, medium risk, 1,584 lines; B, Deliver dropped warnings, medium risk, 1,190 lines. Read first: rr-edit-runs.ts, rr-local-pool.ts, code-rule-enforcer.ts. To skim: 3,270 lines of tests and 172 lines of design record, reference retries and release note..">
 
 1. **Read first**, 6 min: `rr-edit-runs.ts`: `OwedEdits` and `OwedAttempt`. Can any exit leave an owed edit without a retry or a final result?
 2. **Read first**, 4 min: `rr-local-pool.ts`: the kept turn. Does an expired edit's retry run at its own turn, and never after the pool closes?
 3. **Read first**, 6 min: `code-rule-enforcer.ts`: native attempts and the tie. Can a moved line warn without a new write? Does the writer hear each line once after a tie?
 4. 4 min: `runtime.ts`: drops kept per check kind.
 5. 6 min: rr-local-checks.ts, rr-edit-checks.ts, rr-checkout-runs.ts, rr-run-queue.ts.
-6. 4 min: steer-publication.ts, generated-lines.ts, code-rule.ts.
+6. 4 min: steer-publication.ts, generated-lines.ts, code-rule.ts, checkout-file.ts.
 
 **Then skim**, 1 min: Read the design record on missed checks and the release note.
 
 ## 4. Risk against verification
 
-<img src="grid.png" width="544" alt="The changes by risk, high on top, against six checks. A, Missed edits, medium risk: independent review does not hold yet, users lose nothing holds with a limit, Windows 11: no new failure does not hold yet. B, Delivery, medium risk: independent review does not hold yet, users lose nothing holds with a limit, Windows 11: no new failure does not hold yet. CI at this head does not hold yet for every change.">
+<img src="grid.png" width="544" alt="The changes by risk, high on top, against six checks. A, Missed edits, medium risk: independent review does not hold yet, users lose nothing holds with a limit, rules scan: nothing new does not hold yet. B, Delivery, medium risk: independent review does not hold yet, users lose nothing holds with a limit, rules scan: nothing new does not hold yet. CI at this head does not hold yet for every change.">
 
 At 3f3f10a22050 14 test files passed three times; the tie and turn-end cases fail over 9d7f82172dab. Over main 2c6e74e904, 125 of 346 fail.
 
@@ -56,11 +56,11 @@ At 3f3f10a22050 14 test files passed three times; the tie and turn-end cases fai
 | Change | Check | Its limit, or why it does not hold yet |
 |---|---|---|
 | A. Missed edits | independent review | No independent review at this commit. |
-| A. Missed edits | users lose nothing | A check stopped at its own budget stays final. A retry cannot recover lines the file no longer holds. |
-| A. Missed edits | Windows 11: no new failure | At this head the changed test files passed 30 of 30 rounds on GitHub's Windows runner; at 3f3f10a22050 one store-count case, since repaired, failed 7 of 30. |
+| A. Missed edits | users lose nothing | A check stopped at its own budget stays final. A retry cannot recover lines the file no longer holds. What is owed ends with the session or the daemon. |
+| A. Missed edits | rules scan: nothing new | Rerail's own rules have not been run at this head; the last run, at 03dd31f7eed4, found nothing new in its 29 files. |
 | B. Delivery | independent review | No independent review at this commit. |
 | B. Delivery | users lose nothing | Native repository audits work as on main. A warning dropped at its own revision has no newer revision to check. |
-| B. Delivery | Windows 11: no new failure | At this head the changed test files passed 30 of 30 rounds on GitHub's Windows runner; at 3f3f10a22050 one store-count case, since repaired, failed 7 of 30. |
+| B. Delivery | rules scan: nothing new | Rerail's own rules have not been run at this head; the last run, at 03dd31f7eed4, found nothing new in its 29 files. |
 | A and B | CI at this head | No CI result at this commit. |
 
 </details>
@@ -102,8 +102,8 @@ Main, #1768 and #1855 merge cleanly. #1590, #1673 and #1692 conflict only outsid
 <details><summary><b>8. What is not covered</b>: 3 not verified, 5 limits that stay</summary>
 
 1. **Discarded warnings** The runtime must know the newer file revision. Dropping a warning at its own revision does not trigger a retry.
-2. **Other systems** Windows CI passed 30 of 30 rounds at this head; at 3f3f10a22050 one store-count case, since repaired, failed 7 of 30.
-3. **Repeated failure** A second native timeout ends the edit checked alone. Other persistent errors wait for a later event.
+2. **Other systems** Windows 11 and macOS did not run. On Windows Server the whole suite passed at this head, and the changed test files passed 30 of 30 rounds.
+3. **Repeated failure** A check that fails or misses its turn again waits for each turn's end. A second native timeout ends the edit checked alone.
 
 **Limits that stay**
 
@@ -119,20 +119,20 @@ Main, #1768 and #1855 merge cleanly. #1590, #1673 and #1692 conflict only outsid
 
 Ask 1 rules on answer 1.
 
-1. **Should Rerail check an edit again, without another write, when its check did not run or its steer was dropped?** We recommend check it again and deliver its findings..
+1. **Should Rerail check an edit again, without another write, when its check did not run or its steer was dropped?** We recommend check it again once, then at each turn's end; deliver its findings..
 
 <details><summary><b>10. Evidence</b></summary>
 
-The retry alone, with main 2c6e74e904 merged after #1848. Quick warnings with the edit are a separate proposal, #1852. Every figure here is from this head or main.
+The retry alone, with main 2c6e74e904 merged after #1848. Each figure names the commit it was measured at.
 
 | Where | What ran | Result |
 |---|---|---|
-| Linux x64 | Run this change's test files and two that read its modules three times. | At 3f3f10a22050 all 346 passed in 71, 65 and 58 s, exit 0, none skipped. |
+| This head | Run the changed test files three times, the two that read its modules once, each red and each reversal. | At 4f27deff1979: 342 of 342 three times; each new case failed before its commit; 16 reversals each failed a case. |
 | Main | Run this change's test files over main's source. | At 2af27c1ed80f, 115 of the 320 cases failed over main 2c6e74e904's source, in each of the 12 files. |
 | Tie warning and turn end | Run the cases this round changed or added over 9d7f82172dab's source. | 8 of 74 failed: the dropped tie rows heard nothing or the session's old line, and the turn's end waited for the quiet period. |
 | The merge | Reverse each line the merge wrote, alone. | Each failed one case: #1848's cold-deadline case, the newest-write case, the warm-measure case, and the new replaced-turn case. |
 | Each commit | Run each commit's tests over the commit before it and at it. | Each commit's own cases failed over the commit before it and passed at it. The stored-case case of the check from disk failed over 6960124af454 and passed here. |
-| Wider tests | Run the other 511 files that reach a changed module, at 6960124af454 and over main. | Same results on both sides: 11,121 passed, the same 2 failed. At this head CI in our fork runs them. |
+| Wider tests | Run the other 511 files that reach a changed module, at 6960124af454 and over main. | Same results on both sides: 11,121 passed, the same 2 failed. At this head the whole of our fork's CI passed. |
 | Regression checks | Reverse one fix decision at a time. | Seven one-line reversals (tie, drop per check kind, kept turn, native timeout, another program's change, the path inside the checkout, the file identity) each failed its own case at the intended assertion. |
 | This round's reversals | Reverse each line this round wrote, alone. | Each failed its own cases: the turn-end rejoin, each line that holds a tie's warning, the record's guard, and the re-check lead on a trimmed steer. |
 
