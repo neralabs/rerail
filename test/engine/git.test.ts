@@ -157,10 +157,10 @@ describe("gitHeldAtTips", () => {
 
   /** What `run` gives, and each question it wrote to a `git cat-file --batch` or `--batch-check`, in order. */
   async function asksGit<T>(run: () => Promise<T>): Promise<{ given: T; questions: string[] }> {
-    const writes: Array<MockInstance<Writable["write"]>> = [];
+    const writes: Array<MockInstance<Writable["write"]> | MockInstance<Writable["end"]>> = [];
     vi.mocked(spawn).mockImplementation((git, args, options) => {
       const child = actualChildProcess.spawn(git, args, options);
-      if (args.some(arg => arg.startsWith("--batch"))) writes.push(vi.spyOn(child.stdin!, "write"));
+      if (args.some(arg => arg.startsWith("--batch"))) writes.push(vi.spyOn(child.stdin!, "write"), vi.spyOn(child.stdin!, "end"));
       return child;
     });
     try {

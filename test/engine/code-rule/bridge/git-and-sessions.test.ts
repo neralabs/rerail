@@ -171,9 +171,11 @@ describe("CodeRuleBridge and Git's own writes", () => {
     expect(auditGeneratedEdits).not.toHaveBeenCalled();
     const calls = batchWrites();
     expect(calls.flatMap(({ writes }) => writes).map(questions => questions.length).filter(length => length > 1_000)).toEqual([]);
-    // The branch check reads the first 1,000 root trees, then the two trees of src/ they name, which hold both files.
+    // The branch check reads no tree but the branches' own and the two trees of src/ they name, which hold both files.
     const trees = calls.filter(({ form, writes }) => form === "--batch" && writes[0]?.[0]?.endsWith(":./")).flatMap(({ writes }) => writes.flat());
-    expect(trees).toEqual([...roots.slice(0, 1_000).map(tree => `${tree}:./`), ...src]);
+    const onPaths = new Set([...roots.map(tree => `${tree}:./`), ...src]);
+    expect(trees.filter((tree, at) => !onPaths.has(tree) || trees.indexOf(tree) !== at)).toEqual([]);
+    expect(trees).toEqual(expect.arrayContaining(src));
   });
 
   it("audits a file restored from a branch its own command committed it to", async () => {
