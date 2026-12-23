@@ -102,12 +102,12 @@ Main, #1768 and #1855 merge cleanly. #1590, #1673 and #1692 conflict only outsid
 <details><summary><b>8. What is not covered</b>: 3 not verified, 5 limits that stay</summary>
 
 1. **Discarded warnings** The runtime must know the newer file revision. Dropping a warning at its own revision does not trigger a retry.
-2. **Other systems** Windows 11 and macOS did not run. On Windows Server the whole suite passed at 4f27deff1979, and the changed test files passed 30 of 30 rounds.
+2. **Other systems** Windows 11 and macOS did not run. On Windows Server the whole suite passed at 632557ac502e, and the changed test files passed 30 of 30 rounds.
 3. **Repeated failure** A check that fails or misses its turn again waits for each turn's end. A second native timeout ends the edit checked alone.
 
 **Limits that stay**
 
-- Two sessions on one file: a shared warning that arrives while one still has an unheard one can be said twice, or one is never heard (#1903; main loses one there).
+- Two sessions on one file: a shared warning that arrives while one is still unheard, or after the session writes again, can be said twice or never heard (#1903; main loses these too).
 - The shared 15 s wait limits the time spent on edit checks, not the entire hook.
 - A change in one file can still lose a warning about another.
 - A changed rule file holds the edit's other rules until the next reading, one event later than main ran them.
@@ -132,7 +132,7 @@ The retry alone, with main 843fafcc3942 merged. Each figure names the commit it 
 | Tie warning and turn end | Run the cases the tie fix changed or added over 9d7f82172dab's source. | 8 of 74 failed: the dropped tie rows heard nothing or the session's old line, and the turn's end waited for the quiet period. |
 | The merge | Reverse each line the merge wrote, alone. | Each failed one case: #1848's cold-deadline case, the newest-write case, the warm-measure case, and the new replaced-turn case. |
 | Each commit | Run each commit's tests over the commit before it and at it. | Each commit's own cases failed over the commit before it and passed at it. The stored-case case of the check from disk failed over 6960124af454 and passed here. |
-| Wider tests | Run the other 511 files that reach a changed module, at 6960124af454 and over main. | Same results on both sides: 11,121 passed, the same 2 failed. At 4f27deff1979 the whole of our fork's CI passed. |
+| Wider tests | Run the other 511 files that reach a changed module, at 6960124af454 and over main. | Same results on both sides: 11,121 passed, the same 2 failed. At 632557ac502e the whole of our fork's CI passed. |
 | Regression checks | Reverse one fix decision at a time. | Seven one-line reversals (tie, drop per check kind, kept turn, native timeout, another program's change, the path inside the checkout, the file identity) each failed its own case at the intended assertion. |
 | The first review's reversals | Reverse each line written for the first review, alone. | Each failed its own cases: the turn-end rejoin, each line that holds a tie's warning, the record's guard, and the re-check lead on a trimmed steer. |
 
