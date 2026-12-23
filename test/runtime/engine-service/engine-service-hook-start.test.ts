@@ -12,7 +12,7 @@ import {
 } from "../../../src/runtime/daemon/engine-link.js";
 import { startEngineService, type EngineService } from "../../../src/runtime/engine-service.js";
 import { testEmbedder } from "../../support/hook-events.js";
-import { daemonRequests } from "../../support/native-daemon.js";
+import { daemonRequests, eventRequests } from "../../support/native-daemon.js";
 import { testEngineEndpoint } from "../../support/platform/engine-endpoint.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 import { startTestRepository } from "../../support/started-repository.js";
@@ -111,7 +111,7 @@ it.each([
   ));
   // With none, the failure a hook reads as no daemon listening (`unreachable`), as main's post after the lock met.
   expect(result).toEqual(restarts ? [] : expect.objectContaining({ code: "ENOENT", message: `connect ENOENT ${socketPath}` }));
-  expect(requests).toEqual(restarts ? ["POST /events"] : []);
+  expect(requests).toEqual(restarts ? eventRequests : []);
 });
 
 it("fails as a cut admitted request when the daemon closes it as the hook writes its event", async () => {

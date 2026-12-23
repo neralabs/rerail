@@ -86,7 +86,8 @@ it("finishes unused requests quietly when subagent hooks have no agent id", asyn
       expect(await runClaudeHook({ cwd, session_id: "s", hook_event_name })).toEqual({});
     }
   });
-  expect(eventAnswers).toEqual(requests.filter(line => line === "POST /events").map(() => 204));
+  expect(requests).toEqual([...eventRequests, ...eventRequests]);
+  expect(eventAnswers).toEqual([204, 204]);
   await closeNativeTestDaemons();
   expect(log.mock.calls.filter(([line]) => String(line).startsWith("rerail: hook event "))).toEqual([]);
 });
