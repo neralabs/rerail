@@ -156,7 +156,7 @@ describe("CodeRuleBridge and Git's own writes", () => {
     ]);
   });
 
-  it("asks Git about restored files at the branch that holds the first first, and 1,000 questions at most at once, among 1,002 branches", async () => {
+  it("asks Git about restored files once a tree, the tree that holds the first first, and 1,000 questions at most at once, among 1,002 branches", async () => {
     const root = await twoBranches();
     // 1,000 more branches, each a commit of its own with main's tree, as a fetch of many branches leaves.
     const seed = execFileSync("git", ["rev-parse", "main"], { cwd: root, encoding: "utf8" }).trim();
@@ -166,9 +166,9 @@ describe("CodeRuleBridge and Git's own writes", () => {
     const { bridge, auditGeneratedEdits } = await opened(root);
     await shell(bridge, () => git(root, "checkout", "other", "--", "src/a.py", "src/new.py"));
     expect(auditGeneratedEdits).not.toHaveBeenCalled();
-    // The blob ids of their texts; the first file at each branch, in parts; the second at other, which holds the first,
-    // alone.
-    expect(batchCheckWrites().map(questions => questions.length)).toEqual([2, 1_000, 2, 1]);
+    // The blob ids of their texts; each branch's tree, in parts; the first file at main's tree and other's, which holds
+    // it; the second at other's tree alone.
+    expect(batchCheckWrites().map(questions => questions.length)).toEqual([2, 1_000, 2, 2, 1]);
   });
 
   it("audits a file restored from a branch its own command committed it to", async () => {
