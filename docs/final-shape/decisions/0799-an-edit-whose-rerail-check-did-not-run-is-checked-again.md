@@ -70,6 +70,8 @@ With eight agent sessions editing at once on an 8-core machine, seeded findings 
    steer, which the check in another claimant's evaluator found, reaches each session that took the change at that
    session's revision, and each of its lanes holds it as a steer it sent: one dropped before the agent heard it is
    checked again from the tie's preimage, as above, and an earlier steer of the session's that the agent heard is not.
+   A session that still owes an earlier warning of the file keeps that one alone, so the tie's can be said twice, or
+   not again once dropped (#1903).
 
    A checkout rule can find a problem in a file the edit did not write. Keep those finding IDs with the edits
    that sent the warning. On a retry, the resident check or the queued check reports only IDs it still finds,
