@@ -578,14 +578,13 @@ export class OwedEdits {
   adopt(file: Gathered, run: Retry): void {
     const path = fileKey(file);
     if (file.mode === "log" || this.#owes(path)) return;
-    this.#latest.set(path, file.revision);
     this.#sent.set(path, { file, report: { base: file.base, written: file.edit.generatedText }, run, discarded: false });
   }
 
-  /** Whether the record owes lines of `path`: unreported, waiting for a check, or in a steer the runtime did not deliver. */
+  /** Whether the record owes lines of `path`: unreported (a check of them waits or runs), or in a steer the runtime did not deliver. */
   #owes(path: string): boolean {
     const sent = this.#sent.get(path);
-    return this.#bases.has(path) || this.#pending.has(path) || (sent !== undefined && this.#undelivered(path, sent));
+    return this.#bases.has(path) || (sent !== undefined && this.#undelivered(path, sent));
   }
 
   /**
