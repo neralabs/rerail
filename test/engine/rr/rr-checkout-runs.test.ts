@@ -313,16 +313,17 @@ describe("a session's .rerail runs of one checkout", () => {
     const child = new ChildProcess();
     child.kill = () => child.emit("close", 0, null);
     child.send = message => child.emit("request", message);
-    // The worker runs its inputs in series. One cold check fits Stop, but checking every dialect first does not.
+    // The worker primes each sample a run carries before its file, in series: a `.js` file needs its own dialect's alone.
     const asked = Promise.withResolvers<void>();
+    const sampled: number[] = [];
     child.on("request", (request: RrSessionRequest) => {
       asked.resolve();
       const answer = (value: unknown) => child.emit("message", { id: request.id, ok: true, value });
       if (!("run" in request)) return answer(false);
       const files = request.run.inputFiles!.length;
       const findings = files ? ids.map(policy => ({ policy, path, clause: "run", code: policy, message: policy, span: null, fix: null })) : [];
-      const samples = "samples" in request && Array.isArray(request.samples) ? request.samples.length : 0;
-      setTimeout(() => answer({ findings, failures: [], files }), 4_000 * (1 + samples));
+      sampled.push("samples" in request && Array.isArray(request.samples) ? request.samples.length : 0);
+      answer({ findings, failures: [], files });
     });
     const pool = new RrLocalPool(() => new RrSession(localWorkerBudgets(), undefined, {
       start: () => ({ child, directory: root, removed: Promise.resolve() }), removeOutput: async () => undefined,
@@ -331,15 +332,12 @@ describe("a session's .rerail runs of one checkout", () => {
     const runs = checkoutRuns(rules, pool, root, {
       async requestSteer(_session, _mode, _text, metadata) { delivered.push(...metadata?.ruleIds ?? []); },
     });
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       void runs.gather([{ path, language: "typescript", previousText: "", generatedText }], 1, "touched-files", "steer", "session");
       // The shared preparation fails as the engine ends: the edit goes on to its worker, which prepares its own copy.
       await asked.promise;
-      const stop = runs.settleUnwaited();
-      await vi.advanceTimersByTimeAsync(15_000);
-      expect(delivered).toEqual(ids);
-      await stop;
+      await runs.settleUnwaited();
+      expect({ delivered, sampled }).toEqual({ delivered: ids, sampled: [1] });
     } finally {
       await runs.close();
     }

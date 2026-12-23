@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -10,6 +10,7 @@ import { QUICK_MARGIN_MS, RerailLocalChecks } from "../../../src/engine/rr/rr-lo
 import * as compileChecks from "../../../src/engine/catalog/pack-compile-checks.js";
 import * as programs from "../../../src/engine/rr/programs/rr-pack-program.js";
 import * as childProcess from "../../../src/engine/rr/rr-child-process.js";
+import { watchPreparations } from "../../../src/engine/rr/programs/rr-preparation-requests.js";
 import { defaultRerailHome } from "../../../src/engine/storage/rerail-home.js";
 import { RrLocalPool, type RrLocalOutcome, type RrLocalRequest } from "../../../src/engine/rr/rr-local-pool.js";
 import { PoolMemory } from "../../../src/engine/rr/rr-run-slots.js";
@@ -189,11 +190,13 @@ describe("RerailLocalChecks", () => {
     }
   });
 
-  it.each<[string, (local: RerailLocalChecks) => Promise<void>, number, boolean]>([
-    ["an edit's check, a worker holding it", local => local.check([{ path: "a.ts", language: "typescript", generatedText: "const x = 1;\n", previousText: "" }], 1, "ai-output", "steer", "session"), 128, true],
-    ["an opening, a worker holding it", local => local.warm(), 128, true],
-    ["an edit's check of a small program", local => local.check([{ path: "a.ts", language: "typescript", generatedText: "const x = 1;\n", previousText: "" }], 1, "ai-output", "steer", "session"), 1, false],
-  ])("does not wait for the daemon's build of its own program: %s", async (_name, act, size, holds) => {
+  it.each<[string, (local: RerailLocalChecks) => Promise<void>, number, (policies: number) => boolean, string | undefined]>([
+    ["an edit's check, a worker holding it", local => local.check([{ path: "a.ts", language: "typescript", generatedText: "const x = 1;\n", previousText: "" }], 1, "ai-output", "steer", "session"), 128, () => true, undefined],
+    ["an opening, a worker holding it", local => local.warm(), 128, () => true, undefined],
+    ["an edit's check of a small program", local => local.check([{ path: "a.ts", language: "typescript", generatedText: "const x = 1;\n", previousText: "" }], 1, "ai-output", "steer", "session"), 1, () => false, undefined],
+    // An earlier edit, behind another program's build, ran the pack in two halves: a worker holds each half.
+    ["an edit's check of an installed pack, workers holding its halves", local => local.check([{ path: "a.ts", language: "typescript", generatedText: "const x = 1;\n", previousText: "" }], 1, "ai-output", "steer", "session"), 252, policies => policies === 126, "typescript"],
+  ])("does not wait for the daemon's build of its own program: %s", async (_name, act, size, holds, pack) => {
     vi.mocked(programs.prepareLocalProgram).mockRestore();
     const root = tempDir("rr-local-held-");
     const ruleDir = tempDir("rr-local-held-rules-");
@@ -207,12 +210,16 @@ describe("RerailLocalChecks", () => {
     });
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     // The daemon builds this checkout's program now: a large one that a worker already checked a file with, or a small one.
-    const rules = Array.from({ length: size }, (_, index) => makeRule(ruleDir, `no-bad-ts-${index}`, ["**/*.ts"], "typescript"));
+    const source = { kind: "pack", id: pack ?? "worktree", packId: pack ?? "worktree" } as const;
+    const rules = Array.from({ length: size }, (_, index) => {
+      const rule = makeRule(ruleDir, `no-bad-ts-${index}`, ["**/*.ts"], "typescript");
+      return { ...rule, provenance: { ...rule.provenance, source } };
+    });
     const build = programs.prepareLocalProgram(defaultRerailHome(), programs.groupProgram(root, rules), {});
     const ran: (readonly string[])[] = [];
     const pool = {
-      canDivide: false,
-      holds: () => holds,
+      canDivide: pack !== undefined,
+      holds: (program: RrLocalRequest) => holds(program.policies.length),
       warm: async () => { ran.push([]); },
       run: async (request: RrLocalRequest) => {
         ran.push(request.inputFiles);
@@ -227,7 +234,7 @@ describe("RerailLocalChecks", () => {
     });
     const acted = act(local);
     try {
-      await vi.waitFor(() => expect(ran).toHaveLength(1));
+      await vi.waitFor(() => expect(ran).toHaveLength(pack === undefined ? 1 : 2));
     } finally {
       release.resolve();
       await Promise.all([acted, build]);
@@ -327,6 +334,43 @@ describe("RerailLocalChecks", () => {
       expect(built).toBe(true);
     } finally {
       release.resolve();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("closes at once, storing nothing, where the daemon closes while the build its opening asked for runs", async () => {
+    vi.mocked(programs.prepareLocalProgram).mockRestore();
+    const root = tempDir("rr-local-stop-");
+    const ruleDir = tempDir("rr-local-stop-rules-");
+    const home = tempDir("rr-local-stop-home-");
+    vi.stubEnv("RERAIL_HOME", home);
+    vi.spyOn(compileChecks, "engineBuild").mockReturnValue("engine");
+    const release = Promise.withResolvers<void>();
+    vi.spyOn(childProcess, "runChild").mockImplementation(async () => {
+      await release.promise;
+      return { status: "failed", message: "held" };
+    });
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const rules = [makeRule(ruleDir, "no-bad-ts", ["**/*.ts"], "typescript")];
+    const local = new RerailLocalChecks({
+      sessionId: "s1", workspaceRoot: root, rules: () => rules, catalogRevision: () => "v1",
+      audits: { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
+      steerTarget: { sessionId: "s1", delivery: { requestSteer: async () => undefined }, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
+      nestedCheckouts: () => [], pool: { canDivide: false, holds: () => false, warm: async () => undefined } as unknown as RrLocalPool,
+    });
+    // The daemon's start watches for requests; the first thing its close does is stop that watch.
+    const stopPreparing = watchPreparations(defaultRerailHome(), async () => undefined, new Promise<void>(() => undefined));
+    let closed = false;
+    try {
+      await local.warm();
+      stopPreparing();
+      const closing = local.close().then(() => { closed = true; });
+      await vi.waitFor(() => expect(closed).toBe(true));
+      await closing;
+      expect(existsSync(join(home, "rr-programs"))).toBe(false);
+    } finally {
+      release.resolve();
+      stopPreparing();
       vi.unstubAllEnvs();
     }
   });

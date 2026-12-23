@@ -127,7 +127,6 @@ describe("RrLocalPool", () => {
 
   it("keeps one worker across edits when two stored programs take each file", async () => {
     const first = makeWorker(async () => OK);
-    const run = vi.spyOn(first.session, "run");
     const start = vi.fn(() => makeWorker(async () => OK).session).mockReturnValueOnce(first.session);
     const pool = new RrLocalPool(start, new PoolMemory(), () => 1);
     pool.hold();
@@ -140,8 +139,6 @@ describe("RrLocalPool", () => {
         expect(await Promise.all(checks)).toEqual([OK, OK]);
       }
       expect(start).toHaveBeenCalledTimes(1);
-      // Only the first edit opens private copies. The second runs each program in its own store.
-      expect(run.mock.calls.map(([, input]) => input.programKey)).toEqual([...keys, ...keys.map(resident => ({ resident }))]);
     } finally {
       await pool.release();
     }

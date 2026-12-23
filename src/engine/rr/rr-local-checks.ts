@@ -16,6 +16,7 @@ import { asWritten, reportScope, type Gathered } from "./rr-edit-runs.js";
 import type { RrLocalOutcome, RrLocalPool } from "./rr-local-pool.js";
 import { defaultRerailHome } from "../storage/rerail-home.js";
 import { buildingOther, checkGroups, groupProgram, largeProgram, localGroups, localProgram, prepareLocalProgram, useProgram, type LocalProgram } from "./programs/rr-pack-program.js";
+import { preparationsEnded } from "./programs/rr-preparation-requests.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { insideAny, takes } from "./rr-rule-scope.js";
@@ -196,7 +197,7 @@ export class RerailLocalChecks {
     const build = this.#prepare(home, program);
     // A small program's worker compiles it itself, so the opening waits for no preparation of it, nor for the line of
     // other packs' preparations its own stands in.
-    if (largeProgram(group) && !this.#held(group)) await build;
+    if (largeProgram(group) && !this.#held(home, group)) await build;
     // Measure every program for the first hook's wait, stored or not, so a quick pack's first edit is waited for in
     // its own hook. A worker that finds no stored program prepares its own copy, which the edit then runs in.
     for (const { key, rules } of checkGroups(home, group)) {
@@ -208,7 +209,8 @@ export class RerailLocalChecks {
 
   /**
    * End all open checks as `interrupted` while the audit store is still open. Resolves once every shared build this
-   * session asked for has ended, so no preparation child it started outlives it.
+   * session asked for has ended, so no preparation child it started outlives it; at once where the daemon closes
+   * (`preparationsEnded`), whose process's end ends them.
    */
   async close(): Promise<void> {
     this.#closed = true;
@@ -219,7 +221,7 @@ export class RerailLocalChecks {
       check.controller.abort();
       this.#finish(check, { status: "interrupted" });
     }
-    await Promise.allSettled(this.#preparing);
+    await preparationsEnded(defaultRerailHome(), this.#preparing);
   }
 
   /** `prepareLocalProgram`, kept until it ends for `close` to wait for. */
@@ -279,15 +281,17 @@ export class RerailLocalChecks {
   #shared(home: string, group: readonly RerailRuleEntry[]): Promise<boolean> | undefined {
     const program = groupProgram(this.#host.workspaceRoot, group);
     const build = this.#prepare(home, program);
-    return !largeProgram(group) || buildingOther(home, program) || this.#held(group) ? undefined : build;
+    return !largeProgram(group) || buildingOther(home, program) || this.#held(home, group) ? undefined : build;
   }
 
   /**
-   * Whether a worker checked files with `group`'s program, and so holds it in memory: that worker serves the edit, as
-   * main's does, and the stored program is for a process that has none.
+   * Whether workers checked files with each part `group`'s program runs in (`checkGroups`: the whole, or two halves
+   * where an edit divided it), and so hold it in memory: they serve the edit, as main's do, and the stored program is
+   * for a process that has none.
    */
-  #held(group: readonly RerailRuleEntry[]): boolean {
-    return this.#host.pool.holds?.({ ...localProgram(group), policyFingerprint: rrRunPolicyFingerprint(group) }) === true;
+  #held(home: string, group: readonly RerailRuleEntry[]): boolean {
+    return checkGroups(home, [...group], this.#host.pool.canDivide)
+      .every(({ rules }) => this.#host.pool.holds?.({ ...localProgram(rules), policyFingerprint: rrRunPolicyFingerprint(rules) }) === true);
   }
 
   async #runGroup(check: LocalCheck, rules: readonly RerailRuleEntry[], programKey: string | null): Promise<RrLocalOutcome> {

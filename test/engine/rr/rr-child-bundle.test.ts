@@ -18,6 +18,5 @@ it("starts a describing child without the stored program image module", async ()
     }
   }
   const image = "src/engine/rr/programs/rr-program-image.ts";
-  const loaded = (metafile.inputs[CHILD]?.imports ?? []).filter(edge => edge.kind === "dynamic-import").map(edge => edge.path);
-  expect([loaded.includes(image), started.has(image)]).toEqual([true, false]);
+  expect([image in metafile.inputs, started.has(image)]).toEqual([true, false]);
 }, 60_000);

@@ -434,10 +434,15 @@ describe("rule settings: suppressions and config", () => {
   };
   const send = async (method: string, path: string, body: unknown): Promise<{ status: number }> =>
     await app.request(path, { method, headers: { "content-type": "application/json" }, ...body === undefined ? {} : { body: JSON.stringify(body) } });
-  const settingOf = (): unknown => stores.database().select().from(ruleSettings).all().find(row => row.targetId === RULE);
+  const settingOf = (id = RULE): unknown => stores.database().select().from(ruleSettings).all().find(row => row.targetId === id);
   const yoursGone = (): boolean => getLibraryRule(stores.database(), YOURS) === undefined;
   const moved = (): boolean => existsSync(join(checkout, ".rerail", "rules", "mine.json"));
   it.each<{ method: string; path: string; body: () => unknown; before?: () => Promise<void>; seen: () => unknown; written: unknown }>([
+    // A rule of the checkout's own program: its program is no longer the installed pack's.
+    {
+      method: "PUT", path: "/api/repository/settings", body: () => ({ repository: repositoryKey, owner: "repository", targets: [{ kind: "rule", id: "rr-sample-assert" }], on: false }),
+      seen: () => settingOf("rr-sample-assert"), written: expect.objectContaining({ on: false }),
+    },
     { method: "PUT", path: "/api/repository/settings", body: () => ({ repository: repositoryKey, owner: "repository", targets: [{ kind: "rule", id: RULE }], mode: "log" }), seen: settingOf, written: expect.objectContaining({ mode: "log" }) },
     { method: "PUT", path: "/api/repository/attachments", body: () => ({ repository: repositoryKey, settings: [{ targetKind: "rule", targetId: RULE, mode: "log" }] }), seen: settingOf, written: expect.objectContaining({ mode: "log" }) },
     { method: "PUT", path: `/api/library-rules/${RULE}`, body: () => ({ repository: repositoryKey, kind: "code", rule: copied() }), seen: settingOf, written: expect.objectContaining({ on: false }) },

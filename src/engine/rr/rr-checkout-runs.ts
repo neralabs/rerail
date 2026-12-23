@@ -320,7 +320,7 @@ export class CheckoutRerailRuns {
   /**
    * The session's checks end: every run of theirs is left or killed, no audit of theirs is left running, and the
    * checkout's session is let go (with the last session working in the checkout, its child is killed). Resolves once
-   * that child has exited, and every preparation the session asked for has ended.
+   * that child has exited, and every preparation the session asked for has ended unless the daemon closes.
    */
   async close(): Promise<void> {
     const preparations = this.#local.close();
