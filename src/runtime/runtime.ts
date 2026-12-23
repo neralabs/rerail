@@ -4369,8 +4369,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
       await this.#rewind(state, window.toolCallId, pending, metadata);
       if (state.closed || isRetired()) return "discarded";
       if (!this.#isCurrentSteer(state, pending)) {
-        this.#recordUndelivered(state, pending);
-        const trimmed = this.#trimPendingSteer(state, pending);
+        const trimmed = this.#overtaken(state, pending);
         if (trimmed === undefined) return "discarded";
         pending = trimmed;
         metadata = {
@@ -4496,8 +4495,7 @@ export class RerailRuntime implements HostRuntimePort, RerailEventLoop {
         kept.push(pending);
         continue;
       }
-      this.#recordUndelivered(state, pending);
-      const trimmed = this.#trimPendingSteer(state, pending);
+      const trimmed = this.#overtaken(state, pending);
       if (trimmed !== undefined) {
         kept.push(trimmed);
       } else {

@@ -182,8 +182,10 @@ describe("a session's .rerail runs after its edits", () => {
       await vi.advanceTimersByTimeAsync(1);
       runs[0]!.end({ status: "killed", reason: "deadline", wallMs: 30_000, peakRssBytes: 1, budgets: BUDGETS });
       await vi.advanceTimersByTimeAsync(0);
-      expect(finished[0]).toMatchObject({ status: "completed", violations: [], failures: [{ ruleId: "rr-sample-assert", code: "budget-exceeded", clauseId: "run", stage: "evaluate" }] });
-      expect(finished[0]!.failures?.[0]?.message).toContain("RERAIL_RR_DEADLINE_MS");
+      expect(finished[0]).toMatchObject({ status: "completed", violations: [], failures: [{
+        ruleId: "rr-sample-assert", code: "budget-exceeded", clauseId: "run", stage: "evaluate",
+        message: "The .rerail run was stopped: it ran past its deadline of 30000 ms. Set RERAIL_RR_DEADLINE_MS (milliseconds) in the daemon's environment to raise it.",
+      }] });
       edits.turnEnded();
       // A run asked for at the turn's end would start once the queue's quiet period of 1 ms has passed.
       await vi.advanceTimersByTimeAsync(10);
@@ -385,7 +387,9 @@ describe("a session's .rerail runs after its edits", () => {
       // The queue's quiet period of 1 ms passes, and its turn finds one rule changed.
       await vi.advanceTimersByTimeAsync(1);
       expect(runs).toEqual([]);
-      expect(finished).toMatchObject([{ status: "failed", failures: [{ ruleId: "rr-changed", message: expect.stringContaining(`${library} changed since Rerail read it`) }] }]);
+      expect(finished).toMatchObject([{ status: "failed", failures: [{
+        ruleId: "rr-changed", message: `The .rerail rule was not run: ${library} changed since Rerail read it. It runs again once Rerail reads the rule again.`,
+      }] }]);
       rules[0] = read("// edited after approval\n");
       catalog.version = "reread";
       edits.rulesChanged();

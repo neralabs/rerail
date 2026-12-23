@@ -79,7 +79,7 @@ With eight agent sessions editing at once on an 8-core machine, seeded findings 
    turn's end checks the file again from that base at the file's revision now (`sourceRevision`), so its lines steer
    without a write that may never come. Native `touched-files` checks read the file on disk, not the session's
    old text at the new revision. In `ai-output`, native and `.rerail` checks match the session's surviving lines
-   against the disk text. A log audit records the other writer's lines separately. It cannot take the warning.
+   against the disk text. A log audit records the other writer's lines separately. It cannot take the steer.
    A multi-file steer one of whose files a newer revision overtook keeps the other files' findings and its own first
    line (an edit's, or a re-check's). Each file's own findings go at its revision, even after a retry. A steer
    discarded on arrival keeps its base just like a queued steer dropped later. A delivery error leaves the file
@@ -89,11 +89,11 @@ With eight agent sessions editing at once on an 8-core machine, seeded findings 
    steer, which the check in another claimant's evaluator found, reaches each session that took the change at that
    session's revision, and each of its lanes holds it as a steer it sent: one dropped before the agent heard it is
    checked again from the tie's preimage, as above, and an earlier steer of the session's that the agent heard is not.
-   A session that still owes an earlier warning of the file keeps that one alone, so the tie's can be said twice, or
+   A session that still owes an earlier steer of the file keeps that one alone, so the tie's can be said twice, or
    not again once dropped (#1903).
 
    A checkout rule can find a problem in a file the edit did not write. Keep those finding IDs with the edits
-   that sent the warning. On a retry, the resident check or the queued check reports only IDs it still finds,
+   that sent the steer. On a retry, the resident check or the queued check reports only IDs it still finds,
    even if the resident check has seen them before. If the edits now have different revisions, the newest group
    carries those findings once. A native manifest edit can change a source's findings too. Retry the source at
    the revision that reported it. If storing its current text fails, read it again at the next event.

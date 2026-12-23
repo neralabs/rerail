@@ -958,7 +958,7 @@ one and each worktree) share.
   a run over the whole checkout after edits, a scan's run), so a ready checkout's check waits only for the turn going
   on. No run waits in the queue longer than its own deadline: one whose turn has not come by then starts no process
   and records each of its rules as not checked, saying how long it waited behind how many runs, so every check's audit
-  ends within its wait and its deadline. An edit check that missed its turn or failed, or whose warning was dropped
+  ends within its wait and its deadline. An edit check that missed its turn or failed, or whose steer was dropped
   before the agent read it, is checked again without another write of the file: once right away (a file-local check
   at the place it kept in the queue, a native check at the next event), then only at the agent's turn end while it
   keeps failing. A check stopped at its own time or memory limit is not run again; native checks retry alone, once,
