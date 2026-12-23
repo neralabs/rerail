@@ -293,6 +293,8 @@ describe("a session's .rerail runs of one checkout", () => {
     } finally {
       await runs.close();
     }
+    // The build of the pack's program its opening asked for ended before the session's close did.
+    expect(vi.mocked(childProcess.runChild).mock.settledResults.map(result => result.type)).toEqual(["fulfilled"]);
   });
 
   it("delivers both findings by Stop on a first JavaScript Write without a stored program", async () => {
