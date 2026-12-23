@@ -12,7 +12,7 @@
 import { join } from "node:path";
 import { removeWithRetry } from "../file-replace.js";
 import type { RrRunRequest, RrRunResult } from "../native/native.js";
-import { preparationBudgets, type RrBudgets } from "./rr-budgets.js";
+import type { RrBudgets } from "./rr-budgets.js";
 import { type RrKillReason, startSessionChild, type StartedSessionChild } from "./rr-child-process.js";
 import type { RrMemoryReport, RrSessionAnswer, RrSessionRequest } from "./rr-messages.js";
 import type { RrRunOutcome } from "./rr-runner.js";
@@ -34,10 +34,19 @@ interface CheckoutOutput {
 /** The most of the child's stderr kept for why it ended. */
 const STDERR_TAIL = 4096;
 
-/** A run sent to the child and not answered yet, and the deadline it was given. */
+/**
+ * A run the session took, and the one deadline it was given from then: opening its program, preparing a private copy
+ * and running its files share it, as one run compiled the program and checked the files within it before stored
+ * programs.
+ */
 interface Asked {
   readonly startedAt: number;
   readonly deadlineMs: number;
+}
+
+/** What is left of `asked`'s deadline now. */
+function leftOf(asked: Asked): number {
+  return asked.startedAt + asked.deadlineMs - performance.now();
 }
 
 /** Losing the child ends either kind of request without an answer. */
@@ -147,58 +156,57 @@ export class RrSession {
   /** `run` over the checkout at `root` sent to the child now, and its outcome once answered; a lost session's outcome at once. */
   async #send(root: string, run: RrSessionRun, deadlineMs: number): Promise<RrRunOutcome> {
     if (this.#lost !== undefined) return this.#unsent(deadlineMs);
-    const { programRules, ...input } = run;
-    const { programKey } = input;
-    const failure = programKey === undefined ? undefined : await this.#openProgram(root, programKey, input, programRules);
-    return failure ?? this.#runInput(root, input, deadlineMs);
+    const asked = { startedAt: performance.now(), deadlineMs };
+    const failure = run.programKey === undefined ? undefined : await this.#openProgram(root, run.programKey, run, asked);
+    return failure ?? this.#runInput(root, run, asked);
   }
 
   // not checkout-keyed: each program digest names a private store until this worker exits. The pool bounds the stores.
   readonly #privateSamples = new Map<string, ReturnType<typeof programSamples>["take"]>();
 
-  /** Copy before starting the check's clock. On a miss, prepare only what the edited files select. */
-  async #openProgram(root: string, key: Exclude<RrSessionRun["programKey"], undefined>, input: RrSessionRun, rules: LocalProgram["rules"]): Promise<RrRunOutcome | undefined> {
+  /** Copy a stored program, else prepare only what the edited files select, within the run's deadline (`asked`). */
+  async #openProgram(root: string, key: Exclude<RrSessionRun["programKey"], undefined>, input: RrSessionRun, asked: Asked): Promise<RrRunOutcome | undefined> {
     const files = input.inputFiles ?? [];
-    if (key !== null && typeof key === "object") return this.#prepareNext(root, input, key.resident);
+    if (key !== null && typeof key === "object") return this.#prepareNext(root, input, key.resident, asked);
     if (key !== null) {
-      const opened = await this.#restore(key, preparationBudgets().deadlineMs);
+      const opened = await this.#restore(key, asked);
       if (opened !== false) return opened;
     }
-    const { take } = programSamples(rules ?? []);
+    const { take } = programSamples(input.programRules ?? []);
     if (key !== null) this.#privateSamples.set(key, take);
-    return this.#prepare(root, input, take(files));
+    return this.#prepare(root, input, take(files), asked);
   }
 
-  #prepareNext(root: string, input: RrSessionRun, key: string): Promise<RrRunOutcome | undefined> | undefined {
+  #prepareNext(root: string, input: RrSessionRun, key: string, asked: Asked): Promise<RrRunOutcome | undefined> | undefined {
     const samples = this.#privateSamples.get(key)?.(input.inputFiles ?? []) ?? [];
-    if (samples.length > 0) return this.#prepare(root, input, samples);
+    if (samples.length > 0) return this.#prepare(root, input, samples, asked);
     return undefined;
   }
 
-  async #prepare(root: string, input: RrSessionRun, samples: string[]): Promise<RrRunOutcome | undefined> {
-    const empty = await this.#runInput(root, { ...input, inputFiles: [] }, preparationBudgets().deadlineMs, samples);
+  async #prepare(root: string, input: RrSessionRun, samples: string[], asked: Asked): Promise<RrRunOutcome | undefined> {
+    const empty = await this.#runInput(root, { ...input, inputFiles: [] }, asked, samples);
     // A policy error on an empty input cannot answer for the other policies on the edited files.
     return empty.status === "completed" ? undefined : empty;
   }
 
   /** A miss asks for private preparation. A lost worker cannot take the edit. */
-  async #restore(key: string, deadlineMs: number): Promise<false | RrRunOutcome | undefined> {
-    const asked = { startedAt: performance.now(), deadlineMs };
-    const opened = await this.#ask({ id: this.#next++, openProgram: key }, deadlineMs);
+  async #restore(key: string, asked: Asked): Promise<false | RrRunOutcome | undefined> {
+    const opened = await this.#ask({ id: this.#next++, openProgram: key }, leftOf(asked));
     if (opened === undefined) return this.#lostOutcome(asked);
     if (!opened.ok) return { status: "failed", message: opened.message };
     return opened.value === true ? undefined : false;
   }
 
-  async #runInput(root: string, input: RrSessionRun, deadlineMs: number, samples?: readonly string[]): Promise<RrRunOutcome> {
+  /** A run's time counts from its own request, so the pool's measure of a check leaves out its program's preparation. */
+  async #runInput(root: string, input: RrSessionRun, asked: Asked, samples?: readonly string[]): Promise<RrRunOutcome> {
     const out = await this.#outputsFor(root, input);
-    if (this.#lost !== undefined) return this.#unsent(deadlineMs);
-    const asked = { startedAt: performance.now(), deadlineMs };
-    const { programKey, ...run } = input;
+    if (this.#lost !== undefined) return this.#unsent(asked.deadlineMs);
+    const startedAt = performance.now();
+    const { programKey, programRules: _rules, ...run } = input;
     const program = typeof programKey === "string" ? programKey : programKey?.resident;
-    const answer = await this.#ask({ id: this.#next++, run: { ...run, root, out }, program, samples }, deadlineMs);
+    const answer = await this.#ask({ id: this.#next++, run: { ...run, root, out }, program, samples }, leftOf(asked));
     if (answer === undefined) return this.#lostOutcome(asked);
-    return this.#outcome(answer, asked);
+    return this.#outcome(answer, startedAt);
   }
 
   #ask(request: RrSessionRequest, deadlineMs: number): Promise<RrSessionAnswer | undefined> {
@@ -267,10 +275,10 @@ export class RrSession {
   }
 
   /** The outcome of a run the child answered. */
-  #outcome(answer: RrSessionAnswer, asked: Asked): RrRunOutcome {
+  #outcome(answer: RrSessionAnswer, startedAt: number): RrRunOutcome {
     if (!answer.ok) return { status: "failed", message: answer.message };
     const { findings, failures, sourceGaps, files, paths } = answer.value as RrRunResult;
-    const wallMs = Math.round(performance.now() - asked.startedAt);
+    const wallMs = Math.round(performance.now() - startedAt);
     return {
       status: "completed", findings, failures, ...(sourceGaps === undefined ? {} : { sourceGaps }), files, wallMs,
       peakRssBytes: this.#peakRssBytes, ...(paths === undefined ? {} : { paths }),

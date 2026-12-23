@@ -52,8 +52,8 @@ function worker() {
   return { paths, retired, release, closed, exit, start: () => ({ child, directory: join("scratch", "worker"), removed: Promise.resolve() }) };
 }
 
-it("gives a missing image's empty run the preparation budget before timing the file check", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+it("stops a missing image's preparation and the file's check at the one deadline the run was given", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   const fake = worker();
   const { child } = fake.start();
   const send = child.send;
@@ -65,8 +65,9 @@ it("gives a missing image's empty run the preparation budget before timing the f
     if (typeof message === "object" && message !== null && "run" in message) {
       const run = outputOf(message);
       if ("inputFiles" in run) inputs.push(run.inputFiles);
+      // The preparation takes 40 s of the run's 60 s, and the file's check 30 s more.
+      vi.advanceTimersByTime(inputs.length === 1 ? 40_000 : 30_000);
       if (inputs.length === 1 && "id" in message) {
-        vi.advanceTimersByTime(61_000);
         // An error from one policy in the empty run is not the result of checking the file with the others.
         const failures = [{ policy: "other", message: "invalid rule" }];
         return child.emit("message", { id: message.id, ok: true, value: { findings: [], failures, files: 0 } });
@@ -77,7 +78,7 @@ it("gives a missing image's empty run the preparation budget before timing the f
   const session = new RrSession(localWorkerBudgets(), undefined, { start: fake.start, removeOutput: async () => undefined });
   try {
     const answer = await session.run("repo", { policies: ["rule", "other"], programKey: "a".repeat(64), inputFiles: ["edit.py"] }, 60_000);
-    expect([inputs, answer.status]).toEqual([[[], ["edit.py"]], "completed"]);
+    expect([inputs, answer]).toMatchObject([[[], ["edit.py"]], { status: "killed", reason: "deadline", budgets: { deadlineMs: 60_000 } }]);
   } finally {
     vi.useRealTimers();
     await session.close();
