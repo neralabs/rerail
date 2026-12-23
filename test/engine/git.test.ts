@@ -128,15 +128,18 @@ describe("readGitBlobIds", () => {
       vi.mocked(spawn).mockImplementation(actualChildProcess.spawn);
       const child = actualChildProcess.spawn(git, args, options);
       const stdout = child.stdout!;
-      const emit = stdout.emit.bind(stdout);
-      const came: Buffer[] = [];
-      vi.spyOn(stdout, "emit").mockImplementation((event: string | symbol, ...rest: unknown[]) => {
-        if (event !== "data") return emit(event, ...rest);
-        came.push(rest[0] as Buffer);
-        const all = Buffer.concat(came);
-        if (all.length === output.length) cuts.slice(1).forEach((end, index) => emit("data", all.subarray(cuts[index], end)));
-        return true;
-      });
+      const on = stdout.on.bind(stdout);
+      // The read's own listener, added through this stdout's `on` alone, gets Git's whole output, once all of it came,
+      // in the pieces `cuts` marks.
+      stdout.on = ((event: string | symbol, listener: (chunk: Buffer) => void) => {
+        if (event !== "data") return on(event, listener);
+        const came: Buffer[] = [];
+        return on("data", (chunk: Buffer) => {
+          came.push(chunk);
+          const all = Buffer.concat(came);
+          if (all.length === output.length) cuts.slice(1).forEach((end, index) => listener(all.subarray(cuts[index], end)));
+        });
+      }) as typeof stdout.on;
       return child;
     });
     await expect(readGitBlobIds(root, ["HEAD:./é.py", "HEAD:./a.py", "HEAD:./b.py"]))
