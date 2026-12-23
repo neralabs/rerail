@@ -155,7 +155,8 @@ describe("readGitBlobIds", () => {
 });
 
 describe("gitHeldAtTips", () => {
-  const paths = ["a.py", "dir/b.py", "dir/sub/c.py", "d e.py"];
+  // Two folders named `sub`, one inside `dir`: a folder is told from another by its whole path.
+  const paths = ["a.py", "dir/b.py", "dir/sub/c.py", "d e.py", "sub/c.py"];
   const texts = ["1\n", "2\n", "3\n", "4\n"];
 
   /** A fixed sequence of numbers from 0 to below 1 for `seed` (mulberry32), one a call. */
@@ -221,12 +222,12 @@ describe("gitHeldAtTips", () => {
     const root = await repository({ "a.py": "1\n" });
     // `held` holds every one of `paths`; 60 tips more, each `held` with a file of its own, have a tree each.
     const seed = git(root, "rev-parse", "HEAD").trim();
-    const held = `commit refs/heads/held\nmark :1\ncommitter Rerail <rerail@local> 0 +0000\ndata 0\nfrom ${seed}\n${paths.map((path, index) => `M 100644 inline ${path}\ndata 2\n${texts[index]}`).join("")}\n`;
+    const held = `commit refs/heads/held\nmark :1\ncommitter Rerail <rerail@local> 0 +0000\ndata 0\nfrom ${seed}\n${paths.map((path, index) => `M 100644 inline ${path}\ndata 2\n${texts[index % texts.length]}`).join("")}\n`;
     const own = Array.from({ length: 60 }, (_, index) =>
       `commit refs/heads/t${index}\ncommitter Rerail <rerail@local> 0 +0000\ndata 0\nfrom :1\nM 100644 inline tip.txt\ndata ${String(index).length}\n${index}\n\n`);
     execFileSync("git", ["fast-import", "--quiet"], { cwd: root, input: held + own.join("") });
     const tips = await gitBranchTips(root);
-    const files = paths.map((path, index) => ({ path, ids: [blobId(texts[index]!)] }));
+    const files = paths.map((path, index) => ({ path, ids: [blobId(texts[index % texts.length]!)] }));
     // `held`, the first tip, alone, then with the others.
     const alone = await looksUp(files, () => gitHeldAtTips(root, tips.slice(0, 1), files));
     expect(alone.given).toEqual(files);
