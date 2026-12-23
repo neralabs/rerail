@@ -971,7 +971,9 @@ one and each worktree) share.
   If a `.rerail` rule file changed since Rerail read it, the check waits for the next reading. It then runs the
   current rules. A rule edited by hand under `created-rules/` may still need a daemon restart. The check reports
   lines written since the oldest unreported edit, once the file on disk holds them. Where another program changed
-  the file before or during a check, the end of the turn checks the agent's lines the file still holds. At turn end,
+  the file before or during a check, the end of the turn checks the agent's lines the file still holds. A tie's
+  warning, which a check in another session found, is kept the same way in each session it reaches: one dropped
+  before the agent read it is checked again at the next event or turn end. At turn end,
   the wait for checks that can steer includes the session's queued file-local checks.
   The children's memory together is bounded (`RERAIL_RR_MEMORY_MB`, half the
   machine's by default, which also bounds each child on its own; past it, the session no check used for longest and

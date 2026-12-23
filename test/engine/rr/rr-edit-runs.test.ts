@@ -9,7 +9,7 @@ import { rulePackFileSchema } from "../../../src/engine/catalog/rule-packs.js";
 import type { CodeRuleEdit, RuleSteerDelivery, SteerMetadata } from "../../../src/engine/code-rule/code-rule.js";
 import type { RerailRuleEntry, RerailRunDocument } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import { RrAuditRun } from "../../../src/engine/rr/rr-audit-run.js";
-import { editRunTiming, OwedEdits, RerailEditRuns } from "../../../src/engine/rr/rr-edit-runs.js";
+import { CHECKOUT_LANE, editRunTiming, OwedEdits, RerailEditRuns } from "../../../src/engine/rr/rr-edit-runs.js";
 import { RrRunQueue } from "../../../src/engine/rr/rr-run-queue.js";
 import { RrRunSlots } from "../../../src/engine/rr/rr-run-slots.js";
 import type { RrBudgets, RrFinding, RrRun, RrRunOutcome } from "../../../src/engine/rr/rr-runner.js";
@@ -413,6 +413,29 @@ describe("a session's .rerail runs after its edits", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(finished.at(-1)?.violations?.map(violation => violation.span?.startLine)).toEqual([3]);
       expect(steers.map(s => [s.metadata?.revision, s.metadata?.generatedEdit?.violations.map(violation => violation.span?.startLine)])).toEqual([[1, [3]]]);
+    } finally {
+      edits.close();
+      vi.useRealTimers();
+    }
+  });
+
+  // Another session's evaluator checked a tie this session took as its own at revision 2, `assert t` below `x = 1`, and
+  // its steer reached this session. Another program puts `import os` above them before the agent hears it.
+  it("checks at the turn's end a tie's line whose steer another program's change dropped", async () => {
+    vi.useFakeTimers();
+    const assert = rule("rr-sample-assert", [{ folder: "", mode: "steer" }]);
+    const { runs, steers, edits, runtime } = session([assert], "ai-output");
+    try {
+      onDisk("shop/tied.py", "x = 1\nassert t\n");
+      edits.adopt([written("shop/tied.py", "x = 1\nassert t\n", "x = 1\n")], 2, "ai-output", "steer");
+      onDisk("shop/tied.py", "import os\nx = 1\nassert t\n");
+      runtime.drops.drop({ revision: 2, scope: ["shop/tied.py"], lane: CHECKOUT_LANE }, 3);
+      edits.turnEnded();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(runs).toHaveLength(1);
+      runs[0]!.end(completed([finding(assert.id, "shop/tied.py", 2, 16, 24)]));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(steers.map(s => [s.metadata?.revision, s.metadata?.generatedEdit?.violations.map(violation => violation.span?.startLine)])).toEqual([[3, [2]]]);
     } finally {
       edits.close();
       vi.useRealTimers();

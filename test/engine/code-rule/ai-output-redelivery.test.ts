@@ -242,6 +242,46 @@ it.each([
   }
 });
 
+// Another session's evaluator checked a tie, `t = NEEDLE` below the session's text, that this session took as its own at
+// revision 2; that check's steer reached this session in the native lane. Another program's `e = 1` above drops it
+// before the agent hears it, or the agent hears it. An earlier steer of the session's, of `x = NEEDLE`, may have reached
+// the agent before the tie. The session's own next write after such a drop is the case above.
+it.each([
+  { dropped: true, heard: false, steered: [[3, [2]]] },
+  { dropped: false, heard: false, steered: [] },
+  { dropped: true, heard: true, steered: [[1, [1]], [3, [3]]] },
+])("says a tie's native line once at the next event, its steer dropped: $dropped, an earlier steer heard: $heard", async ({ dropped, heard, steered }) => {
+  const root = await realpath(await temporaryDirectory());
+  const drops = droppedSteers();
+  const queued: SteerMetadata[] = [];
+  const enforcer = new NativeCodeRuleEnforcer(needleCatalog(), {
+    workspaceRoot: root, scope: "ai-output", mode: "steer",
+    steerDelivery: { ...drops, requestSteer: async (_session, _delivery, _content, metadata) => { queued.push(metadata!); } },
+  });
+  try {
+    await enforcer.openWorkspace("tied");
+    const before = heard ? "a = 1\nx = NEEDLE\n" : "a = 1\n";
+    await writeFile(join(root, "a.py"), before);
+    if (heard) await enforcer.auditGeneratedEdits("tied", { revision: 1, checkpoints: ["edit"], edits: [{ path: "a.py", language: "python", previousText: "a = 1\n", generatedText: before }] });
+    await enforcer.settleGeneratedEdits();
+    const tied = `${before}t = NEEDLE\n`;
+    await writeFile(join(root, "a.py"), tied);
+    await enforcer.adoptEdits("tied", { revision: 2, edits: [{ path: "a.py", language: "python", previousText: before, generatedText: tied }] });
+    await enforcer.settleGeneratedEdits();
+    if (dropped) {
+      await writeFile(join(root, "a.py"), `e = 1\n${tied}`);
+      // The tie's steer as this session's runtime holds it, dropped as the file's revision 3 comes.
+      drops.drop({ revision: 2, scope: ["a.py"], lane: "native" }, 3);
+    }
+    enforcer.refreshCodeRules();
+    enforcer.turnEnded();
+    await enforcer.settleGeneratedEdits();
+    expect(queued.map(steer => [steer.revision, steer.generatedEdit?.violations.map(item => item.span?.startLine)])).toEqual(steered);
+  } finally {
+    await enforcer.close();
+  }
+});
+
 // A second writer inserts `e = NEEDLE` above the agent's lines. The first reading of the rules after the drop
 // owes the agent its surviving line, even when the reading comes from a log audit rather than the next write.
 it.each([

@@ -1219,11 +1219,14 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * Takes the changes of a tie another claimant's evaluator audited as this session's own (`CodeRuleAuditor.adoptEdits`).
    * Apply the text in queue order for rules that read other files, without another audit of the tie. In ai-output
    * scope the tie checked only its own lines. Leave an earlier write for this session's next rules read or turn end,
-   * or for its next write if that comes first (`#measureFromTie`).
+   * or for its next write if that comes first (`#measureFromTie`). Each lane, the `.rerail` ones too, holds the tie's
+   * steer as its own, so one dropped before the agent hears it is checked again then (`OwedEdits.adopt`).
    */
   async adoptEdits(sessionId: string, batch: Pick<CodeRuleEditBatch, "revision" | "edits">): Promise<void> {
     this.#enterRevision(sessionId, batch);
-    for (const edit of batch.edits.filter(edit => this.#ownsEdit(edit.path))) {
+    const own = batch.edits.filter(edit => this.#ownsEdit(edit.path));
+    this.#rerail?.adopt(own, batch.revision, this.#scope, this.#mode);
+    for (const edit of own) {
       this.#versions.set(edit.path, batch.revision);
       this.#sourceFindings.delete(edit.path);
       this.#auditFindings.delete(edit.path);
@@ -1231,9 +1234,21 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       if (this.#scope === "repository" || !this.#readsPath(edit.path)) continue;
       await this.#supersedePending(edit.path);
       if (this.#scope === "ai-output") this.#measureFromTie(edit, batch.revision);
+      this.#adoptSent(edit, batch.revision);
       await this.#queueAdoption(edit, batch.revision);
     }
     this.#schedule();
+  }
+
+  /**
+   * The tie's steer reaches this session at `revision` (`steerTied`): the native record holds it as its own, so a newer
+   * revision that drops it before the agent hears it checks the tie's lines again at the next event (`OwedEdits.adopt`).
+   */
+  #adoptSent(edit: CodeRuleEdit, revision: number): void {
+    const file = { edit, base: edit, revision, scope: this.#scope, mode: this.#mode, projectOnRead: true };
+    this.#owed.adopt(file, async ([dropped]) => {
+      this.#trackAudit(this.#retryCurrentFile(dropped!, {}), true);
+    });
   }
 
   /** A tie or a newer edit takes the path. Remove the queued attempt before awaiting its preimage. */

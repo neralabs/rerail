@@ -66,7 +66,10 @@ With eight agent sessions editing at once on an 8-core machine, seeded findings 
    after a retry. A steer discarded on arrival keeps its base just like a queued steer dropped later. A delivery
    error leaves the file pending until turn end. When a tie between two sessions drops the writer's queued steer
    (#1820), the writer keeps the text from before its oldest unheard edit, and its next check reports each surviving
-   finding once, or once more when a retry at the tie's revision drops after the agent heard the tie.
+   finding once, or once more when a retry at the tie's revision drops after the agent heard the tie. The tie's own
+   steer, which the check in another claimant's evaluator found, reaches each session that took the change at that
+   session's revision, and each of its lanes holds it as a steer it sent: one dropped before the agent heard it is
+   checked again from the tie's preimage, as above, and an earlier steer of the session's that the agent heard is not.
 
    A checkout rule can find a problem in a file the edit did not write. Keep those finding IDs with the edits
    that sent the warning. On a retry, the resident check or the queued check reports only IDs it still finds,
@@ -101,18 +104,23 @@ session across lanes with timed backoff, which ended waits and kills `failed`, a
   queued is not; files of different revisions steer one steer each; a gathered edit one of whose rules changed, before
   the write or while the run waited for its turn, starts no run, and every rule runs at the catalog's next reading; a
   file another program changed before the run's turn or while the run read it is checked at the turn's end with no
-  other write, for the session's line it still holds and not the one that program added.
+  other write, for the session's line it still holds and not the one that program added, and with the product's own
+  quiet period that check starts at once; a tie's line whose steer another program's change dropped is checked at
+  the turn's end.
 - `rr-local-pool.test.ts`: an expired edit's retry runs at the turn it kept, before a check queued after it, and not
   at all once the pool closes.
 - `rr-checkout-runs.test.ts`: each read of the rules asks every lane to check what waits for it; a change no session
   made whose resident run failed twice is checked again at the turn's end.
 - `rerail-expired-local-check.test.ts`: through the code-rule enforcer and the checkout's runs, an edit whose
-  file-local check outwaited the busy worker steers its finding with no other write of the file.
+  file-local check outwaited the busy worker steers its finding with no other write of the file; a tie's line whose
+  steer the session's next write or another program's change dropped is said once, none is said again once the agent
+  heard it, and the session's earlier steer the agent heard is not said again.
 - `finding-delivery.test.ts`, `ai-output-redelivery.test.ts`: drops kept per lane; a multi-file steer trimmed, not
   dropped; a discarded native steer's base reported again. A second writer replaces the finding on line 1 with
   one on line 2. Only line 2 steers at the new revision.
 - `tie-redelivery.test.ts`, `ai-output-redelivery.test.ts`: after a tie drops the writer's queued steer, the writer
-  hears each of its findings once.
+  hears each of its findings once; a tie's native line whose steer another program's change dropped is said once at
+  the next event, and the session's earlier steer the agent heard is not said again.
 - `code-rule-enforcer-mechanical.test.ts`, `ecma/source-type.test.ts`: only the replacement rule steers a current
   edit, including a source whose package changed. A timeout followed by a package change gives the same findings
   as a fresh audit. A second timeout ends the check with its reason, not the other checks in the batch.

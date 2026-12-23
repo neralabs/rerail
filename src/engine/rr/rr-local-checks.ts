@@ -139,6 +139,12 @@ export class RerailLocalChecks {
     return this.#owed.session.turnEnded();
   }
 
+  /** The session took `edits`, a tie's change, as its own at `revision`: its record holds that check's steer (`OwedEdits.adopt`). */
+  adopt(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode): void {
+    for (const edit of edits.filter(edit => this.takes(edit.path)))
+      this.#owed.session.adopt({ edit, base: edit, revision, scope, mode }, files => this.#runWritten(files, "session"));
+  }
+
   /** The session wrote `paths`: its record keeps a dropped steer's preimage of them for that write (`OwedEdits.claim`). */
   writing(paths: readonly string[]): void {
     for (const path of paths) this.#owed.session.claim(path);

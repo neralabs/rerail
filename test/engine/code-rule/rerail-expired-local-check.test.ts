@@ -12,8 +12,8 @@ import { removeFolder } from "../../support/platform/remove-folder.js";
 import { droppedSteers } from "../../support/steers.js";
 
 /**
- * The checkout's only file-local worker: each run it is given waits until the case lets it end, then finds `assert` on
- * the first line of each file it was given.
+ * The checkout's only file-local worker: each run it is given waits until the case lets it end, then finds each line
+ * that starts with `assert` in each file it was given, as the file is on disk.
  */
 const worker = vi.hoisted(() => ({ gate: Promise.withResolvers<void>(), runs: [] as (readonly string[])[] }));
 
@@ -22,17 +22,29 @@ const worker = vi.hoisted(() => ({ gate: Promise.withResolvers<void>(), runs: []
 vi.mock("../../../src/engine/rr/rr-local-pool.js", async importOriginal => {
   const actual = await importOriginal<typeof import("../../../src/engine/rr/rr-local-pool.js")>();
   const { PoolMemory } = await import("../../../src/engine/rr/rr-run-slots.js");
+  const { readFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const asserts = (root: string, path: string) => {
+    let startByte = 0;
+    return readFileSync(join(root, path), "utf8").split(/(?<=\n)/u).flatMap((line, startLine) => {
+      const at = startByte;
+      startByte += Buffer.byteLength(line);
+      const endColumn = line.trimEnd().length;
+      if (!line.startsWith("assert")) return [];
+      return [{
+        policy: "no-assert", clause: "Assert", code: "assert", message: "avoid assert", path, line: startLine + 1,
+        span: { startByte: at, endByte: at + endColumn, startLine, startColumn: 0, endLine: startLine, endColumn }, tag: null, parameters: {}, fix: null,
+      }];
+    });
+  };
   const session = {
     lost: undefined,
     forget: () => undefined,
     close: async () => undefined,
-    async run(_root: string, run: { readonly inputFiles?: readonly string[] }) {
+    async run(root: string, run: { readonly inputFiles?: readonly string[] }) {
       worker.runs.push(run.inputFiles ?? []);
       await worker.gate.promise;
-      const findings = (run.inputFiles ?? []).map(path => ({
-        policy: "no-assert", clause: "Assert", code: "assert", message: "avoid assert", path, line: 1,
-        span: { startByte: 0, endByte: 8, startLine: 0, startColumn: 0, endLine: 0, endColumn: 8 }, tag: null, parameters: {}, fix: null,
-      }));
+      const findings = (run.inputFiles ?? []).flatMap(path => asserts(root, path));
       return { status: "completed" as const, files: findings.length, wallMs: 1, peakRssBytes: 1024, failures: [], findings };
     },
   };
@@ -97,7 +109,7 @@ async function rerailEnforcer(sessionId: string, delivery: Omit<RuleSteerDeliver
       ...(batch.attributed === undefined ? {} : { attributed: batch.attributed }),
     });
   };
-  return { enforcer, audits, steers, write };
+  return { root, enforcer, audits, steers, write };
 }
 
 it("steers a .rerail finding of an edit whose file-local check outwaited the busy worker, with no other write of the file", async () => {
@@ -139,6 +151,40 @@ it.each([
     await write("a.py", revision, "assert x\ny = 2\n", "assert x\n", batch);
     const checked = Array.from({ length: runs }, () => ["a.py"]);
     await vi.waitFor(() => expect([steers.map(steer => steer?.revision), worker.runs]).toEqual([[1, 3], checked]));
+  } finally {
+    await enforcer.close();
+  }
+});
+
+// Another session's evaluator checked a tie, `assert t` below the session's text, that this session took as its own at
+// revision 2; that check's steer reached this session in the file-local lane. The session's next write, or another
+// program's `import os` above, drops the steer before the agent hears it, or the agent hears it. An earlier steer of the
+// session's, of `assert x`, may have reached the agent before the tie.
+it.each([
+  { after: "the session's next write drops its steer", heard: false, steered: [[3, [1, 2]]] },
+  { after: "another program's change drops its steer", heard: false, steered: [[3, [2]]] },
+  { after: "the agent hears its steer", heard: false, steered: [] },
+  { after: "another program's change drops its steer", heard: true, steered: [[1, [1]], [3, [3]]] },
+] as const)("says a tie's .rerail line once after $after, an earlier steer heard: $heard", async ({ after, heard, steered }) => {
+  worker.gate.resolve();
+  const drops = droppedSteers();
+  const { root, enforcer, steers, write } = await rerailEnforcer("tied", drops);
+  try {
+    const before = heard ? "x = 1\nassert x\n" : "x = 1\n";
+    if (heard) await write("a.py", 1, before, "x = 1\n");
+    await enforcer.settleUnwaitedChecks();
+    const tied = `${before}assert t\n`;
+    await writeFile(join(root, "a.py"), tied);
+    await enforcer.adoptEdits("tied", { revision: 2, edits: [{ path: "a.py", language: "python", previousText: before, generatedText: tied }] });
+    // The tie's steer as this session's runtime holds it, dropped as the file's revision 3 comes.
+    const tie = { revision: 2, scope: ["a.py"], lane: "rr-local" };
+    if (after === "another program's change drops its steer") await writeFile(join(root, "a.py"), `import os\n${tied}`);
+    if (after !== "the agent hears its steer") drops.drop(tie, 3);
+    if (after === "the session's next write drops its steer") await write("a.py", 3, `${tied}assert y\n`, tied);
+    enforcer.turnEnded();
+    await enforcer.settleGeneratedEdits();
+    await enforcer.settleUnwaitedChecks();
+    expect(steers.map(steer => [steer?.revision, steer?.generatedEdit?.violations.map(item => item.span?.startLine)])).toEqual(steered);
   } finally {
     await enforcer.close();
   }

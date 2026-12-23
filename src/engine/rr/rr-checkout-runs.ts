@@ -204,6 +204,17 @@ export class CheckoutRerailRuns {
     for (const path of paths) this.#edits.owed.claim(path);
   }
 
+  /**
+   * The session took `edits`, a tie's change another claimant's evaluator checked, as its own at `revision`
+   * (`CodeRuleAuditor.adoptEdits`): the file-local checks' record and the record the resident checks share with the
+   * runs after edits each hold that check's steer as their own (`OwedEdits.adopt`). A dropped one is checked again by
+   * the runs after edits: another program's change drops it with the file's text no longer the tie's, which the
+   * resident checks leave to them.
+   */
+  adopt(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode): void {
+    for (const lane of [this.#local, this.#edits]) lane.adopt(edits, revision, scope, mode);
+  }
+
   /** `check`, which no boundary waits for, left to end; one a turn's end waits for (`settled`) is kept until it does. */
   #leaveUnwaited(check: Promise<void>, settled: boolean): void {
     const ended = check.catch((error: unknown) => {

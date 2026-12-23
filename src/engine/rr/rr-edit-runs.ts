@@ -569,6 +569,26 @@ export class OwedEdits {
   }
 
   /**
+   * The session took `file`, a tie's change another claimant's evaluator checked, as its own at `file.revision`: that
+   * check's steer reaches the session at that revision (`steerTied`), so the record holds it as the steer it sent of
+   * the file, and a newer revision that drops it before the agent hears it checks the tie's lines again (`note`,
+   * `#recoverDropped`). A file whose earlier lines the record still owes keeps that claim, whose base comes before
+   * the tie's lines.
+   */
+  adopt(file: Gathered, run: Retry): void {
+    const path = fileKey(file);
+    if (file.mode === "log" || this.#owes(path)) return;
+    this.#latest.set(path, file.revision);
+    this.#sent.set(path, { file, report: { base: file.base, written: file.edit.generatedText }, run, discarded: false });
+  }
+
+  /** Whether the record owes lines of `path`: unreported, waiting for a check, or in a steer the runtime did not deliver. */
+  #owes(path: string): boolean {
+    const sent = this.#sent.get(path);
+    return this.#bases.has(path) || this.#pending.has(path) || (sent !== undefined && this.#undelivered(path, sent));
+  }
+
+  /**
    * Records delivery outcomes for `files`:
    * - `queued`: base set aside in `#sent` for `note` / `#recoverDropped` if dropped later.
    * - `discarded`: base set aside in `#sent` with `discarded: true` so both `note` and `#recoverDropped` recover it
@@ -847,6 +867,11 @@ export class RerailEditRuns implements RrRunOwner {
     if (this.#closed || files.length === 0) return;
     for (const file of files) this.#gathered.set(fileKey(file), file);
     this.#host.queue.want(this);
+  }
+
+  /** The session took `edits`, a tie's change, as its own at `revision`: its record holds that check's steer (`OwedEdits.adopt`). */
+  adopt(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode): void {
+    for (const edit of edits.filter(edit => this.takes(edit.path))) this.owed.adopt({ edit, base: edit, revision, scope, mode }, this.#retry);
   }
 
   /**
