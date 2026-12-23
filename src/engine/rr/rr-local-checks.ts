@@ -238,6 +238,8 @@ export class RerailLocalChecks {
   #queuedEdit(check: LocalCheck, attempt: OwedAttempt): RrLocalEdit {
     return {
       owner: this.#owed[check.owner],
+      // A check's files come from one write or one attempt, so they share one mode.
+      mode: check.files[0]!.mode,
       expired: waited => attempt.expired([...check.changed, ...rrStoppedFailures(waited, check.rules)]),
     };
   }

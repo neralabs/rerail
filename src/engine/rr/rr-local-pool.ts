@@ -9,6 +9,7 @@
  * `PoolMemory` so total `.rerail` memory stays bounded, and is evicted only after idle cross-file sessions. A worker
  * that fails or is killed is dropped and replaced lazily on the next check without locking out later checks.
  */
+import type { AuditMode } from "../audit/audit.js";
 import { localWorkerBudgets, localWorkerColdDeadlineMs, localWorkerCount } from "./rr-budgets.js";
 import type { ResidentRrSession, StartResidentSession } from "./rr-checkout-session.js";
 import { mib, told } from "./rr-repository-session.js";
@@ -83,6 +84,8 @@ class LocalWorker implements PoolMember {
 export interface RrLocalEdit {
   /** The record the edit's check belongs to: a newer write of a file in the same record takes the older one's turn. */
   readonly owner: object;
+  /** The kind of audit it records: a newer check takes only the turn of one of its own kind, so of its own key. */
+  readonly mode: AuditMode;
   expired(waited: RrWaited): { run(): void; leave(): void };
 }
 
@@ -322,13 +325,16 @@ export class RrLocalPool {
     this.#queue.splice(at, 0, entry);
   }
 
-  /** Removes the queued checks of the same record that only `entry`'s files hold, and gives the place `entry` takes. */
+  /**
+   * Removes the queued checks of the same record and kind that only `entry`'s files hold, and gives the place `entry`
+   * takes: a log audit's check never takes a write's, nor a write's a log audit's.
+   */
   #replaceOlder(entry: QueuedLocal, edit: RrLocalEdit): number {
     const paths = new Set(entry.request.inputFiles);
     let at = this.#queue.length;
     for (let i = this.#queue.length - 1; i >= 0; i -= 1) {
       const prior = this.#queue[i]!;
-      if (prior.edit?.owner !== edit.owner || !this.#replaced(prior, paths)) continue;
+      if (prior.edit?.owner !== edit.owner || prior.edit.mode !== edit.mode || !this.#replaced(prior, paths)) continue;
       prior.cleanup();
       prior.resolve(LEFT_RUN);
       this.#queue.splice(i, 1);

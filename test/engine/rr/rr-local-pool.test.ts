@@ -189,7 +189,7 @@ describe("RrLocalPool", () => {
     const retried: Promise<RrLocalOutcome>[] = [];
     try {
       const busy = pool.run(request("busy.ts"));
-      const edit = pool.run(request("a.ts"), () => ({ owner: {}, expired: () => ({ run: () => void retried.push(pool.run(request("a.ts"))), leave: () => undefined }) }));
+      const edit = pool.run(request("a.ts"), () => ({ owner: {}, mode: "steer", expired: () => ({ run: () => void retried.push(pool.run(request("a.ts"))), leave: () => undefined }) }));
       await vi.advanceTimersByTimeAsync(1_000);
       expect(await edit).toMatchObject({ status: "waited" });
       const later = pool.run(request("b.ts"));
@@ -210,7 +210,7 @@ describe("RrLocalPool", () => {
     const owner = {};
     const retry = vi.fn();
     const leave = vi.fn();
-    const edits = [pool.run(request, () => ({ owner, expired: () => ({ run: retry, leave }) }))];
+    const edits = [pool.run(request, () => ({ owner, mode: "steer", expired: () => ({ run: retry, leave }) }))];
     await vi.advanceTimersByTimeAsync(1_000);
     expect(pool.queued).toBe(1);
     await pool.closeAll();
@@ -231,7 +231,7 @@ describe("RrLocalPool", () => {
     const owner = {};
     const waits: number[] = [];
     const write = () => pool.run(request("/a.rerail", "a.ts"), () => ({
-      owner, expired: waited => { waits.push(waited.waitMs); return { run: () => undefined, leave: () => undefined }; },
+      owner, mode: "steer", expired: waited => { waits.push(waited.waitMs); return { run: () => undefined, leave: () => undefined }; },
     }));
     try {
       await pool.run(request("/a.rerail", "warm.ts"));

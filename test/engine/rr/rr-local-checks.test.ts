@@ -399,6 +399,16 @@ describe("RerailLocalChecks", () => {
     expect(steers.map(s => [s?.revision, s?.scope])).toEqual([[4, ["a.py", "b.py"]], [3, ["c.py"]]]);
   });
 
+  it("keeps a write's queued check and a log audit's of the same file apart: each runs once, neither interrupted", async () => {
+    const { checks, edit, busy, release, results, runs } = busyChecks();
+    const steered = checks.check([edit("a.py")], 1, "ai-output", "steer");
+    const logged = checks.check([edit("a.py")], 2, "ai-output", "log");
+    release();
+    await Promise.all([busy, steered, logged]);
+    expect(runs).toEqual([["a.py"], ["a.py"]]);
+    expect(results.map(result => result.status)).toEqual(["completed", "completed"]);
+  });
+
   it("retries only current files and leaves a disk mismatch for turn end", async () => {
     const { checks, edit, busy, release, runs, steers } = busyChecks();
     const batch = checks.check([edit("a.py"), edit("b.py"), edit("c.py")], 1, "ai-output", "steer");
