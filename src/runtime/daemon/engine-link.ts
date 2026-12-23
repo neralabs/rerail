@@ -2,7 +2,7 @@ import type { Agent, ClientRequest } from "node:http";
 import { realpath } from "node:fs/promises";
 import type { AdapterDelivery, AdapterEvent } from "../../engine/adapter-contract.js";
 import {
-  checkoutFields, DAEMON_ACCESS_HEADER, ENGINE_ANSWER_WAIT_MS, engineEndpointOf, recordedDaemonStatusForEvent,
+  checkoutFields, DAEMON_ACCESS_HEADER, ENGINE_ANSWER_WAIT_MS, engineEndpointOf, hookEventDaemon, recordedDaemonStatusForEvent,
   type DaemonMachine, type DaemonState, type EngineEndpoint,
 } from "../daemon-control.js";
 import { PROBE_TIMEOUT_MS } from "./daemon-waits.js";
@@ -257,18 +257,38 @@ export interface EngineLink {
   handReceipt(receipt: SteerReceipt, configuration?: EngineRuntimeConfiguration, signal?: AbortSignal): Promise<boolean>;
 }
 
+/** Whether the daemon closed `request` before the hook sent its event on it, as its close cuts one that sent none yet. */
+function closedUnsent(request: HookRequest | undefined): boolean {
+  return request !== undefined && request.sent.destroyed && !request.sent.writableEnded;
+}
+
+/**
+ * The engine endpoint of the daemon the home records now, when it passes the checks a start check makes
+ * ({@link openHookRequest}): a daemon started since mints a new capability. `endpoint` when none does.
+ */
+async function recordedEndpoint(endpoint: EngineEndpoint): Promise<EngineEndpoint> {
+  const state = await hookEventDaemon().catch(() => undefined);
+  return state !== undefined && await recordedDaemonStatusForEvent(state) === "alive" ? engineEndpointOf(state) : endpoint;
+}
+
 export function engineLink(endpoint: EngineEndpoint, first?: HookRequest): EngineLink & { close(): void } {
   const { Agent: HttpAgent } = nodeHttp();
   const agent = first?.agent ?? new HttpAgent({ keepAlive: true });
+  let current = endpoint;
+  let admitted = first;
   return {
     close: () => agent.destroy(),
-    ingest: (event, configuration, written) => {
-      // An admitted request the daemon closed carries no event: a new connection reaches the daemon that listens now.
-      if (first === undefined || first.sent.destroyed || first.sent.writableEnded) return ingestEngineEventAnswer(endpoint, event, configuration, agent, written);
-      return postEngineEvent(endpoint, event, configuration, { agent, opened: first }, written).catch((error: unknown) => {
+    ingest: async (event, configuration, written) => {
+      // An admitted request the daemon closed carries no event: the event goes to the daemon the home records now.
+      if (closedUnsent(admitted)) {
+        admitted = undefined;
+        current = await recordedEndpoint(current);
+      }
+      if (admitted === undefined || admitted.sent.writableEnded) return await ingestEngineEventAnswer(current, event, configuration, agent, written);
+      return await postEngineEvent(current, event, configuration, { agent, opened: admitted }, written).catch((error: unknown) => {
         throw admissionCut(error);
       });
     },
-    handReceipt: (receipt, configuration, signal) => handEngineReceipt((path, body) => postEngine(endpoint, { agent }, path, body), receipt, configuration, signal),
+    handReceipt: (receipt, configuration, signal) => handEngineReceipt((path, body) => postEngine(current, { agent }, path, body), receipt, configuration, signal),
   };
 }

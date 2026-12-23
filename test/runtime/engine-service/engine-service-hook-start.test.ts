@@ -1,11 +1,11 @@
 import { once } from "node:events";
-import { mkdir, mkdtemp } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it, onTestFinished } from "vitest";
-import type { AdapterEvent } from "../../../src/engine/index.js";
-import type { DaemonState } from "../../../src/runtime/daemon-control.js";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { PACKAGE_ROOT, type AdapterEvent } from "../../../src/engine/index.js";
+import { DAEMON_STATE_FILE, hookAddress, type DaemonState } from "../../../src/runtime/daemon-control.js";
 import { ADMISSION_CUT, engineLink, openHookRequest } from "../../../src/runtime/daemon/engine-link.js";
 import { startEngineService, type EngineService } from "../../../src/runtime/engine-service.js";
 import { testEmbedder } from "../../support/hook-events.js";
@@ -17,11 +17,14 @@ import { startTestRepository } from "../../support/started-repository.js";
 const ACCESS = "capability";
 
 /**
- * The engine service as the daemon starts it, over one started checkout: it holds {@link ACCESS} and answers every start
- * check with 102. `close` and `start` stop it and start the next one on the same socket, as a daemon's restart does.
+ * The engine service as the daemon starts it, over one started checkout in a Rerail home of its own: it holds
+ * {@link ACCESS} and answers every start check with 102. `close` stops it; `restart` starts the next one on the same
+ * socket with the capability it is given, recorded in the home's daemon.json, as a daemon's restart does.
  */
 async function hookService() {
   const root = await mkdtemp(join(tmpdir(), "rerail-hook-start-"));
+  const home = join(root, "home");
+  vi.stubEnv("RERAIL_HOME", home);
   const checkout = join(root, "checkout");
   await mkdir(checkout);
   const databasePath = join(root, "rerail.sqlite");
@@ -32,9 +35,9 @@ async function hookService() {
     await service?.close();
     service = undefined;
   };
-  const start = async (): Promise<void> => {
+  const start = async (accessToken: string): Promise<void> => {
     service = await startEngineService({
-      socketPath, storageRoot: join(root, "state"), databasePath, embedder: testEmbedder, accessToken: ACCESS, hookStarted: () => true,
+      socketPath, storageRoot: join(root, "state"), databasePath, embedder: testEmbedder, accessToken, hookStarted: () => true,
       createAuditor: () => ({
         openWorkspace: async () => undefined,
         acceptsPath: () => true,
@@ -43,19 +46,26 @@ async function hookService() {
       }),
     });
   };
+  const restart = async (accessToken: string): Promise<void> => {
+    await start(accessToken);
+    const state = daemonRecord(socketPath, accessToken);
+    await mkdir(home, { recursive: true });
+    await writeFile(join(home, DAEMON_STATE_FILE), JSON.stringify({ ...state, hookAddress: hookAddress(state) }));
+  };
   onTestFinished(async () => {
+    vi.unstubAllEnvs();
     await close();
     await removeFolder(root);
   });
-  await start();
-  return { checkout, socketPath, close, start };
+  await start(ACCESS);
+  return { checkout, socketPath, close, restart };
 }
 
-/** The record of a daemon of this process whose engine listens on `socketPath`, as a hook reads it. */
-function daemonRecord(socketPath: string): DaemonState {
+/** The record of a daemon of this process and package whose engine listens on `socketPath`, as a hook reads it. */
+function daemonRecord(socketPath: string, accessToken = ACCESS): DaemonState {
   return {
     pid: process.pid, host: "127.0.0.1", port: 1, url: "http://127.0.0.1:1/", version: "test", databasePath: "", kernelSocketPath: socketPath,
-    ui: "bundled", startedAt: Date.now(), packageRoot: "", accessToken: ACCESS,
+    ui: "bundled", startedAt: Date.now(), packageRoot: PACKAGE_ROOT, accessToken,
   };
 }
 
@@ -80,7 +90,7 @@ it.each([
   { there: "another daemon", restarts: true },
   { there: "no daemon", restarts: false },
 ])("sends the event on a new connection once the daemon closed its admitted request, with $there listening", async ({ restarts }) => {
-  const { checkout, socketPath, close, start } = await hookService();
+  const { checkout, socketPath, close, restart } = await hookService();
   const first = await admitted(socketPath, checkout, async (opened, taken) => {
     // What the daemon's close does to an admitted request that has sent no event yet.
     taken.socket.destroy();
@@ -88,7 +98,8 @@ it.each([
     return opened;
   });
   await close();
-  if (restarts) await start();
+  // Each start of a daemon mints a new capability.
+  if (restarts) await restart("next capability");
   const { result, requests } = await daemonRequests(() => engineLink(first.endpoint, first).ingest(sessionStart(checkout)).then(
     answer => answer.deliveries,
     (error: unknown) => error,
