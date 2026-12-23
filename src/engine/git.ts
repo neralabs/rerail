@@ -1626,10 +1626,21 @@ export async function headMovedOnlyByCommits(cwd: string, from: string | undefin
   return moves > 0 && entries.slice(0, moves).every(entry => COMMIT_SUBJECT.test(entry.slice(entry.indexOf(" ") + 1)));
 }
 
-/** The distinct commits `cwd`'s branches and remote-tracking branches point at; empty without Git or outside a repository. */
-export async function gitBranchTips(cwd: string, options: GitReadOptions = {}): Promise<string[]> {
-  const tips = await gitOutput(cwd, ["for-each-ref", "--format=%(objectname)", "refs/heads", "refs/remotes"], options.signal, "read-history");
-  return tips === undefined || tips === "" ? [] : [...new Set(tips.split("\n"))];
+/** A branch's tip ({@link gitBranchTips}): its commit, and the commit's root tree where Git listed it with the tip. */
+export interface BranchTip {
+  readonly commit: string;
+  readonly tree?: string;
+}
+
+/**
+ * The distinct commits `cwd`'s branches and remote-tracking branches point at, each with the root tree the same
+ * `for-each-ref` names for a commit (none for a ref to another object); empty without Git or outside a repository.
+ */
+export async function gitBranchTips(cwd: string, options: GitReadOptions = {}): Promise<BranchTip[]> {
+  const listed = await gitOutput(cwd, ["for-each-ref", "--format=%(objectname) %(tree)", "refs/heads", "refs/remotes"], options.signal, "read-history");
+  if (listed === undefined || listed === "") return [];
+  const tips = new Map(listed.split("\n").map(line => line.split(" ")).map(([commit = "", tree = ""]): [string, string] => [commit, tree]));
+  return [...tips].map(([commit, tree]) => (tree === "" ? { commit } : { commit, tree }));
 }
 
 /**
@@ -1931,17 +1942,18 @@ export interface FileAtTips {
 
 /**
  * Of `files`, in their order, those one of the commits `tips` holds at its path as one of its ids: what asking Git for
- * each file at each tip (`<tip>:./<path>`) finds. Each distinct tree of the tips is asked once, since `<tip>:./<path>`
- * reads the tip's tree: the trees that hold the first file first, then the rest, each group in the tips' order, as the
- * files a restore or a new worktree brings mostly come from one tree. A file is asked no more once a tree holds it, so
- * the order changes which questions are asked, never what is held. Every question goes to one
- * `git cat-file --batch-check` in parts of `questionsAtOnce` ({@link askInParts}), so what is held at once stays one
- * part whatever files × tips is. A file no answer placed is not held: past the read's time limit, without Git, once
- * `options.signal` is aborted, and a path holding a newline, which cannot be asked.
+ * each file at each tip (`<tip>:./<path>`) finds, since that reads the tip's root tree. The first file is asked at each
+ * distinct tree in turn until one holds it, and the other files at that tree, as the files a restore or a new worktree
+ * brings mostly come from one tree. The files left are asked folder by folder ({@link heldInFolders}), at each distinct
+ * tree of their folder once, however many tips share it. A file is asked no more once a tree holds it, so the order
+ * changes which questions are asked, never what is held. Every question goes to one `git cat-file --batch-check` in
+ * parts of `questionsAtOnce` ({@link askInParts}), so what is held at once stays one part whatever files × tips is. A
+ * file no answer placed is not held: past the read's time limit, without Git, once `options.signal` is aborted, and a
+ * path holding a newline, which cannot be asked.
  */
 export async function gitHeldAtTips<T extends FileAtTips>(
   cwd: string,
-  tips: readonly string[],
+  tips: readonly BranchTip[],
   files: readonly T[],
   options: GitReadOptions & { questionsAtOnce?: number } = {},
 ): Promise<T[]> {
@@ -1951,25 +1963,27 @@ export async function gitHeldAtTips<T extends FileAtTips>(
   return files.filter(file => held.has(file));
 }
 
-/** Asks each distinct tree of `tips` in turn for the files of `files` none before it held, putting in `held` each it holds. */
-function* heldAtTips(tips: readonly string[], files: readonly FileAtTips[], held: Set<FileAtTips>, size: number): BatchCheckParts {
-  const trees = [...(yield* treesOf(tips, size))];
+/** Asks the first of `files` at the trees of `tips` until one holds it, the others at that tree, then those left by folder. */
+function* heldAtTips(tips: readonly BranchTip[], files: readonly FileAtTips[], held: Set<FileAtTips>, size: number): BatchCheckParts {
   const [first, ...rest] = files;
-  const order = first === undefined ? trees : yield* holdersFirst(trees, first, held, size);
-  for (const tree of order) yield* heldInTree(tree, rest.filter(file => !held.has(file)), held, size);
+  if (first === undefined) return;
+  const trees = yield* treesOf(tips, size);
+  const source = yield* firstHolder(trees, first, size);
+  if (source !== undefined) {
+    held.add(first);
+    yield* heldInTree(source, rest, held, size);
+  }
+  yield* heldInFolders(trees.filter(tree => tree !== source), rest.filter(file => !held.has(file)), held, size);
 }
 
-/** `trees`, those that hold `file` first, each group in its order; `file` goes in `held` once one holds it. */
-function* holdersFirst(trees: readonly string[], file: FileAtTips, held: Set<FileAtTips>, size: number): Generator<readonly string[], string[], readonly string[]> {
-  const holding = new Set<string>();
+/** The first of `trees` that holds `file`, asked a part of the trees at a time; none when none does. */
+function* firstHolder(trees: readonly string[], file: FileAtTips, size: number): Generator<readonly string[], string | undefined, readonly string[]> {
   for (const part of inParts(trees, size)) {
     const answers = yield part.map(tree => `${tree}:./${file.path}`);
-    part.forEach((tree, index) => {
-      if (holds(file, answers[index])) holding.add(tree);
-    });
+    const holder = part.find((_, index) => holds(file, answers[index]));
+    if (holder !== undefined) return holder;
   }
-  if (holding.size > 0) held.add(file);
-  return [...trees.filter(tree => holding.has(tree)), ...trees.filter(tree => !holding.has(tree))];
+  return undefined;
 }
 
 /** Whether a batch check's `answer` names one of `file`'s blob ids. */
@@ -1978,17 +1992,17 @@ function holds(file: FileAtTips, answer: string | undefined): boolean {
   return id !== undefined && file.ids.includes(id);
 }
 
-/** The distinct trees of `tips` (`<tip>^{tree}`), in the order of the first tip of each; a tip with none is left out. */
-function* treesOf(tips: readonly string[], size: number): Generator<readonly string[], Set<string>, readonly string[]> {
-  const trees = new Set<string>();
-  for (const part of inParts(tips, size)) {
-    const answers = yield part.map(tip => `${tip}^{tree}`);
-    for (const answer of answers) {
-      const tree = objectOfType(answer, "tree");
-      if (tree !== undefined) trees.add(tree);
-    }
+/**
+ * The distinct root trees of `tips`, in the order of the first tip of each: the one listed with a tip, or for a tip
+ * listed with none, as a stash's commit is, the one Git names for `<commit>^{tree}`; a tip Git names none for is left out.
+ */
+function* treesOf(tips: readonly BranchTip[], size: number): Generator<readonly string[], string[], readonly string[]> {
+  const trees = new Map(tips.map(({ commit, tree }): [string, string | undefined] => [commit, tree]));
+  for (const part of inParts(tips.filter(({ tree }) => tree === undefined), size)) {
+    const answers = yield part.map(({ commit }) => `${commit}^{tree}`);
+    part.forEach(({ commit }, index) => trees.set(commit, objectOfType(answers[index], "tree")));
   }
-  return trees;
+  return [...new Set([...trees.values()].filter((tree): tree is string => tree !== undefined))];
 }
 
 /** Asks `tree` for `files` a part at a time, putting in `held` each it holds at its path as one of its ids. */
@@ -2001,9 +2015,93 @@ function* heldInTree(tree: string, files: readonly FileAtTips[], held: Set<FileA
   }
 }
 
-/** `items` in parts of `size`, in order. */
-function* inParts<T>(items: readonly T[], size: number): Generator<readonly T[], void, unknown> {
-  for (let at = 0; at < items.length; at += size) yield items.slice(at, at + size);
+/**
+ * Asks for `files` at `trees` folder by folder from the root, one depth at a time: each distinct tree a folder takes is
+ * asked once for the folders in it that lead to a file not held yet, and for the files in it not held yet, however many
+ * trees above it share it. A depth that leaves every file held ends the walk.
+ */
+function* heldInFolders(trees: readonly string[], files: readonly FileAtTips[], held: Set<FileAtTips>, size: number): BatchCheckParts {
+  let depth = new Map([["", new Set(trees)]]);
+  for (let left = files; depth.size > 0; left = left.filter(file => !held.has(file))) {
+    const layout = folderLayout(left);
+    const below = new Map<string, Set<string>>();
+    for (const part of inParts(stepsOf(depth, layout, held), size)) {
+      const answers = yield part.map(({ question }) => question);
+      part.forEach((step, index) => record(step, answers[index], below, held));
+    }
+    depth = below;
+  }
+}
+
+/** A folder of the files a walk asks for ({@link folderLayout}): the folders in it that lead to one, by name with their path, and its files by name. */
+interface Folder {
+  readonly folders: Map<string, string>;
+  readonly files: Array<readonly [string, FileAtTips]>;
+}
+
+/** The folders of `files` by their path from the root, the root as "". */
+function folderLayout(files: readonly FileAtTips[]): Map<string, Folder> {
+  const layout = new Map<string, Folder>();
+  for (const file of files) {
+    const names = file.path.split("/");
+    const name = names.pop()!;
+    let path = "";
+    for (const folder of names) {
+      const below = path === "" ? folder : `${path}/${folder}`;
+      folderAt(layout, path).folders.set(folder, below);
+      path = below;
+    }
+    folderAt(layout, path).files.push([name, file]);
+  }
+  return layout;
+}
+
+/** The folder of `layout` at `path`, added empty when it has none. */
+function folderAt(layout: Map<string, Folder>, path: string): Folder {
+  const folder = layout.get(path) ?? { folders: new Map<string, string>(), files: [] };
+  layout.set(path, folder);
+  return folder;
+}
+
+/** A question of a walk ({@link heldInFolders}): a folder in a folder's tree, with its path, or a file in it. */
+type FolderStep = { readonly question: string; readonly below: string } | { readonly question: string; readonly file: FileAtTips };
+
+/** The questions for each tree of each folder of `depth` that `layout` holds; a file `held` holds is asked no more. */
+function* stepsOf(depth: ReadonlyMap<string, ReadonlySet<string>>, layout: ReadonlyMap<string, Folder>, held: ReadonlySet<FileAtTips>): Generator<FolderStep, void, unknown> {
+  for (const [path, trees] of depth) {
+    const folder = layout.get(path);
+    if (folder === undefined) continue;
+    // A root tree is asked as a tip is (`./`, from the checkout); a folder's tree from its own top.
+    for (const tree of trees) yield* stepsIn(`${tree}:${path === "" ? "./" : ""}`, folder, held);
+  }
+}
+
+/** The questions of one tree of `folder`, each name after `prefix`. */
+function* stepsIn(prefix: string, folder: Folder, held: ReadonlySet<FileAtTips>): Generator<FolderStep, void, unknown> {
+  for (const [name, below] of folder.folders) yield { question: `${prefix}${name}`, below };
+  for (const [name, file] of folder.files) if (!held.has(file)) yield { question: `${prefix}${name}`, file };
+}
+
+/** Puts a file `answer` names one of its ids for in `held`, or a tree it names for a folder in `below`, by the folder's path. */
+function record(step: FolderStep, answer: string | undefined, below: Map<string, Set<string>>, held: Set<FileAtTips>): void {
+  if ("file" in step) {
+    if (holds(step.file, answer)) held.add(step.file);
+    return;
+  }
+  const tree = objectOfType(answer, "tree");
+  if (tree !== undefined) below.set(step.below, (below.get(step.below) ?? new Set<string>()).add(tree));
+}
+
+/** `items` in parts of `size`, in order, each made as it is asked for. */
+function* inParts<T>(items: Iterable<T>, size: number): Generator<readonly T[], void, unknown> {
+  let part: T[] = [];
+  for (const item of items) {
+    part.push(item);
+    if (part.length < size) continue;
+    yield part;
+    part = [];
+  }
+  if (part.length > 0) yield part;
 }
 
 /**

@@ -58,10 +58,11 @@ export const asyncGitCalls = {
 /** The stdin of each `cat-file --batch-check` Rerail started without blocking, its writes counted ({@link batchCheckWrites}). */
 const batchCheckInputs: Array<{ readonly write: MockInstance<Writable["write"]>; readonly end: MockInstance<Writable["end"]> }> = [];
 
-/** The questions of each write to a `cat-file --batch-check`'s stdin so far, one list a write, for the tests that pin how many a walk holds at once. */
+/** The questions of each write to a `cat-file --batch-check`'s stdin so far, one list a write, written as text or bytes, for the tests that bound what a walk asks. */
 export function batchCheckWrites(): string[][] {
   return batchCheckInputs
     .flatMap(({ write, end }) => [...write.mock.calls, ...end.mock.calls].map(([chunk]) => chunk as unknown))
+    .map(chunk => (chunk instanceof Uint8Array ? Buffer.from(chunk).toString("utf8") : chunk))
     .filter((chunk): chunk is string => typeof chunk === "string" && chunk !== "")
     .map(chunk => chunk.split("\n").slice(0, -1));
 }

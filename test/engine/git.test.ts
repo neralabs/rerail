@@ -171,7 +171,7 @@ describe("gitHeldAtTips", () => {
 
   /**
    * 16 commits by `git fast-import` on four branches, each from the first commit or an earlier one, setting or removing
-   * up to two of `paths`: one that changes nothing has its parent's tree.
+   * up to two of `paths`: one that changes nothing has its parent's tree. An annotated tag `kept` names the eighth.
    */
   function history(root: string, next: () => number): void {
     const pick = <T>(items: readonly T[]): T => items[Math.floor(next() * items.length)]!;
@@ -182,26 +182,60 @@ describe("gitHeldAtTips", () => {
       parents.push(`:${index + 1}`);
       return `commit refs/heads/b${Math.floor(next() * 4)}\nmark :${index + 1}\ncommitter Rerail <rerail@local> ${index} +0000\ndata 0\nfrom ${from}\n${changes.join("")}\n`;
     });
-    execFileSync("git", ["fast-import", "--quiet"], { cwd: root, input: commits.join("") });
+    const tag = "tag kept\nfrom :8\ntagger Rerail <rerail@local> 16 +0000\ndata 0\n\n";
+    execFileSync("git", ["fast-import", "--quiet"], { cwd: root, input: commits.join("") + tag });
+  }
+
+  /** What `run` gives, and how many times it looked one of `files` up in a set meanwhile. */
+  async function looksUp<T>(files: readonly unknown[], run: () => Promise<T>): Promise<{ given: T; lookups: number }> {
+    const has = Set.prototype.has;
+    let lookups = 0;
+    Set.prototype.has = function counted(this: Set<unknown>, value: unknown): boolean {
+      if (files.includes(value)) lookups += 1;
+      return has.call(this, value);
+    };
+    try {
+      return { given: await run(), lookups };
+    } finally {
+      Set.prototype.has = has;
+    }
   }
 
   it.each([1, 2, 3])("finds what asking each file at each tip finds, in a history made from seed %i", async seed => {
     const root = await repository({ "a.py": "1\n" });
     history(root, numbers(seed));
+    // A remote-tracking ref to the tag, which Git lists with no tree: the tag's tree is asked.
+    git(root, "update-ref", "refs/remotes/origin/kept", "refs/tags/kept");
     const tips = await gitBranchTips(root);
     const files = paths.flatMap(path => texts.map((text, index) => ({ path, ids: index % 2 === 0 ? [blobId(text)] : [blobId("none\n"), blobId(text)] })));
     // Every file at every tip in one input, read as one Git answers it.
-    const questions = files.flatMap(({ path }) => tips.map(tip => `${tip}:./${path}`));
+    const questions = files.flatMap(({ path }) => tips.map(({ commit }) => `${commit}:./${path}`));
     const input = questions.map(question => `${question}\n`).join("");
     const answers = execFileSync("git", ["cat-file", "--batch-check=%(objectname) %(objecttype)"], { cwd: root, input, encoding: "utf8" }).split("\n");
     const named = new Map(questions.map((question, index) => [question, /^([0-9a-f]{40}) blob$/u.exec(answers[index]!)?.[1]]));
-    const expected = files.filter(({ path, ids }) => tips.some(tip => ids.includes(named.get(`${tip}:./${path}`) ?? "")));
+    const expected = files.filter(({ path, ids }) => tips.some(({ commit }) => ids.includes(named.get(`${commit}:./${path}`) ?? "")));
     expect(await gitHeldAtTips(root, tips, files, { questionsAtOnce: 3 })).toEqual(expected);
+  });
+
+  it("looks a file up no more once every file is held, however many trees the tips have", async () => {
+    const root = await repository({ "a.py": "1\n" });
+    // `held` holds every one of `paths`; 60 tips more, each `held` with a file of its own, have a tree each.
+    const seed = git(root, "rev-parse", "HEAD").trim();
+    const held = `commit refs/heads/held\nmark :1\ncommitter Rerail <rerail@local> 0 +0000\ndata 0\nfrom ${seed}\n${paths.map((path, index) => `M 100644 inline ${path}\ndata 2\n${texts[index]}`).join("")}\n`;
+    const own = Array.from({ length: 60 }, (_, index) =>
+      `commit refs/heads/t${index}\ncommitter Rerail <rerail@local> 0 +0000\ndata 0\nfrom :1\nM 100644 inline tip.txt\ndata ${String(index).length}\n${index}\n\n`);
+    execFileSync("git", ["fast-import", "--quiet"], { cwd: root, input: held + own.join("") });
+    const tips = await gitBranchTips(root);
+    const files = paths.map((path, index) => ({ path, ids: [blobId(texts[index]!)] }));
+    // `held`, the first tip, alone, then with the others.
+    const alone = await looksUp(files, () => gitHeldAtTips(root, tips.slice(0, 1), files));
+    expect(alone.given).toEqual(files);
+    expect(await looksUp(files, () => gitHeldAtTips(root, tips, files))).toEqual(alone);
   });
 });
 
 describe("gitBranchTips and gitCommitsBetween", () => {
-  it("lists each commit a branch or remote-tracking branch points at once, and no tag", async () => {
+  it("lists each commit a branch or remote-tracking branch points at once, with its tree, and no tag", async () => {
     const root = await repository({ "a.py": "1\n" });
     const seed = (await gitHead(root))!;
     git(root, "branch", "same");
@@ -213,7 +247,8 @@ describe("gitBranchTips and gitCommitsBetween", () => {
     git(root, "tag", "v2", other);
     git(root, "switch", "--quiet", "--detach", seed);
     git(root, "commit", "--quiet", "--allow-empty", "-m", "detached");
-    expect((await gitBranchTips(root)).sort()).toEqual([seed, other].sort());
+    const tree = git(root, "rev-parse", "HEAD^{tree}").trim();
+    expect((await gitBranchTips(root)).sort((one, two) => (one.commit < two.commit ? -1 : 1))).toEqual([seed, other].sort().map(commit => ({ commit, tree })));
   });
 
   it("lists the commits a move added, and none where Git cannot say", async () => {
