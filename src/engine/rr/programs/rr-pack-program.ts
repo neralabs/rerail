@@ -110,25 +110,6 @@ export function checkGroups(home: string, rules: RerailRuleEntry[], canDivide = 
   return parts(home, key, rules);
 }
 
-// not checkout-keyed: per Rerail home, the programs in line that a session's opening or edit asked for; each build's own
-// `finally` ends its entry.
-const asked = new Map<string, Set<string>>();
-
-// not checkout-keyed: per Rerail home, the programs whose build's child runs below the daemon's priority; each build's
-// own `finally` ends its entry.
-const yielding = new Map<string, Set<string>>();
-
-function keyed(sets: Map<string, Set<string>>, home: string): Set<string> {
-  const known = sets.get(home) ?? new Set<string>();
-  sets.set(home, known);
-  return known;
-}
-
-function unkeyed(sets: Map<string, Set<string>>, home: string, key: string): void {
-  sets.get(home)?.delete(key);
-  if (sets.get(home)?.size === 0) sets.delete(home);
-}
-
 /**
  * Recheck all inputs after the last child exits. An update may have changed either half during the build. A build no
  * session has asked for by the time its child starts gives way to the sessions (`buildYields`); one a session's opening
@@ -136,8 +117,9 @@ function unkeyed(sets: Map<string, Set<string>>, home: string, key: string): voi
  */
 async function build(home: string, key: string, program: LocalProgram, pack: string | undefined): Promise<void> {
   if (stored(home, key, program)) return;
-  const givesWay = asked.get(home)?.has(key) !== true;
-  if (givesWay) keyed(yielding, home).add(key);
+  const line = lineOf(home, key);
+  const givesWay = line?.asked !== true;
+  if (line !== undefined) line.yields = givesWay;
   await stageProgram(home, program, givesWay, async stage => {
     if (unchangedRules([{ id: key, files: program.files! }]).failures.length !== 0) return;
     await publishImage(home, key, stage, { pack, used: usedPrograms(home) });
@@ -183,9 +165,20 @@ function notPrepared(outcome: RrChildOutcome): string {
   return "the engine did not prepare it";
 }
 
+/** A build in a home's line: its answer, whether a session's opening or edit asked for it, and whether its child gives way. */
+interface Line {
+  answer: Promise<boolean>;
+  asked: boolean;
+  yields: boolean;
+}
+
 /** The one build of each program: the daemon, a session's opening and an edit that ask for it wait for the same one. */
 // not checkout-keyed: Rerail homes, then program keys; each build's own `finally` ends its entry.
-const preparing = new Map<string, Map<string, Promise<boolean>>>();
+const preparing = new Map<string, Map<string, Line>>();
+
+function lineOf(home: string, key: string): Line | undefined {
+  return preparing.get(home)?.get(key);
+}
 
 // not checkout-keyed: Rerail homes, then the program keys this process's open sessions use, each with its count of uses;
 // the release `useProgram` returns ends a use, and a checkout's next warm-up or close calls it.
@@ -234,22 +227,24 @@ export async function prepareLocalProgram(home: string, program: LocalProgram, c
   return knownOutcome(home, key, program) ?? inLine(home, key, program, command);
 }
 
-/** The build of `program` in the home's line, joined where it is there, else put at the line's end. */
+/**
+ * The build of `program` in the home's line, joined where it is there, else put at the line's end. A session's ask (no
+ * `command`) runs it at the daemon's priority if its child has not started (`build`).
+ */
 function inLine(home: string, key: string, program: LocalProgram, command: CommandPreparation | undefined): Promise<boolean> {
-  if (command === undefined) keyed(asked, home).add(key);
-  const builds = preparing.get(home) ?? new Map<string, Promise<boolean>>();
-  const existing = builds.get(key);
-  if (existing) return existing;
+  const builds = preparing.get(home) ?? new Map<string, Line>();
+  const line = builds.get(key) ?? { answer: Promise.resolve(false), asked: false, yields: false };
+  line.asked ||= command === undefined;
+  if (builds.has(key)) return line.answer;
   // Only one child in this process spends the preparation budget for a home at a time.
-  const result = Promise.all(builds.values()).then(() => publish(home, key, program, command)).finally(() => {
+  const before = [...builds.values()].map(other => other.answer);
+  line.answer = Promise.all(before).then(() => publish(home, key, program, command)).finally(() => {
     builds.delete(key);
     if (builds.size === 0) preparing.delete(home);
-    unkeyed(asked, home, key);
-    unkeyed(yielding, home, key);
   });
-  builds.set(key, result);
+  builds.set(key, line);
   preparing.set(home, builds);
-  return result;
+  return line.answer;
 }
 
 /**
@@ -258,7 +253,7 @@ function inLine(home: string, key: string, program: LocalProgram, command: Comma
  */
 export function buildYields(home: string, program: LocalProgram): boolean {
   const key = programKey(program);
-  return key !== undefined && yielding.get(home)?.has(key) === true;
+  return key !== undefined && lineOf(home, key)?.yields === true;
 }
 
 /**
