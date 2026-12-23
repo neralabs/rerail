@@ -1,6 +1,6 @@
-# Hooks: two fewer requests per event to a running daemon
+# Hooks: two fewer requests per event to the same installation's running daemon
 
-For [pull request #1895](https://github.com/neralabs/rerail/pull/1895), head c7a7c92c818d. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/a-hook-sends-its-event-in-one-request`, not opened yet, head 48cbf666f515. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For [pull request #1895](https://github.com/neralabs/rerail/pull/1895), head c7a
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 715 lines in 20 files: 308 ship, 407 are tests and text | Performance. No change to visible answers or settings. | Review and CI. No other change must land first. | 2 |
+| 892 lines in 21 files: 364 ship, 528 are tests and text | Performance. No change to visible answers or settings. | Review and CI. No other change must land first. | 2 |
 
 ## 2. Intent, and the gap
 
@@ -32,7 +32,7 @@ For [pull request #1895](https://github.com/neralabs/rerail/pull/1895), head c7a
 
 ## 3. Where to look
 
-<img src="map.png" width="544" alt="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, Ask before sending the body, high risk, 217 lines; B, Use that request across hosts, medium risk, 91 lines. Read first: src/runtime/daemon/engine-link.ts, src/runtime/engine-service.ts, src/harness/hook-host.ts. To skim: 402 lines of tests and 5 lines of threat model and upgrade note.">
+<img src="map.png" width="544" alt="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, Ask before sending the body, high risk, 260 lines; B, Use that request across hosts, medium risk, 104 lines. Read first: src/runtime/daemon/engine-link.ts, src/runtime/engine-service.ts, src/harness/hook-host.ts. To skim: 519 lines of tests and 9 lines of threat model and upgrade note.">
 
 1. **Read first**, 4 min: `src/runtime/daemon/engine-link.ts`: `openHookRequest`, `postEngineEvent`. Can a connection failure ever send the event body twice?
 2. **Read first**, 2 min: `src/runtime/engine-service.ts`: `awaitsEvent`, `preparedEvent`. Does authentication come first? When do the deadline and log clock start?
@@ -57,7 +57,7 @@ Start with what the daemon knows before the hook sends a body.
 | B. Hook callers | independent review | No independent review of this revision yet. |
 | B. Hook callers | users lose nothing | The installed hook checks use recorded inputs, not agent processes. Windows needs a separate pipe proof. |
 | B. Hook callers | Windows 11: no new failure | On Windows a hook makes 2 requests per event. At c7a7c92c818d the counting cases passed 30 runs in a row on GitHub's Windows runner. |
-| A and B | CI at this head | Our fork's CI passed at c7a7c92c818d on Linux and Windows, and its two macOS jobs, which test Rust code this change leaves alone. |
+| A and B | CI at this head | Our fork's CI passed at 48cbf666f515 on Linux and Windows. |
 
 </details>
 
@@ -67,11 +67,11 @@ Start with what the daemon knows before the hook sends a body.
 
 - **Problem:** Each hook reads the checkout state and checks daemon health before the event reaches the daemon.
 - **Who meets it:** In a Linux run with a 2 GB database, 1,086 events came with 1,085 presentation reads and 1,086 health checks.
-- **What it does:** The daemon checks access, PID and checkout before asking for the body. A stopped checkout gets 204, and any other answer but 102 sends the hook to the ordinary lookup. After a 102, the first byte starts the 30 second upload deadline. An empty body gets 204 without a disconnect warning.
+- **What it does:** The daemon checks access, PID and checkout before asking for the body. A stopped checkout gets 204; any other answer, or none in 2 seconds, sends the hook to a local start read and the health lookup. After a 102, the first byte starts the upload deadline. A request the daemon closed before the event is not used.
 - **Risk:** High. A wrong start decision could skip an event or let a hook change files in a stopped checkout.
 - **Check:** Check the listener identity, fallback before the body and when the read clock starts. A hook may prepare after admission, but shutdown still cuts stalled connections.
 - **Picture:** Two hook calls made two presentation reads, two health checks and two event posts before. After, only the two event posts remained.
-- **Method:** Count HTTP requests on both listeners. Refuse the start check with 400 and 401. Hold a Cursor lock for 29 seconds on a test clock. Send headers alone, a 401, or one late byte and check the cutoff at 30 seconds. Read the server's own deadlines. On a stand-in Windows machine, see the pipe proof before the start check request.
+- **Method:** Count HTTP requests on both listeners. Refuse the start check with 400 and 401. Hold a Cursor lock for 29 seconds on a test clock. Send headers alone, a 401 or one late byte. Close an admitted request before its event, with and without a restarted service. See the pipe proof first on a stand-in Windows machine.
 
 **B. Use that request across hosts**, medium risk. Three built hooks made 18 requests for six active calls before and six after.
 
@@ -114,7 +114,7 @@ The change stands on main. One open draft also has Git merge conflicts in the Cl
 
 <details><summary><b>8. What is not covered</b>: 2 not verified, 1 smaller gap, 1 limit that stays</summary>
 
-1. **Windows** GitHub's Windows runner counted 2 requests per event at c7a7c92c818d, in 30 runs. No run with a mapped drive.
+1. **Windows** GitHub's Windows runner counted 2 requests per event at c7a7c92c818d, in 30 runs. On Windows 11 the mapped drive cases passed there, 4 of 4.
 2. **Starting daemon** The session start that launches the daemon still makes two requests. No daemon has recorded itself when that hook checks.
 
 **Smaller gaps**
@@ -139,7 +139,7 @@ Before and after gives the counts. How you tested it names the Linux checks and 
 |---|---|---|
 | Linux x64 | Requests per event | Running daemon: 3 with main at 75812009b9, 1 at 74b922b13140, for a start and a later prompt. The start that launches the daemon: 2 and 2. No daemon: 0 and 0. |
 | Linux x64 | Wall time | 20 interleaved hooks per side. Start median 118.8 to 94.7 ms, prompt 96.9 to 88.6 ms, one-minute load 9.39 to 9.94 on 16 cores. |
-| Linux x64 | Changed files | The changed test files passed 30 runs in a row on Linux and on Windows. The commit checks passed at each commit, without the Justfile formatter, which the host lacks. |
+| Linux x64 | Changed files | At 48cbf666f515 the six changed test files passed 30 of 30 rounds on Linux and on Windows, and our fork's whole CI passed. The commit checks passed at each commit, without the Justfile formatter, which the host lacks. |
 | Windows 11 (CI) | Requests per event | At 74b922b13140: 2, POST /proof and POST /events, for the Claude Code, Codex, Cursor and event stream cases. Eight cases there read the daemon's answers before the last one finished. On Linux x64, with each answer's finish held until the hook had its reply, those eight failed with the earlier counting and passed with the new. |
 | Linux x64 | Reversals | Each failed its case at its assertion. Earlier: a 400 or 401 read as off, no Windows spelling, no ordinary upload limit, a limit from the first byte or after access, a pipe record that stats, a start check under the lock, an address without a fresh look. At dc3fbd830072: main's request deadline, no headers' limit, no pipe proof or a later one, no spelling in the shared helper. |
 | Linux x64 | Importers | At dc3fbd830072, over this change and over main, with no failure: 755 unit files on Linux, 756 on Windows and 39 integration files. |
