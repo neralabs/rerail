@@ -318,13 +318,21 @@ function listingInOrder(directory: Dir, names: readonly string[]): Dir {
   return Object.defineProperty(directory, Symbol.asyncIterator, { value: entries });
 }
 
-/** Clean directories the shared content store records as complete, read in another process (`queryContentStore`). */
-function completedDirectories(): number {
+/**
+ * A content store of the case's own, the one its code rules open until `afterEach` unstubs it, beside the file's shared
+ * store and removed with it. A count of clean directories reads only what the case's checkout recorded there: the shared
+ * store holds every case's, under keys that name no checkout, and its collection removes them while other cases run.
+ */
+async function ownContentStore(): Promise<string> {
+  const store = join(await mkdtemp(join(dirname(process.env.RERAIL_CONTENT_STORE_PATH!), "own-")), "content.sqlite");
+  vi.stubEnv("RERAIL_CONTENT_STORE_PATH", store);
+  return store;
+}
+
+/** Clean directories the content store at `storePath` records as complete, read in another process (`queryContentStore`). */
+function completedDirectories(storePath: string): number {
   const space = createHash("sha256").update("rerail.workspace-directories/v1").digest("hex");
-  const [row] = queryContentStore(
-    process.env.RERAIL_CONTENT_STORE_PATH!,
-    `SELECT count(*) AS n FROM memo_entries WHERE space = x'${space}' AND framed = 1`,
-  );
+  const [row] = queryContentStore(storePath, `SELECT count(*) AS n FROM memo_entries WHERE space = x'${space}' AND framed = 1`);
   return typeof row?.n === "number" ? row.n : Number.NaN;
 }
 
@@ -1742,6 +1750,7 @@ describe("mechanical code rule regressions", () => {
   });
 
   it("audits a Git checkout through the native repository index and records its clean directories for reuse", async () => {
+    const store = await ownContentStore();
     const { recorder, audits } = recordingAudits();
     const { root, enforcer } = await fixture({ audits: recorder });
     try {
@@ -1753,7 +1762,6 @@ describe("mechanical code rule regressions", () => {
       execFileSync("git", ["-c", "user.name=Rerail", "-c", "user.email=rerail@local", "commit", "--quiet", "-m", "seed"], { cwd: root });
       await writeFile(join(root, "api", "ignored.py"), "NEEDLE\n");
       await enforcer.openWorkspace("git-repository-audit");
-      const before = completedDirectories();
       const [auditId] = await enforcer.audit("git-repository-audit", { scope: "repository", mode: "log" });
       expect(audits.get(auditId!)?.result).toMatchObject({
         status: "completed",
@@ -1763,7 +1771,7 @@ describe("mechanical code rule regressions", () => {
         ],
         failures: [expect.objectContaining({ path: "api/binary.py", code: "source-incomplete", stage: "read" })],
       });
-      expect(completedDirectories()).toBeGreaterThan(before);
+      expect(completedDirectories(store)).toBeGreaterThan(0);
     } finally { await enforcer.close(); }
   });
 
@@ -2692,9 +2700,10 @@ describe("mechanical code rule regressions", () => {
   });
 
   it("records a Git checkout's clean directories while another process holds the store writer", async () => {
+    const store = await ownContentStore();
     const { recorder, audits } = recordingAudits();
     const { root, enforcer } = await fixture({ audits: recorder });
-    const holder = await storeWriterHolder(process.env.RERAIL_CONTENT_STORE_PATH!);
+    const holder = await storeWriterHolder(store);
     // Only a JavaScript thread left free while the reuse-cache write waits can hand the lock back.
     const binding = holdStoreWriterForCompletion(holder, () =>
       queueHostTurn(() => void holder.request("release").catch(() => undefined)));
@@ -2705,14 +2714,13 @@ describe("mechanical code rule regressions", () => {
       execFileSync("git", ["add", "--", ".gitignore", "api/a.py"], { cwd: root });
       execFileSync("git", gitCommit, { cwd: root });
       await enforcer.openWorkspace("busy-store-completion");
-      const before = completedDirectories();
       const [auditId] = await enforcer.audit("busy-store-completion", { scope: "repository", mode: "log" });
       expect(audits.get(auditId!)?.result).toMatchObject({
         status: "completed",
         violations: [expect.objectContaining({ path: "api/a.py", code: "NEEDLE" })],
         failures: [],
       });
-      expect(completedDirectories()).toBeGreaterThan(before);
+      expect(completedDirectories(store)).toBeGreaterThan(0);
     } finally {
       binding.mockRestore();
       await holder.close();
@@ -2755,9 +2763,10 @@ describe("mechanical code rule regressions", () => {
   }, 60_000);
 
   it("keeps a finished audit's violations when its reuse-cache write fails", async () => {
+    const store = await ownContentStore();
     const { recorder, audits } = recordingAudits();
     const { root, enforcer } = await fixture({ audits: recorder });
-    const holder = await storeWriterHolder(process.env.RERAIL_CONTENT_STORE_PATH!);
+    const holder = await storeWriterHolder(store);
     // The lock is the reuse-cache write's alone: freed once that write has failed, so a write the audit queues after it
     // (a tape, the memo) waits on no lock to its 120 s deadline (`JOB_DEADLINE`), which ran this case past its limit on Windows.
     const binding = holdStoreWriterForCompletion(holder, settled =>
@@ -2769,10 +2778,9 @@ describe("mechanical code rule regressions", () => {
       execFileSync("git", ["add", "--", ".gitignore", "api/a.py"], { cwd: root });
       execFileSync("git", gitCommit, { cwd: root });
       await enforcer.openWorkspace("failed-completion");
-      const before = completedDirectories();
       const [auditId] = await enforcer.audit("failed-completion", { scope: "repository", mode: "log" });
       await holder.request("release");
-      expect(completedDirectories()).toBe(before);
+      expect(completedDirectories(store)).toBe(0);
       expect(audits.get(auditId!)?.result).toMatchObject({
         status: "completed",
         violations: [expect.objectContaining({ path: "api/a.py", code: "NEEDLE" })],
