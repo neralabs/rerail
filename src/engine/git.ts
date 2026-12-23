@@ -1931,8 +1931,10 @@ export interface FileAtTips {
 
 /**
  * Of `files`, in their order, those one of the commits `tips` holds at its path as one of its ids: what asking Git for
- * each file at each tip (`<tip>:./<path>`) finds. Each distinct tree of the tips is asked once, in the tips' order,
- * since `<tip>:./<path>` reads the tip's tree; a file is asked no more once a tree holds it. Every question goes to one
+ * each file at each tip (`<tip>:./<path>`) finds. Each distinct tree of the tips is asked once, since `<tip>:./<path>`
+ * reads the tip's tree: the trees that hold the first file first, then the rest, each group in the tips' order, as the
+ * files a restore or a new worktree brings mostly come from one tree. A file is asked no more once a tree holds it, so
+ * the order changes which questions are asked, never what is held. Every question goes to one
  * `git cat-file --batch-check` in parts of `questionsAtOnce` ({@link askInParts}), so what is held at once stays one
  * part whatever files × tips is. A file no answer placed is not held: past the read's time limit, without Git, once
  * `options.signal` is aborted, and a path holding a newline, which cannot be asked.
@@ -1951,8 +1953,29 @@ export async function gitHeldAtTips<T extends FileAtTips>(
 
 /** Asks each distinct tree of `tips` in turn for the files of `files` none before it held, putting in `held` each it holds. */
 function* heldAtTips(tips: readonly string[], files: readonly FileAtTips[], held: Set<FileAtTips>, size: number): BatchCheckParts {
-  const trees = yield* treesOf(tips, size);
-  for (const tree of trees) yield* heldInTree(tree, files.filter(file => !held.has(file)), held, size);
+  const trees = [...(yield* treesOf(tips, size))];
+  const [first, ...rest] = files;
+  const order = first === undefined ? trees : yield* holdersFirst(trees, first, held, size);
+  for (const tree of order) yield* heldInTree(tree, rest.filter(file => !held.has(file)), held, size);
+}
+
+/** `trees`, those that hold `file` first, each group in its order; `file` goes in `held` once one holds it. */
+function* holdersFirst(trees: readonly string[], file: FileAtTips, held: Set<FileAtTips>, size: number): Generator<readonly string[], string[], readonly string[]> {
+  const holding = new Set<string>();
+  for (const part of inParts(trees, size)) {
+    const answers = yield part.map(tree => `${tree}:./${file.path}`);
+    part.forEach((tree, index) => {
+      if (holds(file, answers[index])) holding.add(tree);
+    });
+  }
+  if (holding.size > 0) held.add(file);
+  return [...trees.filter(tree => holding.has(tree)), ...trees.filter(tree => !holding.has(tree))];
+}
+
+/** Whether a batch check's `answer` names one of `file`'s blob ids. */
+function holds(file: FileAtTips, answer: string | undefined): boolean {
+  const id = objectOfType(answer, "blob");
+  return id !== undefined && file.ids.includes(id);
 }
 
 /** The distinct trees of `tips` (`<tip>^{tree}`), in the order of the first tip of each; a tip with none is left out. */
@@ -1973,8 +1996,7 @@ function* heldInTree(tree: string, files: readonly FileAtTips[], held: Set<FileA
   for (const part of inParts(files, size)) {
     const answers = yield part.map(({ path }) => `${tree}:./${path}`);
     part.forEach((file, index) => {
-      const id = objectOfType(answers[index], "blob");
-      if (id !== undefined && file.ids.includes(id)) held.add(file);
+      if (holds(file, answers[index])) held.add(file);
     });
   }
 }
