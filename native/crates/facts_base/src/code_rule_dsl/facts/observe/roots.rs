@@ -64,12 +64,11 @@ fn directory_tree(
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
-            let path = entry.path();
-            let kind = entry.file_type().map_err(StoreError::io("stat", &path))?;
+            let kind = entry.file_type().map_err(|e| StoreError::io("stat", &entry.path())(e))?;
             if name == ".git" || kind.is_symlink() {
                 continue;
             }
-            children.push((name, kind.is_dir(), Some(path)));
+            children.push((name, kind.is_dir(), Some(entry.path())));
         }
     }
     // Buffers below this tree that name an entry the disk does not have: a file, or a directory

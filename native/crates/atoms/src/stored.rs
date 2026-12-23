@@ -158,7 +158,7 @@ impl Stored {
             }
             let bound = self.known.get(i + 1).map_or(upto, |next| next.first.min(upto));
             match self.views.iter_mut().find(|(seq, _)| *seq == k.seq) {
-                Some((_, v)) => v.extend(bound).map_err(io("read", &dir.join(&k.name)))?,
+                Some((_, v)) => v.extend(bound).map_err(|e| io("read", &dir.join(&k.name))(e))?,
                 None => {
                     let path = dir.join(&k.name);
                     let v = checked(AtomsV::open(&path, bound, crate::hash_str).map_err(io("open", &path))?, AtomsV::tag, k.tag, &path)?;
@@ -184,7 +184,7 @@ impl Stored {
         for (i, r) in rows.iter().enumerate() {
             let bound = rows.get(i + 1).map_or(r.upto, |next| next.first.min(r.upto));
             match self.views.iter_mut().find(|(seq, _)| *seq == r.seq) {
-                Some((_, v)) => v.set_end(bound).map_err(io("read", &dir.join(&r.name)))?,
+                Some((_, v)) => v.set_end(bound).map_err(|e| io("read", &dir.join(&r.name))(e))?,
                 None => {
                     let path = dir.join(&r.name);
                     let v = checked(AtomsV::open(&path, bound, crate::hash_str).map_err(io("open", &path))?, AtomsV::tag, r.tag, &path)?;
@@ -274,7 +274,7 @@ impl Stored {
         // The open block, taken up from its committed end; another process's crashed appends past it are taken back.
         let open = rows.last().filter(|r| r.upto == end);
         match (open, self.writer.as_mut()) {
-            (Some(r), Some((seq, w))) if *seq == r.seq && w.first() == r.first && w.tag() == r.tag && !w.frozen() => w.resume(r.upto).map_err(io("reopen", &dir.join(&r.name)))?,
+            (Some(r), Some((seq, w))) if *seq == r.seq && w.first() == r.first && w.tag() == r.tag && !w.frozen() => w.resume(r.upto).map_err(|e| io("reopen", &dir.join(&r.name))(e))?,
             (Some(r), _) => {
                 let path = dir.join(&r.name);
                 self.writer = match AtomsW::reopen(&path, r.upto, rerail_store_base::content_store::flush_of(connection)) {
