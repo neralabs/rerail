@@ -136,8 +136,9 @@ export async function hookHeader(state: Pick<DaemonState, "pid">, workspace: str
 }
 
 /**
- * Send only the headers until the daemon says to proceed (102) or that Rerail is off (204). A timeout or a refusal
- * here can use the ordinary lookup: no event has gone out. Once admitted, only the event's own answer ends the send.
+ * Send only the headers until the daemon says to proceed (102) or that Rerail is off (204). After a timeout or a refusal
+ * here the hook reads the start state locally, then takes the ordinary health lookup: no event has gone out. Once
+ * admitted, only the event's own answer ends the send.
  */
 export async function openHookRequest(state: DaemonState, workspace: string, machine?: DaemonMachine): Promise<HookRequest | false | undefined> {
   // A failed proof falls back to a local start read, not another proof for the presentation request.

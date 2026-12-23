@@ -655,8 +655,12 @@ its daemon stopped opens nothing.
 <summary>Mitigation and what remains</summary>
 
 A lookup probes `/healthz` in `probeDaemon` (`src/runtime/daemon-control.ts`). A hook can instead use `POST /events`
-on the recorded engine socket after the process and pipe checks. The daemon checks the request's capability and
-recorded pid before it tells the hook whether to send the event body. Every start mints a new
+on the recorded engine socket, and its capability goes out with that request's headers, as on every path here. What
+protects it is what the hook checks before it connects: the record names a daemon of this package whose hook address
+matches a fresh look at its socket (`hookEventDaemon`, `hookAddress`), the recorded process runs
+(`recordedDaemonStatusForEvent`), and on Windows the engine on the pipe proves it holds the capability. The daemon's
+check of the pid in those headers is a check of consistency, not a protection: another listener would skip it. Every
+start mints a new
 capability (B1), so the one a state file or an open dashboard tab holds works only while the daemon that minted it
 runs.
 
