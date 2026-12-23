@@ -60,6 +60,23 @@ class EngineRefusalError extends Error {
   }
 }
 
+/**
+ * The code of a request the daemon closed after it admitted it and before it answered: its close cuts an admitted request
+ * that has sent no event yet (`cutStalledRequests`), and the hook can be writing the event as the cut arrives. A daemon of
+ * the same home cannot listen until that close ends, so the hook says what it says when no daemon listens (`unreachable`).
+ */
+export const ADMISSION_CUT = "ERR_RERAIL_ADMISSION_CUT";
+
+/** Codes of a connection its far end closed. */
+// not checkout-keyed: two fixed error codes.
+const CLOSED_BY_DAEMON = new Set(["ECONNRESET", "EPIPE"]);
+
+/** The failure of an admitted request's send, with {@link ADMISSION_CUT} where the daemon closed its connection. */
+function admissionCut(error: unknown): unknown {
+  if (!(error instanceof Error) || !("code" in error) || typeof error.code !== "string" || !CLOSED_BY_DAEMON.has(error.code)) return error;
+  return Object.assign(new Error(error.message, { cause: error }), { code: ADMISSION_CUT });
+}
+
 /** Reads a refusal's code and message when the daemon sends them, or reports the status and text. */
 function failedAnswer(status: number, text: string): Error {
   const refusal = decodeEngineRefusal(text);
@@ -246,8 +263,11 @@ export function engineLink(endpoint: EngineEndpoint, first?: HookRequest): Engin
   return {
     close: () => agent.destroy(),
     ingest: (event, configuration, written) => {
-      if (first === undefined || first.sent.writableEnded) return ingestEngineEventAnswer(endpoint, event, configuration, agent, written);
-      return postEngineEvent(endpoint, event, configuration, { agent, opened: first }, written);
+      // An admitted request the daemon closed carries no event: a new connection reaches the daemon that listens now.
+      if (first === undefined || first.sent.destroyed || first.sent.writableEnded) return ingestEngineEventAnswer(endpoint, event, configuration, agent, written);
+      return postEngineEvent(endpoint, event, configuration, { agent, opened: first }, written).catch((error: unknown) => {
+        throw admissionCut(error);
+      });
     },
     handReceipt: (receipt, configuration, signal) => handEngineReceipt((path, body) => postEngine(endpoint, { agent }, path, body), receipt, configuration, signal),
   };

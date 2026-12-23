@@ -6,6 +6,7 @@ import { steers } from "../engine/catalog/rule-mode.js";
 import { resolveSessionPaths } from "../runtime/session-paths.js";
 import { readRepositoryState } from "../presentation/hook-presentation.js";
 import {
+  ADMISSION_CUT,
   engineLink,
   engineRequestBody,
   finishUnusedRequest,
@@ -183,13 +184,19 @@ export function withDaemonDeadline(options: HookOptions): HookOptions {
   return { daemonDeadline: arrivedAt + HOOK_DAEMON_WAIT_MS, arrivedAt, ...options };
 }
 
-/** No Rerail daemon could be reached: none answered and none could start, or its socket refused the hook. */
+/**
+ * No Rerail daemon could be reached: none answered and none could start, its socket refused the hook, or it closed the
+ * request it had admitted (`ADMISSION_CUT`).
+ */
 export class DaemonUnreachableError extends Error {
   override readonly name = "DaemonUnreachableError";
 }
 
-/** Socket errors that mean no daemon listens there, as against a daemon that answered with a failure. */
-const NO_LISTENER = new Set(["ENOENT", "ECONNREFUSED"]);
+/**
+ * Socket errors that mean no daemon listens there, as against a daemon that answered with a failure, and the cut of an
+ * admitted request, after which no daemon of the home listens until the one that cut it has closed.
+ */
+const NO_LISTENER = new Set(["ENOENT", "ECONNREFUSED", ADMISSION_CUT]);
 
 /** A send's failure as `DaemonUnreachableError` where nothing listens at the socket, a hook's or the event stream's. */
 export function unreachable(error: unknown): unknown {

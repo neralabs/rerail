@@ -25,7 +25,7 @@ import {
   type HookInput,
   type HookOutput,
 } from "../../src/harness/hook-adapter.js";
-import { runHostHook, type HookOptions } from "../../src/harness/hook-host.js";
+import { runHostHook, unreachable, type HookOptions } from "../../src/harness/hook-host.js";
 import { HOOK_FAILURES_FILE, UNTAKEN_EVENTS_DIR } from "../../src/engine/index.js";
 import { runClaudeHook } from "../../src/hosts/claude/index.js";
 import { runCodexHook } from "../../src/hosts/codex/index.js";
@@ -1032,4 +1032,10 @@ describe("a Cursor hook that finds no daemon on a Cursor cloud agent's VM, where
     expect(readdirSync(join(process.env.RERAIL_HOME!, UNTAKEN_EVENTS_DIR)).filter(name => name.endsWith(".json"))).toHaveLength(1);
     expect(existsSync(join(process.env.RERAIL_HOME!, HOOK_FAILURES_FILE))).toBe(false);
   });
+});
+
+it("reads a daemon's cut of the request it admitted as no daemon listening", () => {
+  // The code the engine link gives such a cut (`ADMISSION_CUT`).
+  const cut = Object.assign(new Error("socket hang up"), { code: "ERR_RERAIL_ADMISSION_CUT" });
+  expect(unreachable(cut)).toMatchObject({ name: "DaemonUnreachableError", message: "socket hang up", cause: cut });
 });
