@@ -12,6 +12,8 @@
  * runs on the text on disk, for the session's lines it still holds. A checkout removed by the turn, or while its run
  * ran (`rr-removed-checkout.ts`), runs nothing more: its files are dropped.
  */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { type Change, diffLines } from "diff";
 import { readInCheckout } from "../code-rule/edit-findings/checkout-file.js";
 import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder, type AuditResult, type AuditScope, isCoverageGap, isSourceGap } from "../audit/audit.js";
@@ -123,10 +125,19 @@ export function reportScope(file: Gathered): AuditScope {
  * the lines it wrote: their positions are read in the file on disk. One whose findings are all kept needs no check.
  */
 export function asWritten(root: string, file: Gathered): boolean {
-  return reportsWholeFile(reportScope(file), file.edit, file.base) || textAt(root, file.edit.path) === (file.diskText ?? file.edit.generatedText);
+  if (reportsWholeFile(reportScope(file), file.edit, file.base)) return true;
+  try {
+    return readFileSync(resolve(root, file.edit.path), "utf8") === (file.diskText ?? file.edit.generatedText);
+  } catch {
+    return false;
+  }
 }
 
-/** The text of `path` in the checkout at `root`, read as every check from disk reads it (`readInCheckout`); none where it cannot be. */
+/**
+ * The text of `path` in the checkout at `root`, read as every check from disk for what is owed reads it
+ * (`readInCheckout`); none where it cannot be. The first look at a write (`asWritten`) follows a link at the name, as
+ * the agent's own write did.
+ */
 function textAt(root: string, path: string): string | undefined {
   try {
     return readInCheckout(root, path).toString("utf8");
