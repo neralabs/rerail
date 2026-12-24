@@ -10,6 +10,7 @@ import * as fileLock from "../../../../src/engine/native/file-lock.js";
 import * as childProcess from "../../../../src/engine/rr/rr-child-process.js";
 import { READING_IN_BACKGROUND, ruleFileSha256 } from "../../../../src/engine/rr/rr-rule-reads.js";
 import { OPEN_WAIT_MS, rrBudgets } from "../../../../src/engine/rr/rr-budgets.js";
+import * as programs from "../../../../src/engine/rr/programs/rr-pack-program.js";
 import { checkGroups, localGroups, localProgram, prepareInstalledPacks, prepareLocalProgram, preparationWaitMs, programKey, usedPrograms, useProgram, waitedFor } from "../../../../src/engine/rr/programs/rr-pack-program.js";
 import { publishImage, restoreImage, sealImage, type ImageOwner, type StoreFileCopy } from "../../../../src/engine/rr/programs/rr-program-image.js";
 import { RerailLocalChecks, type RerailLocalChecksHost } from "../../../../src/engine/rr/rr-local-checks.js";
@@ -306,12 +307,14 @@ it("holds the program of the rules on in some folder that a session's warm-up as
   const rest = Object.entries(counts).flatMap(([id, count]) => rules(id, count).map(rule => entry(rule.id, "steer", id)));
   const host = { workspaceRoot: home, rules: () => [...entries, entry("off.rerail", null), ...rest], pool: { warm: async () => undefined } };
   const local = new RerailLocalChecks(host as unknown as RerailLocalChecksHost);
+  const builds = vi.spyOn(programs, "prepareLocalProgram");
   try {
     await local.warm();
     const packs = Object.keys(counts).map(id => rest.filter(rule => rule.provenance.source.packId === id));
     expect(usedPrograms(home)).toEqual(new Set([entries, ...packs].map(group => programKey(localProgram(group)))));
-    // The small programs' builds go on past the opening; the close ends once each has asked for the home's lock.
-    await local.close();
+    local.close();
+    // The small programs' builds go on past the opening and the close: each ends once it has asked for the home's lock.
+    await Promise.all(builds.mock.results.map(result => result.value));
     expect([lock.mock.calls.length, usedPrograms(home)]).toEqual([6, new Set()]);
   } finally {
     vi.restoreAllMocks();
