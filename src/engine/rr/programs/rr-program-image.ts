@@ -3,11 +3,11 @@
  * is the one owner of the stored programs under `<home>/rr-programs`, and the only code that removes one: a key names
  * every input of its program, so a changed rule file or engine is another key, and the old image goes when the same
  * pack is prepared again or, for another program, once `KEPT_PROGRAMS` others were used since (`makeRoom`), when its
- * pack is removed (`endInstalledImages`), or when it is found damaged (`restoreImage`).
+ * pack is removed (`endInstalledImages`), or when the next build replaces one a worker found damaged (`restoreImage`).
  */
 import { createHash } from "node:crypto";
-import { constants, createReadStream, existsSync, utimesSync } from "node:fs";
-import { copyFile, lstat, mkdir, readdir, readFile } from "node:fs/promises";
+import { constants, createReadStream, existsSync, readFileSync, utimesSync } from "node:fs";
+import { copyFile, lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { removeScratch, renameWithRetry, replaceFile } from "../../file-replace.js";
 import { compareDeterministicStrings } from "../../stable-json.js";
@@ -19,6 +19,8 @@ const KEY = /^[0-9a-f]{64}$/u;
 const STORE_SIZE_BOUND = 512 * 1024 ** 2;
 /** In an image an installation prepared: the pack's id. A session's image has none. */
 const PACK_FILE = "pack";
+/** In an image whose copy failed its digest in a worker: the digest that worker read, naming the image it copied. */
+const DAMAGED_FILE = "damaged";
 /**
  * How many images other than installations' the store keeps, those used last (stored, or asked for since by an opening:
  * `usedImage`), besides the ones open sessions use. Each selection counts once even when it spans several stores.
@@ -43,9 +45,19 @@ export function splitImage(home: string, key: string): boolean {
   return existsSync(join(image(home, key), "0"));
 }
 
+/** A stored image no worker found damaged: one a worker did is not stored, so the next build replaces it. */
 export function hasImage(home: string, key: string): boolean {
   const folder = image(home, key);
-  return existsSync(join(folder, "digest")) && existsSync(join(folder, "store", "session.sqlite"));
+  return existsSync(join(folder, "digest")) && existsSync(join(folder, "store", "session.sqlite")) && !foundDamaged(folder);
+}
+
+/** Whether a worker found this image damaged: a mark left in an image published since names another digest. */
+function foundDamaged(folder: string): boolean {
+  try {
+    return readFileSync(join(folder, DAMAGED_FILE), "utf8") === readFileSync(join(folder, "digest"), "utf8");
+  } catch {
+    return false;
+  }
 }
 
 /** Mark the whole selection used, even if its images are stored in parts. */
@@ -177,14 +189,18 @@ async function installedFor(image: string): Promise<string | undefined> {
   return await readFile(join(image, PACK_FILE), "utf8").catch(() => undefined);
 }
 
-/** A missing, evicted or damaged image is a cold start. Leave partial copies under the child's own cleanup. */
+/**
+ * A missing, evicted or damaged image is a cold start. Leave partial copies under the child's own cleanup. A worker
+ * holds no lock, so it leaves a damaged image where it is and marks it with the digest it read (`hasImage`): the next
+ * build replaces it under the home's lock, and an image published since that read keeps its place.
+ */
 export async function restoreImage(home: string, key: string, directory: string): Promise<string | undefined> {
   const source = image(home, key);
   const copy = join(directory, "program");
   try {
     const expected = await readFile(join(source, "digest"), "utf8");
     if (await digest(join(source, "store"), copy) === expected) return copy;
-    await removeScratch(source);
+    await writeFile(join(source, DAMAGED_FILE), expected, { mode: 0o600 });
   } catch {
     // A concurrent eviction can remove any of the files between listing and copying.
   }

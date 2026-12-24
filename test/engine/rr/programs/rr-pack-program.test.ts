@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
+import { copyFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -7,12 +8,14 @@ import type { RuleCatalog } from "../../../../src/engine/catalog/repository-mode
 import type { RerailRuleEntry } from "../../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import * as fileLock from "../../../../src/engine/native/file-lock.js";
 import * as childProcess from "../../../../src/engine/rr/rr-child-process.js";
-import { READING_IN_BACKGROUND } from "../../../../src/engine/rr/rr-rule-reads.js";
+import { READING_IN_BACKGROUND, ruleFileSha256 } from "../../../../src/engine/rr/rr-rule-reads.js";
 import { OPEN_WAIT_MS, rrBudgets } from "../../../../src/engine/rr/rr-budgets.js";
 import { checkGroups, localGroups, localProgram, prepareInstalledPacks, prepareLocalProgram, preparationWaitMs, programKey, usedPrograms, useProgram, waitedFor } from "../../../../src/engine/rr/programs/rr-pack-program.js";
 import { publishImage, restoreImage, sealImage, type ImageOwner } from "../../../../src/engine/rr/programs/rr-program-image.js";
 import { RerailLocalChecks, type RerailLocalChecksHost } from "../../../../src/engine/rr/rr-local-checks.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
+
+vi.mock("node:fs/promises", { spy: true });
 
 const rule = { path: "a.rerail", sha256: "first" };
 const library = { path: "shared.rr", sha256: "imported" };
@@ -36,16 +39,16 @@ it("distinguishes the engine, the selected policies in group order, their files,
 });
 
 const store = "session.sqlite";
-/** Stores an image under `key` whose store holds the key's text. */
-async function publish(home: string, key: string, owner: ImageOwner): Promise<void> {
+/** Stores an image under `key` whose store holds `text`, the key's own by default. */
+async function publish(home: string, key: string, owner: ImageOwner, text = key): Promise<void> {
   const stage = mkdtempSync(join(home, "empty-"));
   mkdirSync(join(stage, "store"));
-  writeFileSync(join(stage, "store", store), key);
+  writeFileSync(join(stage, "store", store), text);
   await sealImage(stage);
   await publishImage(home, key, stage, owner);
 }
 
-it("keeps each pack's latest installation beside other programs, gives workers private copies and rejects a damaged store", async () => {
+it("keeps each pack's latest installation beside other programs and gives workers private copies", async () => {
   const home = mkdtempSync(join(tmpdir(), "rr-images-"));
   const [installed, open, opened, reinstalled] = ["a", "b", "d", "e"].map(letter => letter.repeat(64));
   const kept = () => readdirSync(join(home, "rr-programs")).sort();
@@ -61,10 +64,66 @@ it("keeps each pack's latest installation beside other programs, gives workers p
     writeFileSync(join(first, store), "checkout");
     const second = (await worker("second", open!))!;
     expect(readFileSync(join(second, store), "utf8")).toBe(open);
-    truncateSync(join(home, "rr-programs", opened!, "store", store));
-    expect(await worker("damaged", opened!)).toBeUndefined();
-    expect(kept()).toEqual([open, reinstalled]);
   } finally {
+    await removeFolder(home);
+  }
+});
+
+/** A preparation child that leaves a store holding `text`, as the engine's would, for the build to seal and publish. */
+function preparing(home: string, text: string): typeof childProcess.runChild {
+  return async (_request, _options, afterExit) => {
+    const directory = mkdtempSync(join(home, "child-"));
+    mkdirSync(join(directory, "image", "store"), { recursive: true });
+    writeFileSync(join(directory, "image", "store", store), text);
+    const outcome = { status: "completed", value: true, wallMs: 1, peakRssBytes: 0 } as const;
+    await afterExit?.(directory, outcome);
+    return outcome;
+  };
+}
+
+it("leaves a damaged image to the next build, and keeps one published again while a worker copied the damaged one", async () => {
+  const home = mkdtempSync(join(tmpdir(), "rr-damaged-"));
+  vi.spyOn(checks, "engineBuild").mockReturnValue("engine");
+  vi.spyOn(childProcess, "runChild").mockImplementation(preparing(home, "built"));
+  const key = programKey(large)!;
+  const damage = () => truncateSync(join(home, "rr-programs", key, "store", store));
+  const opened = async (worker: string) => {
+    const copy = await restoreImage(home, key, join(home, worker));
+    return copy === undefined ? undefined : readFileSync(join(copy, store), "utf8");
+  };
+  const { copyFile: copy } = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  try {
+    await publish(home, key, { used: new Set() });
+    damage();
+    // The daemon publishes the key again once the worker has copied the damaged store, before it compares digests.
+    vi.mocked(copyFile).mockImplementationOnce(async (from, to, mode) => {
+      await copy(from, to, mode);
+      await publish(home, key, { used: new Set() }, "published again");
+    });
+    expect([await opened("first"), await opened("second")]).toEqual([undefined, "published again"]);
+    damage();
+    expect([await opened("third"), await prepareLocalProgram(home, large), await opened("fourth")]).toEqual([undefined, true, "built"]);
+  } finally {
+    vi.restoreAllMocks();
+    await removeFolder(home);
+  }
+});
+
+it("stores nothing under a program's key when one of its rule files changes while its build runs", async () => {
+  const home = mkdtempSync(join(tmpdir(), "rr-changed-"));
+  vi.spyOn(checks, "engineBuild").mockReturnValue("engine");
+  const path = join(home, "0.rerail");
+  writeFileSync(path, "read");
+  const read = { ...large, files: [{ path, sha256: ruleFileSha256(path)! }] };
+  const build = preparing(home, "built");
+  vi.spyOn(childProcess, "runChild").mockImplementation(async (request, options, afterExit) => {
+    writeFileSync(path, "changed");
+    return await build(request, options, afterExit);
+  });
+  try {
+    expect([await prepareLocalProgram(home, read), existsSync(join(home, "rr-programs", programKey(read)!))]).toEqual([false, false]);
+  } finally {
+    vi.restoreAllMocks();
     await removeFolder(home);
   }
 });
@@ -263,14 +322,7 @@ it("holds the program of the rules on in some folder that a session's warm-up as
 it("stores a program without removing the one an open session uses", async () => {
   const home = mkdtempSync(join(tmpdir(), "rr-kept-"));
   vi.spyOn(checks, "engineBuild").mockReturnValue("engine");
-  vi.spyOn(childProcess, "runChild").mockImplementation(async (_request, _options, afterExit) => {
-    const directory = mkdtempSync(join(home, "child-"));
-    mkdirSync(join(directory, "image", "store"), { recursive: true });
-    writeFileSync(join(directory, "image", "store", "session.sqlite"), "prepared");
-    const outcome = { status: "completed", value: true, wallMs: 1, peakRssBytes: 0 } as const;
-    await afterExit?.(directory, outcome);
-    return outcome;
-  });
+  vi.spyOn(childProcess, "runChild").mockImplementation(preparing(home, "prepared"));
   const held = { ...large, policies: [...large.policies, "held.rerail"] };
   const release = useProgram(home, held);
   // Seven programs used since the held one: the next one stored leaves room for seven unused ones, so only its use keeps it.
