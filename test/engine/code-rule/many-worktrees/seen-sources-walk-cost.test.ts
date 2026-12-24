@@ -478,7 +478,8 @@ describe("a walk of the other worktrees, about the files a session saw there", (
         // The walk after the move read each file and left it to a later walk, as the command may be writing it. Each of
         // the next two walks read each one again, though it left it again whatever the read found: during, 8 opens.
         opens: { first: 4, ended: 4 },
-        during: NOTHING,
+        // Of each file, only each walk's own lstat (`lookAt`).
+        during: { ...NOTHING, promised: 8 },
         // Git's writes are no one's edit to check; the next write, a call's that ran elsewhere, is checked as no one's,
         // from what Git wrote.
         checks: [{

@@ -1,0 +1,1 @@
+While a session's shell command ran, each look at the session's own folder, at every call or turn any session there ended, read again on the thread that answers hooks every file the session had seen that changed after the command began. It now leaves each such file unread while the command runs and reads it once after.
