@@ -9,15 +9,17 @@ import { openRerailDatabase } from "../../storage/database.js";
 import { defaultRerailDatabasePath, defaultRerailHome } from "../../storage/rerail-home.js";
 import { activeLocalGroups } from "../rr-local-checks.js";
 import { withRuleFilesRead } from "../rr-rule-reads.js";
-import { groupProgram, prepareInstalledPacks, prepareLocalProgram, preparingRules, wholePackGroup, type LocalProgram } from "./rr-pack-program.js";
+import { groupProgram, largeProgram, prepareInstalledPacks, prepareLocalProgram, preparingRules, wholePackGroup, type LocalProgram } from "./rr-pack-program.js";
 import { prepareRequests } from "./rr-preparation-requests.js";
 
 /**
  * At startup, the programs of the checkouts where Rerail runs, with each one's settings, so one prepared by another
  * engine before an update is ready before its next session; a pack that no such checkout turns on costs nothing until
- * a command asks for it. Then the requests commands left while no daemon read them.
+ * a command asks for it. Then the requests commands left while no daemon read them. `launcher`: the folder of the
+ * session whose hook launched the daemon. That session opens next, and its opening asks for its checkout's small
+ * programs once its worker has compiled them (`holdBuilds`), so the start leaves those to it.
  */
-export async function prepareRequestedPrograms(databasePath = defaultRerailDatabasePath(), atStart?: (catalog: RuleCatalog) => void): Promise<void> {
+export async function prepareRequestedPrograms(databasePath = defaultRerailDatabasePath(), atStart?: (catalog: RuleCatalog) => void, launcher?: string): Promise<void> {
   const home = defaultRerailHome();
   if (atStart !== undefined) atStart(await withRuleFilesRead(() => loadRuleCatalog(home)));
   await prepareRequests(home, async folder => {
@@ -27,7 +29,7 @@ export async function prepareRequestedPrograms(databasePath = defaultRerailDatab
     }
     // A repository can disable rules or set options that differ from the pack's defaults.
     await preparingRules(`pack rules for ${folder}`, async () => {
-      for (const program of await checkoutPrograms(databasePath, folder)) await prepareLocalProgram(home, program, {});
+      for (const program of await checkoutPrograms(databasePath, folder, launcher)) await prepareLocalProgram(home, program, {});
     });
   }, atStart === undefined ? [] : startedCheckouts(databasePath));
 }
@@ -48,13 +50,16 @@ function startedCheckouts(databasePath: string): string[] {
   }
 }
 
-/** Close the database before starting a preparation child. */
-async function checkoutPrograms(databasePath: string, folder: string): Promise<LocalProgram[]> {
+/** Close the database before starting a preparation child. The launcher's checkout gives its large programs alone. */
+async function checkoutPrograms(databasePath: string, folder: string, launcher: string | undefined): Promise<LocalProgram[]> {
   const catalogs = new CheckoutCatalogs(databasePath);
   try {
-    const root = startingCheckout(new CheckoutOwners(catalogs.database), folder).checkoutRoot;
+    const owners = new CheckoutOwners(catalogs.database);
+    const root = startingCheckout(owners, folder).checkoutRoot;
     await catalogs.prepare(root);
-    return activeLocalGroups(catalogs.catalog(root).snapshot().rerailRules).filter(wholePackGroup).map(group => groupProgram(root, group));
+    const launched = launcher !== undefined && startingCheckout(owners, launcher).checkoutRoot === root;
+    const groups = activeLocalGroups(catalogs.catalog(root).snapshot().rerailRules).filter(wholePackGroup);
+    return groups.filter(group => !launched || largeProgram(group)).map(group => groupProgram(root, group));
   } finally {
     catalogs.close();
   }

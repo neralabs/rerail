@@ -18,7 +18,7 @@ import { stopAskingSubmodules } from "../engine/catalog/checkouts/declared-submo
 import type { CodingAgentState } from "../engine/adapter-contract.js";
 import {
   DAEMON_ACCESS_CODE_PATH, DAEMON_ACCESS_TOKEN_FILE, DAEMON_BROWSER_KEYS_FILE, DAEMON_LOG_FILE, DAEMON_OPEN_PATH, dashboardLink, dashboardOpenRequest, lookupDaemon, openLinkForCommand, readDaemonState,
-  relaunchDaemon, sameSecret, type DaemonHealth, type DaemonLaunchOptions, type DaemonState, type DaemonTlsFiles, type LinkOpening, type NativeStatus,
+  relaunchDaemon, sameSecret, SESSION_LAUNCH_VARIABLE, type DaemonHealth, type DaemonLaunchOptions, type DaemonState, type DaemonTlsFiles, type LinkOpening, type NativeStatus,
 } from "../runtime/daemon-control.js";
 import { daemonExit } from "./daemon-exit.js";
 import type { TrayDaemon, TrayHandle, TrayRepository } from "./tray.js";
@@ -1938,6 +1938,15 @@ function reportStart(daemon: RerailDaemon, leftovers: LeftoverChildFolders): voi
 }
 
 /**
+ * The start's preparation waits for the daemon's first answer, so whatever started it is answered first. A session's
+ * hook that launched the daemon (`SESSION_LAUNCH_VARIABLE`) did so from `workspaceRoot`, the folder of that session.
+ */
+function preparePrograms(databasePath: string, workspaceRoot: string, answered: Promise<void>): () => void {
+  const launcher = (process.env[SESSION_LAUNCH_VARIABLE] ?? "") === "" ? undefined : workspaceRoot;
+  return watchPreparations(defaultRerailHome(), startup => startup ? prepareRequestedPrograms(databasePath, reportRulePacks, launcher) : prepareRequestedPrograms(databasePath), answered);
+}
+
+/**
  * Says in daemon.log which rule packs the daemon runs, and which it left out. Their rule files are read off the
  * daemon's thread (`withRuleFilesRead`), so it says so once those it has not read before are read, and the daemon
  * answers meanwhile. A pack whose files are still being read then is said to be so, not left out: it loads once read.
@@ -1994,8 +2003,7 @@ async function runRerailDaemon(argv: readonly string[], services: RerailDaemonSe
     ...optionalDaemonOptions(arguments_, tls),
   });
   reportStart(daemon, leftovers);
-  // The start's preparation waits for the daemon's first answer, so whatever started it is answered first.
-  const stopPreparing = watchPreparations(defaultRerailHome(), startup => prepareRequestedPrograms(databasePath, startup ? reportRulePacks : undefined), daemon.answered);
+  const stopPreparing = preparePrograms(databasePath, workspaceRoot, daemon.answered);
   let trayHandle: TrayHandle | undefined;
   const way = daemonExit({
     // The icon goes first, so it never offers a daemon that is closing.

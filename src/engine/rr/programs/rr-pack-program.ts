@@ -247,13 +247,34 @@ function inLine(home: string, key: string, program: LocalProgram, command: Comma
   const line: Line = { answer: Promise.resolve(false), waited: false, yields: false };
   // Only one child in this process spends the preparation budget for a home at a time.
   const before = [...builds.values()].map(other => other.answer);
-  line.answer = Promise.all(before).then(() => publish(home, key, program, command)).finally(() => {
+  line.answer = Promise.all(before).then(() => standBack(home, program)).then(() => publish(home, key, program, command)).finally(() => {
     builds.delete(key);
     if (builds.size === 0) preparing.delete(home);
   });
   builds.set(key, line);
   preparing.set(home, builds);
   return line.answer;
+}
+
+// not checkout-keyed: per Rerail home, one promise that settles once every warm-up this process's sessions began there
+// has ended (`holdBuilds`); one entry a home, kept while the process lives.
+const warming = new Map<string, Promise<unknown>>();
+
+/**
+ * A session's warm-up of its programs (`RerailLocalChecks.warm`): until it ends, failed or not, a small program's build
+ * in `home` that reaches the line's front does not start its child (`standBack`).
+ */
+export function holdBuilds(home: string, warmUp: Promise<unknown>): void {
+  warming.set(home, Promise.allSettled([warming.get(home), warmUp]));
+}
+
+/**
+ * Before a small program's build starts its child, the warm-ups going on in `home` end, so no worker compiles a program
+ * while this child compiles it too. No opening or edit waits for such a build (`largeProgram`): its worker compiles the
+ * program itself. A large one starts at once, as a session may wait for it.
+ */
+async function standBack(home: string, program: LocalProgram): Promise<void> {
+  if (!largeProgram(program.rules ?? [])) await warming.get(home);
 }
 
 /** A session's opening or edit waits for `program`'s build in the line: a child not started yet runs at the daemon's priority. */

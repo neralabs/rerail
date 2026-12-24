@@ -15,7 +15,7 @@ import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit
 import { asWritten, reportScope, type Gathered } from "./rr-edit-runs.js";
 import type { RrLocalOutcome, RrLocalPool } from "./rr-local-pool.js";
 import { defaultRerailHome } from "../storage/rerail-home.js";
-import { buildingOther, buildYields, checkGroups, groupProgram, largeProgram, localGroups, localProgram, prepareLocalProgram, useProgram, waitedFor, type LocalProgram } from "./programs/rr-pack-program.js";
+import { buildingOther, buildYields, checkGroups, groupProgram, holdBuilds, largeProgram, localGroups, localProgram, prepareLocalProgram, useProgram, waitedFor, type LocalProgram } from "./programs/rr-pack-program.js";
 import { preparationsEnded } from "./programs/rr-preparation-requests.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
 import { unchangedRules } from "./rr-rule-files.js";
@@ -198,8 +198,17 @@ export class RerailLocalChecks {
     // The opening waits for the program's build where an edit would (`#waits`): never for a small program, which its
     // worker compiles itself, nor behind another program's build.
     if (this.#waits(home, group, program)) await this.#waitFor(home, program, build);
-    // Measure every program for the first hook's wait, stored or not, so a quick pack's first edit is waited for in
-    // its own hook. A worker that finds no stored program prepares its own copy, which the edit then runs in.
+    // Held before the small build just asked for starts its child, which happens no sooner than the next microtask.
+    const warmed = this.#warmParts(home, group);
+    holdBuilds(home, warmed);
+    await warmed;
+  }
+
+  /**
+   * Measure every program for the first hook's wait, stored or not, so a quick pack's first edit is waited for in its
+   * own hook. A worker that finds no stored program prepares its own copy, which the edit then runs in.
+   */
+  async #warmParts(home: string, group: RerailRuleEntry[]): Promise<void> {
     for (const { key, rules } of checkGroups(home, group)) {
       if (this.#closed) return;
       const policyFingerprint = rrRunPolicyFingerprint(rules);

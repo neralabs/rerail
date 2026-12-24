@@ -46,11 +46,14 @@ function withDatabase(write: (database: RerailDatabase) => void): void {
   }
 }
 
-/** The start's "Preparing" lines, and the rule files of each program it asked the engine to prepare. */
-async function start(): Promise<{ lines: string[]; programs: string[][] }> {
+/**
+ * The start's "Preparing" lines, and the rule files of each program it asked the engine to prepare. `launcher`: the
+ * folder of the session whose hook launched the daemon.
+ */
+async function start(launcher?: string): Promise<{ lines: string[]; programs: string[][] }> {
   const child = vi.spyOn(childProcess, "runChild").mockResolvedValue({ status: "completed", value: true, wallMs: 1, peakRssBytes: 0 });
   const said = vi.spyOn(process.stderr, "write").mockReturnValue(true);
-  await prepareRequestedPrograms(join(home, "rerail.sqlite"), () => undefined);
+  await prepareRequestedPrograms(join(home, "rerail.sqlite"), () => undefined, launcher);
   const lines = said.mock.calls.map(([chunk]) => String(chunk)).filter(line => line.startsWith("Preparing"));
   const programs = child.mock.calls.map(([requestOf]) => {
     const request = requestOf("out");
@@ -74,6 +77,18 @@ it("prepares a started repository's program at start, with a setting that differ
     owner: { kind: "repository", repositoryKey }, folder: "", targetKind: "rule", targetId: "ruff-e722-bare-except", on: false, mode: null,
   }));
   expect(await start()).toEqual({ lines: [`Preparing pack rules for ${repo}…\n`], programs: [["bandit-b307-eval.rerail"]] });
+});
+
+it("leaves the small program of the checkout whose session launched the daemon to that session's opening", { timeout: PACK_RULE_TIMEOUT }, async () => {
+  const [launched, other] = [folder("launched"), folder("other")];
+  setUpTestRepository(launched, { packs: ["python"] });
+  setUpTestRepository(other, { packs: ["python"] });
+  mkdirSync(join(launched, "src"));
+  const { lines, programs } = await start(join(launched, "src"));
+  expect({ lines: lines.toSorted(), programs }).toEqual({
+    lines: [`Preparing pack rules for ${launched}…\n`, `Preparing pack rules for ${other}…\n`],
+    programs: [["bandit-b307-eval.rerail", "ruff-e722-bare-except.rerail"]],
+  });
 });
 
 it("starts the start's preparation only once the daemon has answered its first request", async () => {
