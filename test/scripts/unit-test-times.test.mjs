@@ -124,6 +124,7 @@ describe("unit-test-times", () => {
           ],
         });
       }
+      if (path.includes("event=pull_request")) return JSON.stringify({ workflow_runs: [] });
       if (path.endsWith("/101/jobs")) return jobsListing({ id: 1, name: "Unit tests (1/8)", conclusion: "success" });
       if (path.endsWith("/202/jobs")) return jobsListing({ id: 2, name: "Build", conclusion: "success" });
       if (path.endsWith("/201/jobs")) return jobsListing({ id: 3, name: "Unit tests (Windows, 1/16)", conclusion: "success" });
@@ -137,6 +138,26 @@ describe("unit-test-times", () => {
 
     const emptyGh = vi.fn((args) => (args[0].includes("/runs?") ? JSON.stringify({ workflow_runs: [] }) : ""));
     expect(() => main([], emptyGh)).toThrow(/gh workflow run ci\.yml --ref main/u);
+  });
+
+  it("reads the merge queue's runs whose tree reached main, beside main's own", () => {
+    const gh = vi.fn((args) => {
+      const path = args[0] === "--paginate" ? args[1] : args[0];
+      if (path.includes("event=pull_request")) {
+        return JSON.stringify({
+          workflow_runs: [
+            { id: 303, created_at: "2026-12-22T03:00:00Z", head_branch: "mergify/merge-queue/a", head_commit: { tree_id: "landed" } },
+            { id: 302, created_at: "2026-12-22T02:00:00Z", head_branch: "mergify/merge-queue/b", head_commit: { tree_id: "dropped" } },
+            { id: 301, created_at: "2026-12-22T01:00:00Z", head_branch: "a-pull-request", head_commit: { tree_id: "landed" } },
+          ],
+        });
+      }
+      if (path.includes("/runs?")) return JSON.stringify({ workflow_runs: [{ id: 101, created_at: "2026-12-20T01:00:00Z" }] });
+      if (path.startsWith("repos/{owner}/{repo}/commits?sha=main")) return JSON.stringify([{ commit: { tree: { sha: "landed" } } }]);
+      return jobsListing({ id: 1, name: "Unit tests (1/8)", conclusion: "success" });
+    });
+
+    expect(latestUnitRuns(3, gh).map(({ run }) => run)).toEqual(["303", "101"]);
   });
 
   it("knows the unit test jobs by name, and each one's platform and shard", () => {

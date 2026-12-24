@@ -5,7 +5,7 @@
 // step after the suite (the coverage gate, the hook integration test); its time is kept as `firstShardExtraMs`, scaled
 // to test-file time by how many files that shard's suite ran side by side. Files no longer in the checkout are left
 // out. Needs the GitHub CLI, signed in. With no run ids it reads main's latest successful CI runs that ran unit tests
-// (combining `workflow_dispatch` and `push`, newest first).
+// (combining `workflow_dispatch` and `push` on main and the merge queue's runs whose tree reached main, newest first).
 //   node scripts/generate/tests/unit-test-times.mjs [<run id>...]
 import { execFileSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
@@ -159,22 +159,36 @@ export function runJobs(run, gh = callGh) {
   });
 }
 
-function runsForEvent(event, count, gh) {
-  const runs = JSON.parse(gh([`repos/{owner}/{repo}/actions/workflows/ci.yml/runs?branch=main&event=${event}&status=success&per_page=${count}`]));
-  return (runs.workflow_runs ?? []).map((run) => ({ id: String(run.id), createdAt: run.created_at ?? "" }));
+function runsOf(query, gh) {
+  const runs = JSON.parse(gh([`repos/{owner}/{repo}/actions/workflows/ci.yml/runs?${query}&status=success`]));
+  return (runs.workflow_runs ?? []).map((run) => ({ id: String(run.id), createdAt: run.created_at ?? "", branch: run.head_branch ?? "", tree: run.head_commit?.tree_id }));
+}
+
+/** The branch prefix of the merge queue's draft pull requests (.mergify.yml), whose CI runs every unit test. */
+const QUEUE_BRANCH = "mergify/merge-queue/";
+
+/**
+ * The merge queue's successful runs whose tree reached main: the queue squashes each pull request onto main, so the
+ * commit it tested is not on main, but its tree is that of the commit that landed its batch. Since pushes to main
+ * run no unit tests (ci.yml's `main-warm-only`), these are main's newest test times.
+ */
+function queueRunsOnMain(count, gh) {
+  const queued = runsOf(`event=pull_request&actor=mergify%5Bbot%5D&per_page=${count}`, gh).filter((run) => run.branch.startsWith(QUEUE_BRANCH));
+  if (queued.length === 0) return [];
+  const trees = new Set(JSON.parse(gh(["repos/{owner}/{repo}/commits?sha=main&per_page=100"])).map((commit) => commit.commit?.tree?.sha));
+  return queued.filter((run) => trees.has(run.tree));
 }
 
 /**
- * Recent successful CI runs on main that actually ran unit test jobs, merging `workflow_dispatch` and `push` runs
- * sorted newest-first so warm-only `push: main` runs are skipped without letting stale dispatches beat newer full
- * pushes.
+ * Recent successful CI runs of main's code that actually ran unit test jobs, merging `workflow_dispatch` and `push`
+ * runs on main and the merge queue's runs whose tree reached main, sorted newest-first so warm-only `push: main` runs
+ * are skipped without letting stale dispatches beat newer full runs.
  */
 export function latestUnitRuns(count, gh = callGh) {
   const byId = new Map();
-  for (const event of ["workflow_dispatch", "push"]) {
-    for (const run of runsForEvent(event, count * 2, gh)) {
-      if (!byId.has(run.id)) byId.set(run.id, run);
-    }
+  const main = ["workflow_dispatch", "push"].flatMap((event) => runsOf(`branch=main&event=${event}&per_page=${count * 2}`, gh));
+  for (const run of [...main, ...queueRunsOnMain(count * 4, gh)]) {
+    if (!byId.has(run.id)) byId.set(run.id, run);
   }
   const candidates = [...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || Number(b.id) - Number(a.id));
   const matched = [];
