@@ -85,7 +85,7 @@ it("stops a missing image's preparation and the file's check at the one deadline
   }
 });
 
-it("prepares a private batch only on the first edit of its dialect and scope", async () => {
+it("prepares a private batch only on the first edit of its dialect and scope, and only from a sample in no folder", async () => {
   const fake = worker();
   const { child } = fake.start();
   const send = child.send;
@@ -97,13 +97,15 @@ it("prepares a private batch only on the first edit of its dialect and scope", a
     return send(message);
   };
   const session = new RrSession(localWorkerBudgets(), undefined, { start: fake.start, removeOutput: async () => undefined });
-  const rule = (path: string, include: string[]) => ({ files: [], config: null, documents: [{ path, language: "typescript", scope: { include, exclude: [], text: [] } }] });
-  const programRules = [rule("all", []), rule("tests", ["**/*.test.ts"])];
+  const rule = (path: string, include: string[], exclude: string[] = []) => ({ files: [], config: null, documents: [{ path, language: "typescript", scope: { include, exclude, text: [] } }] });
+  const programRules = [rule("all", []), rule("tests", ["**/*.test.ts"]), rule("sources", [], ["**/test/**"])];
   const key = "a".repeat(64);
   try {
-    for (const [index, path] of ["first.js", "next.js", "source.ts", "source.test.ts"].entries()) {
+    // Only a file under test/ selects the batch without "sources", and no file in no folder does: the child refuses a
+    // sample in a folder, which would fail that edit's check, so the edit sends none.
+    for (const [index, path] of ["first.js", "next.js", "source.ts", "source.test.ts", "test/source.ts"].entries()) {
       const programKey = index === 0 ? key : { resident: key };
-      await session.run("repo", { policies: ["all", "tests"], programRules, programKey, inputFiles: [path] }, 60_000);
+      await session.run("repo", { policies: ["all", "tests", "sources"], programRules, programKey, inputFiles: [path] }, 60_000);
     }
     expect(samples).toEqual([["x.js"], ["x.ts"], ["x.test.ts"]]);
   } finally {

@@ -22,7 +22,8 @@ import { RrSession } from "../../../src/engine/rr/rr-session.js";
 import { addPackSpecs } from "../../../src/setup/index.js";
 import { PACK_RULE_TIMEOUT } from "../../support/engine/pack-rerail-rule.js";
 import type { RrSessionRequest } from "../../../src/engine/rr/rr-messages.js";
-import { installPack, linkingPackStore, pythonPackOf } from "../../support/installed-packs.js";
+import { linkingPackStore, pythonPackOf } from "../../support/installed-packs.js";
+import { repositoryPath } from "../../support/oracles.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 import { setUpTestRepository } from "../../support/repository-rules.js";
 
@@ -255,20 +256,24 @@ it("prepares the program when rules import turns a Ruff rule off, and the first 
   }
 });
 
-it("reads the four JavaScript packs at their defaults without preparing a program on the first edit", { timeout: PACK_RULE_TIMEOUT }, async () => {
-  const jsHome = mkdtempSync(join(home, "js-"));
-  vi.stubEnv("RERAIL_HOME", jsHome);
-  const packs = ["javascript", "typescript", "react", "node"];
-  for (const id of packs) installPack(id);
-  const root = mkdtempSync(join(jsHome, "checkout-"));
-  setUpTestRepository(root, { packs });
+it("reads a stored program of TypeScript-language rules on the first edit of a JavaScript file", { timeout: PACK_RULE_TIMEOUT }, async () => {
+  const root = mkdtempSync(join(home, "dialects-"));
+  const own = join(root, ".rerail", "rules");
+  mkdirSync(own, { recursive: true });
+  // The shipped rule reads every TypeScript and JavaScript suffix, so its engine prepares a program for each dialect;
+  // its copy reads JavaScript files alone, so the edit's programs are ones only a JavaScript sample prepares.
+  const rule = readFileSync(repositoryPath("packs", "javascript", "rules", "eslint-no-debugger.rerail"), "utf8");
+  const ids = ["own-debugger", "own-debugger-js"];
+  writeFileSync(join(own, `${ids[0]}.rerail`), rule.replace("eslint-no-debugger", ids[0]!));
+  writeFileSync(join(own, `${ids[1]}.rerail`), rule.replace("eslint-no-debugger", ids[1]!).replace(/^\.scope include .*$/mu, `.scope include "**/*.js"`));
+  setUpTestRepository(root, {});
   const catalogs = new CheckoutCatalogs();
   const { pool, asked, folders, prepared } = workers();
-  const { runs, edit } = checkout(root, catalogs, pool, true, ["eslint-no-debugger"]);
+  const { runs, edit } = checkout(root, catalogs, pool, true, ids);
   try {
-    await storeOpening(jsHome, root, catalogs);
+    await storeOpening(home, root, catalogs);
     await openBeforeEdit(runs, pool);
-    expect(await edit("bad.js", "debugger;\n")).toContain("eslint-no-debugger");
+    expect(await edit("bad.js", "debugger;\n")).toEqual(ids);
     expectStoredRead(asked(), folders, prepared());
   } finally {
     await runs.close();
