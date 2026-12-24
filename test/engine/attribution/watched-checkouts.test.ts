@@ -8,7 +8,7 @@ import type * as FsPromises from "node:fs/promises";
 import { opendir, readFile, writeFile } from "node:fs/promises";
 import { join, sep } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BREAKS, CLEAN, type Scene, type SceneOptions, scene } from "./support/attribution-scene.js";
+import { BREAKS, CLEAN, type Scene, type SceneOptions, type SceneSession, scene } from "./support/attribution-scene.js";
 import { after } from "./support/slices.js";
 import { sessionDirectory } from "../../../src/runtime/index.js";
 
@@ -17,10 +17,66 @@ vi.mock("node:fs/promises", async importOriginal => {
   return { ...actual, opendir: vi.fn(actual.opendir) };
 });
 
+const listFolder = (await vi.importActual<typeof FsPromises>("node:fs/promises")).opendir;
+
+function atOrUnder(root: string, folder: string): boolean {
+  return folder === root || folder.startsWith(`${root}${sep}`);
+}
+
 /** The folders at or under `root` the engine listed since the last `mockClear`. */
 function listedUnder(root: string): string[] {
-  return vi.mocked(opendir).mock.calls.map(([folder]) => String(folder)).filter(folder => folder === root || folder.startsWith(`${root}${sep}`));
+  return vi.mocked(opendir).mock.calls.map(([folder]) => String(folder)).filter(folder => atOrUnder(root, folder));
 }
+
+/**
+ * Runs `during` while the read that `reading` begins is held at its first listing at or under `root`: past the span in
+ * which a boundary's ask shares that read (`wholePreparing`). The read goes on once `during` has settled.
+ */
+async function whileListing<T>(root: string, reading: () => Promise<unknown>, during: () => Promise<T>): Promise<T> {
+  const listing = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  vi.mocked(opendir).mockImplementation(async (folder, options) => {
+    if (atOrUnder(root, String(folder))) {
+      listing.resolve();
+      await released.promise;
+    }
+    return await listFolder(folder, options);
+  });
+  const read = reading();
+  try {
+    await listing.promise;
+    return await during();
+  } finally {
+    released.resolve();
+    vi.mocked(opendir).mockImplementation(listFolder);
+    await read;
+  }
+}
+
+/**
+ * Two rounds of a call of each session, then the end of their turns, each of which asks for a whole read of the
+ * checkout. The first round's turns end at once: where the watch follows the folders a read found (Linux), its call
+ * results read the checkout whole once more, and its turns' end finds nothing left to read. In the second, the turn
+ * end of `first` begins a read, and the turns of `later` end while it lists the checkout: they ask, together, for the
+ * read after it. What is listed is counted from the second round's turn ends.
+ */
+async function turnsEndWhileOneLists(s: Scene, first: SceneSession, later: readonly SceneSession[]): Promise<void> {
+  const sessions = [first, ...later];
+  const calls = async (): Promise<void> => {
+    await Promise.all(sessions.map(session => session.run("ls", async () => undefined)));
+    await s.settle();
+    vi.mocked(opendir).mockClear();
+  };
+  await calls();
+  await Promise.all(sessions.map(session => session.turnEnd()));
+  await s.settle();
+  await calls();
+  await whileListing(s.main, () => first.turnEnd(), () => Promise.all(later.map(session => session.turnEnd())));
+  await s.settle();
+}
+
+/** What the second round of `turnsEndWhileOneLists` lists of a folder its reads list once each. */
+const TWO_READS = "listed by the read the first turn end began and by one read the two later turn ends share";
 
 let open: Scene | undefined;
 afterEach(async () => {
@@ -89,30 +145,21 @@ describe("the checkouts the engine watches", () => {
   });
 
   after("oneReader")("are read by one reader, however many sessions work in them", { timeout: 60_000 }, async () => {
-    const s = await opened();
+    // A turn end answers once its ask is made, so the later ones answer while the first one's read is held.
+    const s = await opened({ discoveryWaitMs: 0 });
     const a = await s.session("a", s.main);
     const src = join(s.main, "src");
     // The first turn's end reads the checkout whole once more where the watch follows the folders a read found (Linux).
     await a.turnEnd();
     await s.settle();
     vi.mocked(opendir).mockClear();
-    // A second session takes the checkout as it was last read: its start lists nothing.
+    // Two more sessions take the checkout as it was last read: their start lists nothing.
     const b = await s.session("b", s.main, { firstTurn: false });
+    const c = await s.session("c", s.main, { firstTurn: false });
     await s.settle();
-    expect(listedUnder(src)).toEqual([]);
-    // A call of each session makes its turn's end read the checkout whole; two turns that end together are one read.
-    const round = async (): Promise<void> => {
-      await Promise.all([a.run("ls", async () => undefined), b.run("ls", async () => undefined)]);
-      await s.settle();
-      vi.mocked(opendir).mockClear();
-      await Promise.all([a.turnEnd(), b.turnEnd()]);
-      await s.settle();
-    };
-    // Measured from the second round: where the watch follows the folders a read found (Linux), the first round's call
-    // results read the checkout whole once more, and its turns' end finds nothing left to read.
-    await round();
-    await round();
-    expect(listedUnder(src)).toHaveLength(1);
+    expect(listedUnder(src), "listed by the start of a session that joins the checkout's reader").toEqual([]);
+    await turnsEndWhileOneLists(s, a, [b, c]);
+    expect(listedUnder(src), TWO_READS).toHaveLength(2);
   });
 
   it("after a restart, keep a shell write in a session's checkout its own at its next call", { timeout: 90_000 }, async () => {
@@ -160,23 +207,17 @@ describe("the checkouts the engine watches", () => {
     expect(s.watched()).toEqual([s.worktrees[0]]);
   });
 
-  // A session opened in a folder of a checkout another session reads joins the checkout's reader: the folder is read
-  // once, and what the session's command writes there is its own, audited once.
+  // Sessions opened in a folder of a checkout another session reads join the checkout's reader: one read of the folder
+  // serves them all, and what a session's command writes there is its own, audited once.
   after("oneReader")("are read by one reader for a session opened in a folder inside a checkout another session reads", { timeout: 90_000 }, async () => {
-    const s = await opened();
+    // A turn end answers once its ask is made, so the later ones answer while the first one's read is held.
+    const s = await opened({ discoveryWaitMs: 0 });
     const a = await s.session("a", s.main);
     const src = join(s.main, "src");
     const b = await s.session("b", src);
-    const round = async (): Promise<void> => {
-      await Promise.all([a.run("ls", async () => undefined), b.run("ls", async () => undefined)]);
-      await s.settle();
-      vi.mocked(opendir).mockClear();
-      await Promise.all([a.turnEnd(), b.turnEnd()]);
-      await s.settle();
-    };
-    await round();
-    await round();
-    expect(listedUnder(src)).toHaveLength(1);
+    const c = await s.session("c", src);
+    await turnsEndWhileOneLists(s, a, [b, c]);
+    expect(listedUnder(src), TWO_READS).toHaveLength(2);
     const file = join(src, "made.py");
     const told = await b.run("python3 gen.py", () => writeFile(file, BREAKS), { touches: file });
     expect([...told.steers, ...(await b.next()).steers]).toHaveLength(1);
