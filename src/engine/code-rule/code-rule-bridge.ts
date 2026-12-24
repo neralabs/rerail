@@ -856,7 +856,7 @@ interface WorktreeTake {
   readonly snapshots: ReadonlyMap<string, WorktreeSnapshot>;
   /**
    * Sources the take leaves to the next walk, each with what the session saw of it before: one the session could not
-   * read now, and one it never saw and found gone.
+   * read now, one it never saw and found gone, and one a shell command of the session may still be writing.
    */
   readonly views: ReadonlyMap<string, ObservedSource | undefined>;
 }
@@ -968,6 +968,16 @@ function takeReread(path: string, read: Source | "gone" | "unread", walk: WalkSt
   else scan.sources.delete(path);
   if (read === "unread") kept.set(path, walk.previous.get(path));
   else if (read === "gone" && !walk.previous.has(path)) kept.set(path, undefined);
+}
+
+/**
+ * Whether a shell command still running as `walk` began, or one that ended since, began by the time a source the
+ * session saw before last changed (at any time, for a source with no stamp), `commandSince` being when the earliest
+ * such command began: it may have been part way through writing the source as the walk read it (`#toolChanges`).
+ */
+function commandWriting(commandSince: number | undefined, walk: WalkStart): (path: string, current: Source | undefined) => boolean {
+  return (path, current) => commandSince !== undefined && walk.previous.has(path)
+    && (current?.modifiedAt === undefined || commandSince <= current.modifiedAt);
 }
 
 /** `read`, a file changed again since a walk found it as `found`, stamped as the walk found it: what was written since was written later still. */
@@ -5126,12 +5136,18 @@ export class CodeRuleBridge {
 
   /**
    * Rereads each source of `scan` the walk kept no text of (`#textMissing`) as the session reads it now (`takeReread`).
-   * Returns false once the discovery is abandoned.
+   * One a shell command of the session may still be writing (`commandWriting`) goes into `kept` unread, with what the
+   * session saw of it: the take would leave it to the next walk whatever a read found (`#toolChanges`), and the read
+   * would cost two owner lookups on the daemon's thread at every walk the command spans. Returns false once the
+   * discovery is abandoned.
    */
   async #rereadMissingTexts(discovery: SourceDiscovery, walk: WalkStart, scan: SourceScan, kept: Map<string, ObservedSource | undefined>): Promise<boolean> {
+    const written = commandWriting(discovery.toolCalls.commandSince(walk.callsEnded), walk);
     for (const [path, after] of scan.sources) {
       if (this.#abandoned(discovery)) return false;
-      if (this.#textMissing(discovery, walk, after)) takeReread(path, await this.#reread(discovery, after), walk, scan, kept);
+      if (!this.#textMissing(discovery, walk, after)) continue;
+      if (written(path, after)) kept.set(path, walk.previous.get(path));
+      else takeReread(path, await this.#reread(discovery, after), walk, scan, kept);
     }
     return true;
   }
@@ -5754,12 +5770,9 @@ export class CodeRuleBridge {
    */
   #toolChanges(discovery: SourceDiscovery, walk: WalkStart): (path: string, current: Source | undefined) => boolean {
     const pendingPaths = this.#pendingPaths();
-    const commandSince = discovery.toolCalls.commandSince(walk.callsEnded);
-    const commandWriting = (current: Source | undefined) =>
-      commandSince !== undefined && (current?.modifiedAt === undefined || commandSince <= current.modifiedAt);
+    const written = commandWriting(discovery.toolCalls.commandSince(walk.callsEnded), walk);
     return (path, current) => discovery.versions.get(path) !== walk.versions.get(path) || pendingPaths.has(path)
-      || discovery.rewinding.has(path)
-      || (walk.previous.has(path) && commandWriting(current));
+      || discovery.rewinding.has(path) || written(path, current);
   }
 
   /** The paths a tool call in progress has captured: its finish, not a walk, reports them (a rollback's are `rewinding`). */
