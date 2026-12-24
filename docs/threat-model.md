@@ -507,6 +507,12 @@ Rerail's files are private to the person's OS user: folders 0700, files 0600 (ex
   in `rr/` in the home, 0700, and the child runs with umask `077`, so what it and the engine write there is 0600
   (`childFolder` in `src/engine/rr/rr-child-process.ts`, `src/engine/rr/rr-child.ts`). A folder is named for the
   process that made it; one a killed process left is removed at the next daemon start and by `rerail scrub` (T6).
+- Compiled `.rerail` programs, which worker engines open instead of compiling the rules themselves, are kept in
+  `rr-programs/` in the home, 0700 with files 0600: any process of the person can write there, and Rerail publishes a
+  program only from a preparation that holds the home's `rr-programs` lock; before a worker opens one, it copies the
+  store into its own folder, refusing links, more than 16,384 entries or more than 512 MiB, and compares the copy's
+  SHA-256 with the digest sealed beside it, compiling its own program when they differ, so the check catches a damaged
+  or partial store but not one rewritten together with its digest (`src/engine/rr/programs/rr-program-image.ts`).
 - Windows ignores modes. A Rerail home or `.rerail\sessions` folder made outside the profile folder, whose ACL would
   let every local user read it, gets a protected ACL granting the person, SYSTEM and Administrators alone, which
   everything written in it inherits; a home an earlier release made gets it at the next daemon launch, and a

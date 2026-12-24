@@ -8,7 +8,8 @@ import type { RerailRuleEntry } from "../../../../src/engine/code-rule/code-rule
 import * as fileLock from "../../../../src/engine/native/file-lock.js";
 import * as childProcess from "../../../../src/engine/rr/rr-child-process.js";
 import { READING_IN_BACKGROUND } from "../../../../src/engine/rr/rr-rule-reads.js";
-import { checkGroups, localGroups, localProgram, prepareInstalledPacks, prepareLocalProgram, programKey, usedPrograms, useProgram, waitedFor } from "../../../../src/engine/rr/programs/rr-pack-program.js";
+import { OPEN_WAIT_MS, rrBudgets } from "../../../../src/engine/rr/rr-budgets.js";
+import { checkGroups, localGroups, localProgram, prepareInstalledPacks, prepareLocalProgram, preparationWaitMs, programKey, usedPrograms, useProgram, waitedFor } from "../../../../src/engine/rr/programs/rr-pack-program.js";
 import { publishImage, restoreImage, sealImage, type ImageOwner } from "../../../../src/engine/rr/programs/rr-program-image.js";
 import { RerailLocalChecks, type RerailLocalChecksHost } from "../../../../src/engine/rr/rr-local-checks.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
@@ -141,9 +142,9 @@ const unprepared = (home: string) => `rerail: the python pack's rules are not pr
   join(home, "rr-programs")} for all of 10 minutes. The next session that opens prepares them.\n`;
 
 it.each([
-  { lock: "fails", command: undefined, error: () => new Error("no space left on device"), waits: [5_000], said: [failed] },
-  { lock: "is held by another process", command: undefined, error: preparedElsewhere, waits: [5_000, 5_000], said: [] },
-  { lock: "is held past installation's wait", command: { pack: "python" }, error: preparedElsewhere, waits: [600_000, 600_000], said: [unprepared, unprepared] },
+  { lock: "fails", command: undefined, error: () => new Error("no space left on device"), waits: [OPEN_WAIT_MS], said: [failed] },
+  { lock: "is held by another process", command: undefined, error: preparedElsewhere, waits: [OPEN_WAIT_MS, OPEN_WAIT_MS], said: [] },
+  { lock: "is held past installation's wait", command: { pack: "python" }, error: preparedElsewhere, waits: [preparationWaitMs(), preparationWaitMs()], said: [unprepared, unprepared] },
 ])("prepares a program again at the next call only when its lock $lock or its rules change", async ({ command, error, waits, said }) => {
   const home = mkdtempSync(join(tmpdir(), "rr-unprepared-"));
   vi.spyOn(checks, "engineBuild").mockReturnValue("engine");
@@ -200,7 +201,7 @@ it.each<[string, (home: string) => Promise<unknown>, boolean]>([
   const child = vi.spyOn(childProcess, "runChild").mockResolvedValue({ status: "completed", value: true, wallMs: 1, peakRssBytes: 0 });
   try {
     await ask(home);
-    expect(child.mock.calls.map(([, options]) => [options.budgets?.deadlineMs, options.budgets?.givesWay])).toEqual([[10 * 60_000, givesWay]]);
+    expect(child.mock.calls.map(([, options]) => [options.budgets?.deadlineMs, options.budgets?.givesWay])).toEqual([[rrBudgets(undefined, {}).deadlineMs, givesWay]]);
   } finally {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();

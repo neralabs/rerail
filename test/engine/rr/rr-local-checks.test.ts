@@ -132,6 +132,7 @@ describe("RerailLocalChecks", () => {
   it.each<[string, (local: RerailLocalChecks) => Promise<void>, string[], number]>([
     ["an edit's check of a large program", local => local.check([{ path: "a.ts", language: "typescript", generatedText: "const x = 1;\n", previousText: "" }], 1, "ai-output", "steer", "session"), ["a.ts"], 128],
     ["a session's opening with one rule on", local => local.warm(), [], 1],
+    ["a session's opening of a large program", local => local.warm(), [], 128],
   ])("ends at once while the daemon prepares another program, its own program left in line: %s", async (_name, act, files, size) => {
     vi.mocked(programs.prepareLocalProgram).mockRestore();
     const root = tempDir("rr-local-line-");

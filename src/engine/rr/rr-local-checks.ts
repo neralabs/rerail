@@ -195,8 +195,8 @@ export class RerailLocalChecks {
     const home = defaultRerailHome();
     this.#programs.push(useProgram(home, program));
     const build = this.#prepare(home, program);
-    // A small program's worker compiles it itself, so the opening waits for no preparation of it, nor for the line of
-    // other packs' preparations its own stands in.
+    // The opening waits for the program's build where an edit would (`#waits`): never for a small program, which its
+    // worker compiles itself, nor behind another program's build.
     if (this.#waits(home, group, program)) await this.#waitFor(home, program, build);
     // Measure every program for the first hook's wait, stored or not, so a quick pack's first edit is waited for in
     // its own hook. A worker that finds no stored program prepares its own copy, which the edit then runs in.
@@ -274,23 +274,23 @@ export class RerailLocalChecks {
 
   /**
    * The shared build of `group`'s program (`prepareLocalProgram`: joined where it runs, started where the line is
-   * empty), for an edit to wait for. Behind another program's build the edit does not wait, as the daemon prepares one
-   * program at a time: its own build stays in line for later sessions, and its worker prepares a copy now. Nor where
-   * it does not wait for the program's own build (`#waits`).
+   * empty), for an edit to wait for where it waits (`#waits`).
    */
   #shared(home: string, group: readonly RerailRuleEntry[]): Promise<boolean> | undefined {
     const program = groupProgram(this.#host.workspaceRoot, group);
     const build = this.#prepare(home, program);
-    return buildingOther(home, program) || !this.#waits(home, group, program) ? undefined : this.#waitFor(home, program, build);
+    return this.#waits(home, group, program) ? this.#waitFor(home, program, build) : undefined;
   }
 
   /**
-   * Whether an opening or an edit waits for `group`'s shared build: not for a small program (`largeProgram`), which its
-   * worker compiles itself, nor one workers hold (`#held`), nor a build whose child gives way (`buildYields`), which its
-   * worker beats by preparing its own copy at the daemon's priority.
+   * Whether an opening or an edit waits for `group`'s shared build. Not behind another program's build
+   * (`buildingOther`), as the daemon prepares one program at a time: its own build stays in line for later sessions,
+   * and its worker prepares a copy now. Nor for a small program (`largeProgram`), which its worker compiles itself, nor
+   * one workers hold (`#held`), nor a build whose child gives way (`buildYields`), which its worker beats by preparing
+   * its own copy at the daemon's priority.
    */
   #waits(home: string, group: readonly RerailRuleEntry[], program: LocalProgram): boolean {
-    return largeProgram(group) && !this.#held(home, group) && !buildYields(home, program);
+    return !buildingOther(home, program) && largeProgram(group) && !this.#held(home, group) && !buildYields(home, program);
   }
 
   /**
