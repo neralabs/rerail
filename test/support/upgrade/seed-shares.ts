@@ -1,8 +1,8 @@
 /**
  * How `rerail migrate`'s seeded properties (`migrate-properties.ts`) share their seeds between the files of
  * test/upgrade/ that run them. Vitest runs one file's cases one after another on one worker, so each property's seeds
- * are spread over files that CI's shards run side by side; `seed-shares.test.ts` checks that the files together run
- * every seed once.
+ * are spread over files that CI's shards run side by side; `seed-shares.test.ts` checks that the files exist and
+ * that their shares hold every seed once.
  */
 import { basename } from "node:path";
 import { fileURLToPath } from "node:url";
