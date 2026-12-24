@@ -469,7 +469,7 @@ describe("rule settings: suppressions and config", () => {
     }
   });
 
-  it("prepares every checkout of the repository for a repository setting written through one of them", async () => {
+  it.each<[string, (other: string) => string[]]>([["repository", other => [checkout, other].sort()], ["checkout", () => [checkout]]])("prepares the checkouts a %s setting written through one checkout changes", async (owner, prepared) => {
     const other = join(root, "app-2");
     mkdirSync(other);
     execFileSync("git", ["init", "-q", "-b", "main"], { cwd: other, stdio: "ignore" });
@@ -478,8 +478,8 @@ describe("rule settings: suppressions and config", () => {
     const asked: (string | undefined)[] = [];
     const request = onPreparationRequest(folder => asked.push(folder));
     try {
-      const answer = await put("/api/repository/settings", { checkout, owner: "repository", targets: [{ kind: "rule", id: RULE }], on: false });
-      expect([answer.status, asked.sort()]).toEqual([200, [checkout, other].sort()]);
+      const answer = await put("/api/repository/settings", { checkout, owner, targets: [{ kind: "rule", id: RULE }], on: false });
+      expect([answer.status, asked.sort()]).toEqual([200, prepared(other)]);
     } finally {
       request.mockRestore();
     }

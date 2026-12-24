@@ -117,17 +117,13 @@ function stoppedStatus(outcome: RrStopped, failures: readonly AuditFailure[], su
   return gap && failures.every(isCoverageGap) ? "completed" : "failed";
 }
 
-/**
- * `file`'s violations among `found`: those of a rule `file.owed` names in the lines since that rule's own preimage,
- * the others' in the lines since `file.base`.
- */
+/** `file`'s violations among `found`: in the lines since `file.base`, and a rule `file.owed` names in those since its own. */
 function fileViolations(file: LocalFile, found: readonly CodeRuleViolation[]): CodeRuleViolation[] {
-  const owed = file.owed ?? new Map<string, ReportBase>();
-  const reported = new Set(editViolations(reportScope(file), file.edit, found.filter(violation => !owed.has(violation.ruleId)), file.base));
-  for (const [ruleId, base] of owed) {
+  const reported = new Set(editViolations(reportScope(file), file.edit, found, file.base));
+  for (const [ruleId, base] of file.owed ?? []) {
     for (const violation of editViolations(reportScope(file), file.edit, found.filter(item => item.ruleId === ruleId), base)) reported.add(violation);
   }
-  return found.filter(violation => reported.has(violation));
+  return [...reported];
 }
 
 /**

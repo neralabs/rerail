@@ -286,19 +286,22 @@ it.each<[string, (home: string) => Promise<unknown>, boolean]>([
   }
 });
 
-// A child that gave way under load may finish at the daemon's priority; one that ran at it would stop again.
-it.each<[string, (home: string) => Promise<unknown>, number]>([
-  ["gave way, and is prepared again at the next call", home => prepareLocalProgram(home, large, {}), 2],
-  ["ran at the daemon's priority, and stays refused", async home => {
-    const build = prepareLocalProgram(home, large, {});
-    waitedFor(home, large);
-    await build;
-  }, 1],
-])("a program whose child was stopped at its deadline %s", async (_name, ask, children) => {
+// A child that gave way under load may finish at the daemon's priority; one that ran at it, or ran out of memory, would
+// stop again.
+const waitedBuild = async (home: string): Promise<void> => {
+  const build = prepareLocalProgram(home, large, {});
+  waitedFor(home, large);
+  await build;
+};
+it.each<[string, childProcess.RrKillReason, (home: string) => Promise<unknown>, number]>([
+  ["at its deadline gave way, and is prepared again at the next call", "deadline", home => prepareLocalProgram(home, large, {}), 2],
+  ["at its deadline ran at the daemon's priority, and stays refused", "deadline", waitedBuild, 1],
+  ["at its memory bound gave way, and stays refused", "memory", home => prepareLocalProgram(home, large, {}), 1],
+])("a program whose child was stopped %s", async (_name, reason, ask, children) => {
   const home = mkdtempSync(join(tmpdir(), "rr-stopped-"));
   vi.spyOn(checks, "engineBuild").mockReturnValue("engine");
   vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-  const child = vi.spyOn(childProcess, "runChild").mockResolvedValue({ status: "killed", reason: "deadline", wallMs: 1, peakRssBytes: 0 });
+  const child = vi.spyOn(childProcess, "runChild").mockResolvedValue({ status: "killed", reason, wallMs: 1, peakRssBytes: 0 });
   try {
     await ask(home);
     expect([await prepareLocalProgram(home, large, {}), child.mock.calls.length]).toEqual([false, children]);

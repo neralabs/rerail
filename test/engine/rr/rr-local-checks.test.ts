@@ -747,12 +747,12 @@ describe("RerailLocalChecks", () => {
     ]]]);
   });
 
-  // A part of an edit's check stops while the other completes: the other's finding is steered at once, and the next check
-  // of the file reports the stopped part's finding in the first edit's line, not the other's again.
+  // A part of an edit's check stops while the other completes, at two edits: the other's finding is steered at once,
+  // and the first check the part completes reports its finding in the first edit's line, not the other's again.
   it.each<[string, RrLocalOutcome]>([
     ["killed", { status: "killed", reason: "deadline", wallMs: 9_000, peakRssBytes: 1, budgets: localWorkerBudgets() }],
     ["waited", { status: "waited", waitedMs: 1_000, waitMs: 1_000, behind: 1 }],
-  ])("reports the lines of an edit whose other part was %s at the file's next check", async (_name, stoppedOutcome) => {
+  ])("reports the lines of edits whose other part was %s at the file's next completed check", async (_name, stoppedOutcome) => {
     const root = tempDir("rr-local-stopped-");
     const ruleDir = tempDir("rr-local-stopped-rules-");
     const own = makeRule(ruleDir, "own-ts", ["**/*.ts"], "typescript");
@@ -764,7 +764,7 @@ describe("RerailLocalChecks", () => {
     const pool = {
       run: async ({ policies }: RrLocalRequest): Promise<RrLocalOutcome> => {
         const policy = policies.includes(small.documents[0]!.path) ? "small-ts" : "own-ts";
-        if (policy === "small-ts" && ++smallRuns === 1) return stoppedOutcome;
+        if (policy === "small-ts" && ++smallRuns < 3) return stoppedOutcome;
         return { status: "completed", files: 1, wallMs: 10, peakRssBytes: 1, failures: [], findings: [finding(policy)] };
       },
     } as unknown as RrLocalPool;
@@ -775,12 +775,16 @@ describe("RerailLocalChecks", () => {
       steerTarget: { sessionId: "s1", delivery: { requestSteer: async (_s, _d, _c, metadata) => { steered.push(metadata?.ruleIds); } }, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
       nestedCheckouts: () => [], pool,
     });
-    writeFileSync(join(root, "a.ts"), "const bad = 1;\n");
-    await checks.check([{ path: "a.ts", language: "typescript", generatedText: "const bad = 1;\n", previousText: "" }], 1, "ai-output", "steer", "session");
+    const texts = ["", "const bad = 1;\n", "const bad = 1;\nconst ok = 2;\n", "const bad = 1;\nconst ok = 2;\nconst ok = 3;\n"];
+    const edit = async (revision: number): Promise<void> => {
+      writeFileSync(join(root, "a.ts"), texts[revision]!);
+      await checks.check([{ path: "a.ts", language: "typescript", generatedText: texts[revision]!, previousText: texts[revision - 1]! }], revision, "ai-output", "steer", "session");
+    };
+    await edit(1);
     // No run took the stopped part's time: the checkout's last check is not one a hook may wait for.
     expect([steered, checks.quickWithin(1_000_000)]).toEqual([[["own-ts"]], false]);
-    writeFileSync(join(root, "a.ts"), "const bad = 1;\nconst ok = 2;\n");
-    await checks.check([{ path: "a.ts", language: "typescript", generatedText: "const bad = 1;\nconst ok = 2;\n", previousText: "const bad = 1;\n" }], 2, "ai-output", "steer", "session");
+    await edit(2);
+    await edit(3);
     expect(steered).toEqual([["own-ts"], ["small-ts"]]);
   });
 
