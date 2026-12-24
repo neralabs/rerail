@@ -15,7 +15,7 @@ import { Worker } from "node:worker_threads";
 import { loadNativeBinding, type NativeRrSession, type RrRunRequest, type RrRunResult } from "../native/native.js";
 import { SENSITIVE_FILE_NAMES, SENSITIVE_FOLDER_NAMES } from "../path-boundary.js";
 import { defaultRerailHome } from "../storage/rerail-home.js";
-import type { RrChildRequest, RrChildResult, RrMemoryReport, RrSessionAnswer, RrSessionRequest } from "./rr-messages.js";
+import { isSampleName, type RrChildRequest, type RrChildResult, type RrMemoryReport, type RrSessionAnswer, type RrSessionRequest } from "./rr-messages.js";
 
 /** How often the child reports its resident memory: often enough that a run growing by gigabytes a second is caught. */
 const MEMORY_REPORT_MS = 200;
@@ -51,7 +51,7 @@ async function prime(session: NativeRrSession, request: Pick<RrRunRequest, "poli
   };
   const empty = await run([], 0);
   for (const [index, name] of samples.entries()) {
-    if (!/^x(?:\.[a-z0-9_-]+)+$/iu.test(name)) throw new Error("Invalid preparation file name");
+    if (!isSampleName(name)) throw new Error("Invalid preparation file name");
     writeFileSync(join(root, name), "", { flag: "wx" });
     const result = await run([name], index + 1);
     if (result.failures.length > 0) return result;

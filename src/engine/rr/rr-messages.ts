@@ -6,6 +6,11 @@ export type RrChildRequest =
   | { kind: "run"; run: RrRunRequest }
   | ({ kind: "prepare"; samples: readonly string[] } & Pick<RrRunRequest, "policies" | "options" | "out">);
 
+/** Whether `name` names a preparation's sample: `x` and its suffixes (`x.test.ts`), a file's name and never a path. */
+export function isSampleName(name: string): boolean {
+  return /^x(?:\.[a-z0-9_-]+)+$/iu.test(name);
+}
+
 /** What the child answers, in the result file: the addon's answer, parsed, or the error it threw; and its peak resident memory. */
 export type RrChildResult = ({ ok: true; value: unknown } | { ok: false; message: string }) & { peakRssBytes: number };
 

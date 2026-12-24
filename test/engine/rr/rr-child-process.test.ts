@@ -3,9 +3,11 @@
  * user's alone, or in the system's temporary folder where there is no home this process may write; and removed once
  * their owner is gone, a process killed outright included.
  */
+import { createHook } from "node:async_hooks";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { constants, getPriority, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -200,16 +202,19 @@ describe("a .rerail child that gives way", () => {
     return pidFile;
   }
 
-  /** What `during` holds beyond `before`, by type, sorted. */
-  function added(before: readonly string[], during: readonly string[]): string[] {
-    const left = [...before];
-    const extra: string[] = [];
-    for (const type of during) {
-      const at = left.indexOf(type);
-      if (at < 0) extra.push(type);
-      else left.splice(at, 1);
+  /**
+   * `start` called, and a reading of what it opened that keeps this process up now: each resource it made (the child,
+   * its channel, its stderr pipe, its deadline timer) whose `hasRef` says so, by type, sorted. Only what `start` made
+   * while it ran counts, so what the process does besides, before or after, is never read.
+   */
+  function opening<T>(start: () => T): { started: T; holding: () => string[] } {
+    const made: { type: string; resource: { hasRef?: () => boolean } }[] = [];
+    const hook = createHook({ init: (_id, type, _trigger, resource) => { made.push({ type, resource: resource as { hasRef?: () => boolean } }); } }).enable();
+    try {
+      return { started: start(), holding: () => made.filter(({ resource }) => resource.hasRef?.() === true).map(({ type }) => type).sort() };
+    } finally {
+      hook.disable();
     }
-    return extra.sort();
   }
 
   it("runs below this process's priority: nice 19, or below normal on Windows, unless this process is lower", { timeout: 30_000 }, async () => {
@@ -233,20 +238,24 @@ describe("a .rerail child that gives way", () => {
   // hold it, and is killed as it exits. Its deadline holds no process either way.
   it.each<[string, boolean, string[]]>([
     ["keeps this process up no longer than its own work", true, []],
-    ["keeps this process up while it runs where it does not give way", false, ["PipeWrap", "PipeWrap", "ProcessWrap"]],
+    ["keeps this process up while it runs where it does not give way", false, ["PIPEWRAP", "PIPEWRAP", "PROCESSWRAP"]],
   ])("%s", { timeout: 30_000 }, async (_name, givesWay, held) => {
     const pidFile = reportingChild();
-    const before = process.getActiveResourcesInfo();
     const stop = new AbortController();
-    const ran = runChild(() => ({ kind: "describe", paths: [] }), {
+    const { started: ran, holding } = opening(() => runChild(() => ({ kind: "describe", paths: [] }), {
       cwd: PACKAGE_ROOT,
       budgets: { deadlineMs: 30_000, threads: 1, memoryBytes: 2 ** 31, store: false, givesWay },
       signal: stop.signal,
-    });
+    }));
     await expect.poll(() => existsSync(pidFile), { timeout: 20_000 }).toBe(true);
-    const during = process.getActiveResourcesInfo();
+    // Another owner's timer, which keeps the process up, and its write are under way while the child's hold is read.
+    const other = setTimeout(() => undefined, 30_000);
+    const written = writeFile(join(root, "other.txt"), "another owner's write");
+    const holds = holding();
+    clearTimeout(other);
+    await written;
     stop.abort();
     await ran;
-    expect(added(before, during)).toEqual(held);
+    expect(holds).toEqual(held);
   });
 });

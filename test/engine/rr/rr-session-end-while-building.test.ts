@@ -20,13 +20,23 @@ afterEach(async () => {
   while (folders.length > 0) await removeFolder(folders.pop()!);
 });
 
-/** The program builds the checkout's sessions ask for, each held until `release`, then stored as the engine's child stores one. */
+/** Whether `signal` aborts before `release` settles: a held build then ends killed, as `runChild` kills its child. */
+async function abortedFirst(release: Promise<void>, signal: AbortSignal | undefined): Promise<boolean> {
+  const aborted = new Promise<void>(resolve => signal?.addEventListener("abort", () => resolve(), { once: true }));
+  if (signal?.aborted !== true) await Promise.race([release, aborted]);
+  return signal?.aborted === true;
+}
+
+/**
+ * The program builds the checkout's sessions ask for, each held until `release`, then stored as the engine's child
+ * stores one; a build whose signal aborts first ends killed and stores nothing.
+ */
 function heldBuilds(home: string) {
   const release = Promise.withResolvers<void>();
   const run = childProcess.runChild;
   const asked = vi.spyOn(childProcess, "runChild").mockImplementation(async (requestOf, options, afterExit) => {
     if (requestOf("out").kind !== "prepare") return await run(requestOf, options, afterExit);
-    await release.promise;
+    if (await abortedFirst(release.promise, options.signal)) return { status: "killed", reason: "aborted", wallMs: 1, peakRssBytes: 0 };
     const directory = mkdtempSync(join(home, "child-"));
     mkdirSync(join(directory, "image", "store"), { recursive: true });
     writeFileSync(join(directory, "image", "store", "session.sqlite"), "prepared");
@@ -83,8 +93,8 @@ it("ends a session, opens it again and checks its edit while the build its openi
     expect(builds()).toBe(1);
 
     release();
-    // Joins the build in the home's line, or reads the program it stored.
-    expect(await prepareLocalProgram(home!, groupProgram(root!, groups[0]!))).toBe(true);
+    // Joins the build in the home's line, or reads the program it stored: the quit session's build, not a second one.
+    expect({ stored: await prepareLocalProgram(home!, groupProgram(root!, groups[0]!)), builds: builds() }).toEqual({ stored: true, builds: 1 });
   } finally {
     release();
     await runtime.dispose();

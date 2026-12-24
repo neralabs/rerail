@@ -247,21 +247,32 @@ describe("RerailLocalChecks", () => {
   });
 
   const pyEdit = (local: RerailLocalChecks): Promise<void> => local.check([{ path: "a.py", language: "python", generatedText: "x = 1\n", previousText: "" }], 1, "ai-output", "steer", "session");
-  it.each<[string, (local: RerailLocalChecks) => Promise<void>, number[], (policies: readonly string[]) => boolean]>([
-    ["an edit's check, divided between workers", pyEdit, [126, 126], () => false],
-    ["an edit's check, a worker holding one of its halves", pyEdit, [126, 126], policies => policies.length === 126 && policies[0]!.endsWith("python-0.rerail")],
-    ["an opening", local => local.warm(), [252], () => false],
-  ])("waits for the daemon's build of a large installed pack: %s", async (_name, act, sizes, holds) => {
+  // A program of 128 rules or more runs with its key, so one part of 252 rules is the stored whole, which its worker
+  // opens; parts picked before the wait would run the cold pack in halves, each compiled by its worker.
+  it.each<[string, (local: RerailLocalChecks) => Promise<void>, number[], (policies: readonly string[]) => boolean, boolean]>([
+    ["an edit's check, divided between workers", pyEdit, [126, 126], () => false, false],
+    ["an edit's check, a worker holding one of its halves", pyEdit, [126, 126], policies => policies.length === 126 && policies[0]!.endsWith("python-0.rerail"), false],
+    ["an opening", local => local.warm(), [252], () => false, false],
+    ["an edit's check, which then opens the program the build stored", pyEdit, [252], () => false, true],
+  ])("waits for the daemon's build of a large installed pack: %s", async (_name, act, sizes, holds, stores) => {
     vi.mocked(programs.prepareLocalProgram).mockRestore();
     const root = tempDir("rr-local-large-");
     const ruleDir = tempDir("rr-local-large-rules-");
-    vi.stubEnv("RERAIL_HOME", tempDir("rr-local-large-home-"));
+    const home = tempDir("rr-local-large-home-");
+    vi.stubEnv("RERAIL_HOME", home);
     writeFileSync(join(root, "a.py"), "x = 1\n");
     vi.spyOn(compileChecks, "engineBuild").mockReturnValue("engine");
     const release = Promise.withResolvers<void>();
-    vi.spyOn(childProcess, "runChild").mockImplementation(async () => {
+    // The build fails, or stores what it prepared as the engine's child does.
+    vi.spyOn(childProcess, "runChild").mockImplementation(async (_request, _options, afterExit) => {
       await release.promise;
-      return { status: "failed", message: "held" };
+      if (!stores) return { status: "failed", message: "held" };
+      const directory = mkdtempSync(join(home, "child-"));
+      mkdirSync(join(directory, "image", "store"), { recursive: true });
+      writeFileSync(join(directory, "image", "store", "session.sqlite"), "prepared");
+      const outcome = { status: "completed", value: true, wallMs: 1, peakRssBytes: 0 } as const;
+      await afterExit?.(directory, outcome);
+      return outcome;
     });
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const source = { kind: "pack", id: "python", packId: "python" } as const;

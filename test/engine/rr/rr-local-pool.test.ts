@@ -125,7 +125,7 @@ describe("RrLocalPool", () => {
     }
   });
 
-  it("keeps one worker across edits when two stored programs take each file", async () => {
+  it("keeps one worker across edits when two stored programs take each file, as main's pool does: a pin of a worker's room for several programs", async () => {
     const first = makeWorker(async () => OK);
     const start = vi.fn(() => makeWorker(async () => OK).session).mockReturnValueOnce(first.session);
     const pool = new RrLocalPool(start, new PoolMemory(), () => 1);
@@ -174,7 +174,7 @@ describe("RrLocalPool", () => {
     }
   });
 
-  it("gives an edit the worker that compiled its program with no key, and no key, once the program is stored", async () => {
+  it("gives an edit the worker that compiled its program with no key, and no key, once the program is stored, as main's pool does: a pin of the no-key rule", async () => {
     const runs: unknown[][] = [];
     let started = 0;
     const pool = new RrLocalPool(() => {
@@ -220,7 +220,7 @@ describe("RrLocalPool", () => {
 
   it.each([
     { name: "waits for the busy worker that checked a file with its program", warm: ["a", "b"], runs: [["first.js", "first.js", "held.js", "next.js"]] },
-    { name: "takes another worker while that one compiles a program cold", warm: ["a"], runs: [["first.js", "held.js"], ["next.js"]] },
+    { name: "takes another worker while that one compiles a program cold, as main's pool does: a pin of the cold-worker rule", warm: ["a"], runs: [["first.js", "held.js"], ["next.js"]] },
   ])("an edit $name", async ({ warm, runs }) => {
     const busy = Promise.withResolvers<RrRunOutcome>();
     const { pool, workers } = gatedPool({ "held.js": busy.promise });

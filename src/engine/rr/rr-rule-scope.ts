@@ -19,6 +19,7 @@ import {
   codeRuleLanguageDialects,
   isCodeRuleAstLanguage,
 } from "../code-rule/code-rule-languages.js";
+import { isSampleName } from "./rr-messages.js";
 
 /**
  * The rule's mode at `path` (relative to the checkout): the deepest placement folder holding the path decides, as for
@@ -88,7 +89,7 @@ function sampleNames(documents: readonly RerailRunDocument[], dialect: CodeRuleD
     names.add(`x${suffix}`);
     const paths = [...patterns].flatMap(glob => probePaths(glob, suffix));
     for (const path of paths) {
-      if (/^x(?:\.[a-z0-9_-]+)+$/iu.test(path) && codeRuleDialectForPath(path) === dialect) names.add(path);
+      if (isSampleName(path) && codeRuleDialectForPath(path) === dialect) names.add(path);
     }
   }
   return names;
