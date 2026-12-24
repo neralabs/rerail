@@ -1,9 +1,9 @@
 /** Commands leave requests in the Rerail home so a stopped daemon can read them at startup. */
 import { randomUUID } from "node:crypto";
 import { mkdirSync, watch, type FSWatcher } from "node:fs";
-import { readdir, readFile, unlink } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
-import { linkNewFileSync } from "../../file-replace.js";
+import { linkNewFileSync, removeScratch } from "../../file-replace.js";
 
 function requests(home: string): string {
   const directory = join(home, "rr-preparations");
@@ -25,14 +25,17 @@ export function requestPreparation(home: string, folder?: string): void {
   }
 }
 
-/** Prepare defaults first so a checkout that uses them shares the installed pack's image. */
+/**
+ * Prepare defaults first so a checkout that uses them shares the installed pack's image. A request no read takes (a
+ * folder, one gone since the listing) asks for nothing, and leaves with the others.
+ */
 async function selections(files: string[], checkouts: readonly string[]): Promise<Set<string>> {
   const folders = new Set(checkouts);
   let installed = false;
   for (const file of files) {
-    const folder = await readFile(file, "utf8");
+    const folder = await readFile(file, "utf8").catch(() => undefined);
     if (folder === "") installed = true;
-    else if (isAbsolute(folder)) folders.add(folder);
+    else if (folder !== undefined && isAbsolute(folder)) folders.add(folder);
   }
   return installed ? new Set(["", ...folders]) : folders;
 }
@@ -45,7 +48,7 @@ export async function prepareRequests(home: string, prepare: (folder: string) =>
   const directory = requests(home);
   const files = (await readdir(directory)).filter(name => name.endsWith(".request")).map(name => join(directory, name));
   for (const target of await selections(files, checkouts)) await prepare(target).catch(report);
-  for (const file of files) await unlink(file);
+  for (const file of files) await removeScratch(file);
 }
 
 /**

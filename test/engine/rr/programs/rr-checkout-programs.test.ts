@@ -4,12 +4,12 @@
  * such checkout turns on; and when: once the daemon has answered its first request (`watchPreparations`). The engine's
  * child is answered here, so each case reads what the start asked it for.
  */
-import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openRerailDatabase, recordCheckout, setRuleSetting, type RerailDatabase } from "../../../../src/engine/index.js";
-import { watchPreparations } from "../../../../src/engine/rr/programs/rr-preparation-requests.js";
+import { prepareRequests, requestPreparation, watchPreparations } from "../../../../src/engine/rr/programs/rr-preparation-requests.js";
 import * as childProcess from "../../../../src/engine/rr/rr-child-process.js";
 import { setRepositoryStarted } from "../../../../src/runtime/index.js";
 import { PACK_RULE_TIMEOUT } from "../../../support/engine/pack-rerail-rule.js";
@@ -89,6 +89,15 @@ it("leaves the small program of the checkout whose session launched the daemon t
     lines: [`Preparing pack rules for ${launched}…\n`, `Preparing pack rules for ${other}…\n`],
     programs: [["bandit-b307-eval.rerail", "ruff-e722-bare-except.rerail"]],
   });
+});
+
+it("prepares the requests it can read and removes them all, one it cannot read included", async () => {
+  mkdirSync(join(home, "rr-preparations", "folder.request"), { recursive: true });
+  const checkout = folder("checkout");
+  requestPreparation(home, checkout);
+  const prepared: string[] = [];
+  await prepareRequests(home, async target => { prepared.push(target); });
+  expect([prepared, readdirSync(join(home, "rr-preparations"))]).toEqual([[checkout], []]);
 });
 
 it("starts the start's preparation only once the daemon has answered its first request", async () => {
