@@ -10,7 +10,7 @@ import { openRerailDatabase, recordCheckout } from "../../src/engine/index.js";
 import { rowsOf027 } from "../support/upgrade/homes.js";
 import { expectNoLoss } from "../support/upgrade/migrate-properties.js";
 import { migrated, planted, REPOSITORY_KEY, RUN_TIMEOUT, useMigrationFolders } from "../support/upgrade/migration-state.js";
-import { NO_LOSS, seedShare } from "../support/upgrade/seed-shares.js";
+import { fileSeeds, NO_LOSS } from "../support/upgrade/seed-shares.js";
 
 useMigrationFolders();
 
@@ -31,5 +31,5 @@ describe("rerail migrate over drawn 0.2.x repositories and homes", () => {
     }
   });
 
-  it.each(seedShare(NO_LOSS, 1))("loses nothing, keeps ids, is idempotent and deterministic, and update writes no repository file (seed %i)", { timeout: RUN_TIMEOUT }, expectNoLoss);
+  it.each(fileSeeds(NO_LOSS, import.meta.url))("loses nothing, keeps ids, is idempotent and deterministic, and update writes no repository file (seed %i)", { timeout: RUN_TIMEOUT }, expectNoLoss);
 });

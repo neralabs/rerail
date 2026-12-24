@@ -3,12 +3,13 @@
 // logs of CI's unit test jobs (`Unit tests (k/n)` on Linux, `Unit tests (Windows, k/n)`), where vitest prints each
 // file's time (` ✓ test/… (12 tests) 3456ms`), and keeps each file's median over the runs. The first shard also runs a
 // step after the suite (the coverage gate, the hook integration test); its time is kept as `firstShardExtraMs`, scaled
-// to test-file time by how many files that shard's suite ran side by side. Files no longer in the checkout are left
-// out. Needs the GitHub CLI, signed in. With no run ids it reads main's latest successful CI runs that ran unit tests
+// to test-file time by how many files that shard's suite ran side by side. A file the runs did not run keeps the row
+// the table has, and the first shard's step keeps its time unless a run of every file gives it; files no longer in the
+// checkout are left out. Needs the GitHub CLI, signed in. With no run ids it reads main's latest successful CI runs that ran unit tests
 // (combining `workflow_dispatch` and `push` on main and the merge queue's runs whose tree reached main, newest first).
 //   node scripts/generate/tests/unit-test-times.mjs [<run id>...]
 import { execFileSync } from "node:child_process";
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -32,6 +33,10 @@ const DURATION_LINE = /^\s*Duration\s+(\d+(?:\.\d+)?)(ms|s)\b/u;
 const TIMESTAMP = /^\d{4}-\d\d-\d\dT[\d:.]+Z /u;
 /** The colours vitest prints, which the Actions log keeps. */
 const COLOUR = /\u001b\[[\d;]*m/gu;
+/** The suite step's environment as the log echoes it when select-tests chose some of the files, not every one. */
+const SELECTED = /^\s+UNIT: some$/u;
+/** The times file's object, as timesModule writes it. */
+const TIMES_OBJECT = /^export const UNIT_TEST_TIMES: TestTimes = (\{[\s\S]*\});$/mu;
 
 const milliseconds = (value, unit) => Number(value) * (unit === "s" ? 1000 : 1);
 
@@ -53,14 +58,19 @@ function steps(log) {
   return cut;
 }
 
+/** A step's header and what the log echoes under it up to the group's end: its whole command and its environment. */
+function command(lines) {
+  const end = lines.indexOf(END_GROUP);
+  return lines.slice(0, end === -1 ? 1 : end);
+}
+
 /**
  * Whether a step runs the sharded suite: its command passes vitest `--shard=`. The step's header shows only the
  * command's first line, so the whole command is read, as the log echoes it up to the group's end.
  */
 function runsSuite(lines) {
   if (lines[0]?.startsWith(STEP) !== true) return false;
-  const end = lines.indexOf(END_GROUP);
-  return lines.slice(0, end === -1 ? 1 : end).some((line) => line.includes(SHARD_ARGUMENT));
+  return command(lines).some((line) => line.includes(SHARD_ARGUMENT));
 }
 
 /** The wall time of the vitest runs in a step's lines. */
@@ -72,8 +82,9 @@ function vitestMs(lines) {
 }
 
 /**
- * What one unit test job's log says: each file's milliseconds in the sharded suite, the suite's wall time, and the
- * wall time of the vitest runs of the steps after it (zero when there are none).
+ * What one unit test job's log says: each file's milliseconds in the sharded suite, the suite's wall time, the wall
+ * time of the vitest runs of the steps after it (zero when there are none), and whether the suite ran a selection of
+ * the files rather than every one.
  */
 export function parseUnitLog(log) {
   const cut = steps(log);
@@ -84,6 +95,7 @@ export function parseUnitLog(log) {
     files: new Map(fileLines.map((match) => [match[1], match[2] === undefined ? 0 : milliseconds(match[2], match[3])])),
     suiteMs: vitestMs(cut[suite]),
     extraMs: cut.slice(suite + 1).reduce((sum, lines) => sum + vitestMs(lines), 0),
+    selected: command(cut[suite]).some((line) => SELECTED.test(line)),
   };
 }
 
@@ -93,44 +105,56 @@ function median(values) {
   return sorted.length % 2 === 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
-/** Each file's median milliseconds over the jobs, for the files `exists` says the checkout still has. */
-function fileMedians(jobs, exists) {
+/**
+ * Each file's median milliseconds over the jobs, or the row `before` has for a file they did not run, for the files
+ * `exists` says the checkout still has.
+ */
+function fileMedians(jobs, exists, before) {
   const samples = new Map();
   for (const { log } of jobs) {
     for (const [path, ms] of log.files) samples.set(path, [...(samples.get(path) ?? []), ms]);
   }
-  const paths = [...samples.keys()].filter(exists).sort();
-  return Object.fromEntries(paths.map((path) => [path, Math.round(median(samples.get(path)))]));
+  const times = { ...before, ...Object.fromEntries([...samples].map(([path, ms]) => [path, Math.round(median(ms))])) };
+  return Object.fromEntries(Object.keys(times).filter(exists).sort().map((path) => [path, times[path]]));
 }
 
 /**
  * The median time of the steps the first shard runs after its suite, as test-file time: each scaled by how many files
- * that shard's suite ran side by side (its files' time over its wall time).
+ * that shard's suite ran side by side (its files' time over its wall time). Only a run of every file counts: a
+ * selection's first shard runs few files side by side, or none, so its scale would read the steps as shorter than
+ * they are. `before` when no such run gives it.
  */
-function firstShardExtraMs(jobs) {
+function firstShardExtraMs(jobs, before) {
   const extras = jobs
-    .filter(({ shard, log }) => shard === 1 && log.suiteMs > 0)
+    .filter(({ shard, log }) => shard === 1 && log.suiteMs > 0 && log.selected !== true)
     .map(({ log }) => log.extraMs * ([...log.files.values()].reduce((sum, ms) => sum + ms, 0) / log.suiteMs));
-  return extras.length === 0 ? 0 : Math.round(median(extras));
+  return extras.length === 0 ? before : Math.round(median(extras));
 }
 
 /**
- * The times file from parsed unit test jobs (`{ platform, shard, log }` with `log` from parseUnitLog), keeping only the
- * files `exists` says the checkout still has. Throws when a platform's jobs give no such file's time: a table without
- * them would weigh every file of that platform the same.
+ * The times file from parsed unit test jobs (`{ platform, shard, log }` with `log` from parseUnitLog) over the times it
+ * replaces (`previous`, as readTimes gives them), keeping only the files `exists` says the checkout still has. Throws
+ * when a platform's jobs and `previous` give no such file's time: a table without them would weigh every file of that
+ * platform the same.
  */
-export function unitTestTimes(jobs, exists) {
-  const platforms = [...new Set(jobs.map((job) => job.platform))].sort();
+export function unitTestTimes(jobs, exists, previous = {}) {
+  const platforms = [...new Set([...jobs.map((job) => job.platform), ...Object.keys(previous)])].sort();
   return Object.fromEntries(
     platforms.map((platform) => {
       const ofPlatform = jobs.filter((job) => job.platform === platform);
-      const files = fileMedians(ofPlatform, exists);
+      const before = previous[platform] ?? { firstShardExtraMs: 0, files: {} };
+      const files = fileMedians(ofPlatform, exists, before.files);
       if (Object.keys(files).length === 0) {
         throw new Error(`the ${ofPlatform.length} ${platform} unit test jobs give no time for a test file this checkout has, in a step whose command passes vitest ${SHARD_ARGUMENT}`);
       }
-      return [platform, { firstShardExtraMs: firstShardExtraMs(ofPlatform), files }];
+      return [platform, { firstShardExtraMs: firstShardExtraMs(ofPlatform, before.firstShardExtraMs), files }];
     }),
   );
+}
+
+/** The times a times file holds, as timesModule writes them. */
+export function readTimes(text) {
+  return JSON.parse(TIMES_OBJECT.exec(text)[1]);
 }
 
 const callGh = (args, options) => execFileSync("gh", ["api", ...args], {
@@ -164,7 +188,11 @@ function runsOf(query, gh) {
   return (runs.workflow_runs ?? []).map((run) => ({ id: String(run.id), createdAt: run.created_at ?? "", branch: run.head_branch ?? "", tree: run.head_commit?.tree_id }));
 }
 
-/** The branch prefix of the merge queue's draft pull requests (.mergify.yml), whose CI runs every unit test. */
+/**
+ * The branch prefix of the merge queue's draft pull requests (.mergify.yml). Each is a `pull_request` run, so its
+ * select-tests job reads the batch's changed files, and its unit jobs run the test files those reach, or every file
+ * when one of them reaches all (ci.yml's select-tests job, scripts/check/ci/test-selection.mjs `select`).
+ */
 const QUEUE_BRANCH = "mergify/merge-queue/";
 
 /**
@@ -207,13 +235,19 @@ function unitJobs(run, gh, prelisted) {
   return listed.map(({ id, unit }) => ({ ...unit, log: parseUnitLog(jobLog(id, gh)) }));
 }
 
-function writeTimes(times, runs, jobCount) {
-  writeFileSync(join(ROOT, OUTPUT), timesModule(times, runs));
+/** The times file of the checkout, which a run reads and then writes again. */
+const TIMES_FILE = {
+  read: () => readFileSync(join(ROOT, OUTPUT), "utf8"),
+  write: (text) => writeFileSync(join(ROOT, OUTPUT), text),
+};
+
+function writeTimes(times, runs, jobCount, file) {
+  file.write(timesModule(times, runs));
   const counts = Object.entries(times).map(([platform, { files }]) => `${platform} ${Object.keys(files).length} files`);
   console.log(`wrote ${OUTPUT} from ${jobCount} jobs of runs ${runs.join(", ")}: ${counts.join(", ")}`);
 }
 
-export function main(ids, gh = callGh) {
+export function main(ids, gh = callGh, file = TIMES_FILE) {
   if (ids.some((id) => !/^\d+$/u.test(id))) throw new Error("expected numeric CI run IDs");
   let runs;
   let jobs;
@@ -229,8 +263,8 @@ export function main(ids, gh = callGh) {
     jobs = runs.flatMap((run) => unitJobs(run, gh));
     if (jobs.length === 0) throw new Error(`no successful unit test jobs in runs ${runs.join(", ")}`);
   }
-  const times = unitTestTimes(jobs, (path) => existsSync(join(ROOT, path)));
-  writeTimes(times, runs, jobs.length);
+  const times = unitTestTimes(jobs, (path) => existsSync(join(ROOT, path)), readTimes(file.read()));
+  writeTimes(times, runs, jobs.length, file);
 }
 
 /** The times file's text: a module of the times, saying which runs they come from. */

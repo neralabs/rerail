@@ -1,5 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
-import { jobLog, latestUnitRuns, main, parseUnitLog, runJobs, unitJob, unitTestTimes } from "../../scripts/generate/tests/unit-test-times.mjs";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { jobLog, latestUnitRuns, main, parseUnitLog, readTimes, runJobs, unitJob, unitTestTimes } from "../../scripts/generate/tests/unit-test-times.mjs";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 /** A unit test job's log as the Actions API returns it: a timestamp before each line, vitest's colours kept. */
 function actionsLog(lines) {
@@ -44,6 +48,27 @@ const JOB_LOG = "repos/{owner}/{repo}/actions/jobs/7/logs";
 function jobsListing(...jobs) {
   return `${jobs.map((job) => JSON.stringify(job)).join("\n")}\n`;
 }
+
+/** A first shard's log of a run that select-tests gave some files: the suite ran `file` alone, then the coverage gate. */
+function selectionLog(file, ms) {
+  return actionsLog([
+    '##[group]Run read -ra tests <<< "$TESTS"',
+    'npm test -- "${some[@]}" --shard=1/1 "${tests[@]}"',
+    "env:",
+    `  TESTS: ${file}`,
+    "  UNIT: some",
+    "##[endgroup]",
+    ` \u001b[32m✓\u001b[39m ${file} \u001b[2m(2 tests)\u001b[22m ${ms}ms`,
+    "\u001b[2m   Duration \u001b[22m 1.00s",
+    "##[group]Run npm run test:coverage:lint-config",
+    "\u001b[2m   Duration \u001b[22m 9.00s",
+  ]);
+}
+
+/** A times file as the generator writes it. */
+const timesFile = (times) => `export const UNIT_TEST_TIMES: TestTimes = ${JSON.stringify(times, null, 2)};\n`;
+
+const QUEUE_RUNS = "repos/{owner}/{repo}/actions/workflows/ci.yml/runs?event=pull_request&actor=mergify%5Bbot%5D&per_page=12&status=success";
 
 describe("unit-test-times", () => {
   it("allows escape sequences when reading a job log", () => {
@@ -143,7 +168,7 @@ describe("unit-test-times", () => {
   it("reads the merge queue's runs whose tree reached main, beside main's own", () => {
     const gh = vi.fn((args) => {
       const path = args[0] === "--paginate" ? args[1] : args[0];
-      if (path.includes("event=pull_request")) {
+      if (path === QUEUE_RUNS) {
         return JSON.stringify({
           workflow_runs: [
             { id: 303, created_at: "2026-12-22T03:00:00Z", head_branch: "mergify/merge-queue/a", head_commit: { tree_id: "landed" } },
@@ -158,6 +183,31 @@ describe("unit-test-times", () => {
     });
 
     expect(latestUnitRuns(3, gh).map(({ run }) => run)).toEqual(["303", "101"]);
+  });
+
+  it("keeps the table's row for a file the named runs did not run, and its first shard's step unless a run of every file times it", () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const ran = "test/scripts/unit-test-times.test.mjs";
+    const alsoRan = "test/support/shards/time-balanced-sequencer.test.ts";
+    const notRun = "test/scripts/check/test-selection.test.mjs";
+    const answers = new Map([
+      ["--paginate repos/{owner}/{repo}/actions/runs/11/jobs --jq .jobs[] | tojson", jobsListing({ id: 1, name: "Unit tests (1/1)", conclusion: "success" })],
+      ["--paginate repos/{owner}/{repo}/actions/runs/12/jobs --jq .jobs[] | tojson", jobsListing({ id: 2, name: "Unit tests (1/1)", conclusion: "success" })],
+      ["repos/{owner}/{repo}/actions/jobs/1/logs --allow-escape-sequences", selectionLog(ran, 12)],
+      ["repos/{owner}/{repo}/actions/jobs/2/logs --allow-escape-sequences", selectionLog(alsoRan, 24)],
+    ]);
+    const previous = {
+      linux: { firstShardExtraMs: 50, files: { [ran]: 10, [alsoRan]: 20, [notRun]: 30, "test/gone.test.ts": 5 } },
+      win32: { firstShardExtraMs: 70, files: { [notRun]: 40 } },
+    };
+    const written = [];
+
+    main(["11", "12"], (args) => answers.get(args.join(" ")), { read: () => timesFile(previous), write: (text) => written.push(text) });
+
+    expect(written.map(readTimes)).toEqual([{
+      linux: { firstShardExtraMs: 50, files: { [ran]: 12, [alsoRan]: 24, [notRun]: 30 } },
+      win32: { firstShardExtraMs: 70, files: { [notRun]: 40 } },
+    }]);
   });
 
   it("knows the unit test jobs by name, and each one's platform and shard", () => {

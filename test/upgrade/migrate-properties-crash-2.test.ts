@@ -9,11 +9,11 @@ import { describe, it, vi } from "vitest";
 vi.mock("node:fs", { spy: true });
 import { expectCrashRecovery } from "../support/upgrade/migrate-properties.js";
 import { RUN_TIMEOUT, useMigrationFolders } from "../support/upgrade/migration-state.js";
-import { CRASH, seedShare } from "../support/upgrade/seed-shares.js";
+import { CRASH, fileSeeds } from "../support/upgrade/seed-shares.js";
 
 useMigrationFolders();
 
-const seeds = seedShare(CRASH, 2);
+const seeds = fileSeeds(CRASH, import.meta.url);
 
 describe.skipIf(seeds.length === 0)("rerail migrate over drawn 0.2.x repositories and homes", () => {
   it.each(seeds)("leaves, after a crash at any change and a run, what a run without the crash leaves (seed %i)", { timeout: RUN_TIMEOUT * 4 }, async seed => {

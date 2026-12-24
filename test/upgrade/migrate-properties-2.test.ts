@@ -9,7 +9,7 @@ import { UPGRADE_STEPS } from "../../src/cli/index.js";
 import { applyMigration } from "../../src/engine/index.js";
 import { expectNoLoss } from "../support/upgrade/migrate-properties.js";
 import { planted, RUN_TIMEOUT, useMigrationFolders } from "../support/upgrade/migration-state.js";
-import { NO_LOSS, seedShare } from "../support/upgrade/seed-shares.js";
+import { fileSeeds, NO_LOSS } from "../support/upgrade/seed-shares.js";
 import { readTree, treeChanges } from "../support/upgrade/trees.js";
 
 useMigrationFolders();
@@ -24,5 +24,5 @@ describe("rerail migrate over drawn 0.2.x repositories and homes", () => {
     expect(treeChanges(before, readTree(state.root))).toEqual([]);
   });
 
-  it.each(seedShare(NO_LOSS, 2))("loses nothing, keeps ids, is idempotent and deterministic, and update writes no repository file (seed %i)", { timeout: RUN_TIMEOUT }, expectNoLoss);
+  it.each(fileSeeds(NO_LOSS, import.meta.url))("loses nothing, keeps ids, is idempotent and deterministic, and update writes no repository file (seed %i)", { timeout: RUN_TIMEOUT }, expectNoLoss);
 });
