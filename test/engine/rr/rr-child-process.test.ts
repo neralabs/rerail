@@ -190,12 +190,30 @@ describe("the Node a .rerail child starts with", () => {
 });
 
 describe("a .rerail child that gives way", () => {
-  it("runs below this process's priority: nice 19, or below normal on Windows, unless this process is lower", { timeout: 30_000 }, async () => {
+  /** A describe child held as it starts (a preload it inherits), which writes its pid to the file returned. */
+  function reportingChild(): string {
     const pidFile = join(root, "child.pid");
     const preload = join(root, "report-pid.cjs");
     writeFileSync(preload, `if (process.argv.some(arg => /rr-child\\.[jt]s$/u.test(arg))) { require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); `
       + "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0); }\n");
     vi.stubEnv("NODE_OPTIONS", [process.env.NODE_OPTIONS, `--require ${JSON.stringify(preload)}`].filter(Boolean).join(" "));
+    return pidFile;
+  }
+
+  /** What `during` holds beyond `before`, by type, sorted. */
+  function added(before: readonly string[], during: readonly string[]): string[] {
+    const left = [...before];
+    const extra: string[] = [];
+    for (const type of during) {
+      const at = left.indexOf(type);
+      if (at < 0) extra.push(type);
+      else left.splice(at, 1);
+    }
+    return extra.sort();
+  }
+
+  it("runs below this process's priority: nice 19, or below normal on Windows, unless this process is lower", { timeout: 30_000 }, async () => {
+    const pidFile = reportingChild();
     const stop = new AbortController();
     const ran = runChild(() => ({ kind: "describe", paths: [] }), {
       cwd: PACKAGE_ROOT,
@@ -209,5 +227,26 @@ describe("a .rerail child that gives way", () => {
     await ran;
     const lower = process.platform === "win32" ? constants.priority.PRIORITY_BELOW_NORMAL : constants.priority.PRIORITY_LOW;
     expect(priority).toBe(Math.max(getPriority(), lower));
+  });
+
+  // A command (`rerail scan`, a hook with no daemon) ends once its own work has: a build no session waits for does not
+  // hold it, and is killed as it exits. Its deadline holds no process either way.
+  it.each<[string, boolean, string[]]>([
+    ["keeps this process up no longer than its own work", true, []],
+    ["keeps this process up while it runs where it does not give way", false, ["PipeWrap", "PipeWrap", "ProcessWrap"]],
+  ])("%s", { timeout: 30_000 }, async (_name, givesWay, held) => {
+    const pidFile = reportingChild();
+    const before = process.getActiveResourcesInfo();
+    const stop = new AbortController();
+    const ran = runChild(() => ({ kind: "describe", paths: [] }), {
+      cwd: PACKAGE_ROOT,
+      budgets: { deadlineMs: 30_000, threads: 1, memoryBytes: 2 ** 31, store: false, givesWay },
+      signal: stop.signal,
+    });
+    await expect.poll(() => existsSync(pidFile), { timeout: 20_000 }).toBe(true);
+    const during = process.getActiveResourcesInfo();
+    stop.abort();
+    await ran;
+    expect(added(before, during)).toEqual(held);
   });
 });
