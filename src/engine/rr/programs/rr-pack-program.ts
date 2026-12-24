@@ -129,6 +129,7 @@ export function checkGroups(home: string, rules: RerailRuleEntry[], canDivide = 
  */
 async function build(home: string, key: string, program: LocalProgram, pack: string | undefined): Promise<void> {
   if (stored(home, key, program)) return;
+  await standBack(home, program);
   const line = lineOf(home, key);
   const givesWay = line?.waited !== true;
   if (line !== undefined) line.yields = givesWay;
@@ -247,7 +248,7 @@ function inLine(home: string, key: string, program: LocalProgram, command: Comma
   const line: Line = { answer: Promise.resolve(false), waited: false, yields: false };
   // Only one child in this process spends the preparation budget for a home at a time.
   const before = [...builds.values()].map(other => other.answer);
-  line.answer = Promise.all(before).then(() => standBack(home, program)).then(() => publish(home, key, program, command)).finally(() => {
+  line.answer = Promise.all(before).then(() => publish(home, key, program, command)).finally(() => {
     builds.delete(key);
     if (builds.size === 0) preparing.delete(home);
   });
@@ -262,7 +263,7 @@ const warming = new Map<string, Promise<unknown>>();
 
 /**
  * A session's warm-up of its programs (`RerailLocalChecks.warm`): until it ends, failed or not, a small program's build
- * in `home` that reaches the line's front does not start its child (`standBack`).
+ * in `home` does not start its child (`standBack`).
  */
 export function holdBuilds(home: string, warmUp: Promise<unknown>): void {
   warming.set(home, Promise.allSettled([warming.get(home), warmUp]));
@@ -270,8 +271,9 @@ export function holdBuilds(home: string, warmUp: Promise<unknown>): void {
 
 /**
  * Before a small program's build starts its child, the warm-ups going on in `home` end, so no worker compiles a program
- * while this child compiles it too. No opening or edit waits for such a build (`largeProgram`): its worker compiles the
- * program itself. A large one starts at once, as a session may wait for it.
+ * while this child compiles it too. The build holds the home's lock by then and found nothing stored: a program another
+ * process published while this build waited for the lock is used at once. No opening or edit waits for such a build
+ * (`largeProgram`): its worker compiles the program itself. A large one starts at once, as a session may wait for it.
  */
 async function standBack(home: string, program: LocalProgram): Promise<void> {
   if (!largeProgram(program.rules ?? [])) await warming.get(home);
