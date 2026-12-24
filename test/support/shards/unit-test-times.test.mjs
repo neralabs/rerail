@@ -53,7 +53,8 @@ function heavyFiles() {
 describe("the unit test times", () => {
   it("name no file over twice a shard's share but those held for an open change", () => {
     const over = heavyFiles().filter(({ path }) => !Object.hasOwn(HELD, path));
-    expect(over, "split each file into files that each weigh at most twice a shard's share").toEqual([]);
+    const named = over.map(({ path, platform, shares }) => `${path} (${shares} shares on ${platform})`).join(", ");
+    expect(over, `split ${named} into files that each weigh at most twice a shard's share`).toEqual([]);
   });
 
   it("hold a file only while it is over the line", () => {
