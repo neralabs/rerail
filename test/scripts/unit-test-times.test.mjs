@@ -69,12 +69,13 @@ function selectionLog(file, ms) {
 /** A times file as the generator writes it. */
 const timesFile = (times) => `export const UNIT_TEST_TIMES: TestTimes = ${JSON.stringify(times, null, 2)};\n`;
 
-/** Whether `path` asks for ci.yml's successful pull request runs by the merge queue's bot, at any page size. */
+/** Whether `path` asks for ci.yml's successful pull request runs by the merge queue's bot, at any page size, and no less. */
 function queueRuns(path) {
   const [where, query] = path.split("?");
   const parameters = new URLSearchParams(query);
   const asked = ["event", "actor", "status"].map((name) => parameters.get(name));
-  return where === "repos/{owner}/{repo}/actions/workflows/ci.yml/runs" && asked.join(" ") === "pull_request mergify[bot] success";
+  return where === "repos/{owner}/{repo}/actions/workflows/ci.yml/runs" && asked.join(" ") === "pull_request mergify[bot] success"
+    && [...parameters.keys()].sort().join(" ") === "actor event per_page status";
 }
 
 describe("unit-test-times", () => {

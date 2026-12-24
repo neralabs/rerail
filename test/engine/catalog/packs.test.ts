@@ -35,7 +35,7 @@ const FIXTURES = fixturesPath("packs");
 describePacks(packs.filter(id => rerailRuleCount(id) === 0));
 
 describe("the packs with rules written in .rerail", () => {
-  it("are validated, each once, by the files of packs-rerail/, one for each share", () => {
+  it("fall, each once, to the files of packs-rerail/ by their names, one for each share", () => {
     const files = readdirSync(join(dirname(fileURLToPath(import.meta.url)), "packs-rerail"));
     const shares = files.map(file => rerailPackShare(rerailPackFile(new URL(`packs-rerail/${file}`, import.meta.url).href)));
     expect(files.sort(compareDeterministicStrings)).toEqual(Array.from({ length: RERAIL_PACK_FILES }, (_, at) => `share-${at + 1}.test.ts`).sort(compareDeterministicStrings));
