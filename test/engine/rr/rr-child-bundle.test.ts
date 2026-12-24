@@ -27,7 +27,10 @@ it("starts a describing child without the stored program image module", async ()
 it("answers a request the session child cannot serve as failed, rather than ending", async () => {
   const { child, removed } = startSessionChild(rrBudgets());
   try {
-    const answer = new Promise(resolve => child.once("message", resolve));
+    // The child also reports its memory over the channel: the answer is the message that names the request.
+    const answer = new Promise(resolve => child.on("message", message => {
+      if ((message as { id?: unknown }).id === 1) resolve(message);
+    }));
     child.send({ id: 1, retireOutput: "out" });
     const answered = await Promise.race([answer, once(child, "exit").then(() => "exited")]);
     expect(answered).toEqual({ id: 1, ok: false, message: "No open .rerail session for this request" });
