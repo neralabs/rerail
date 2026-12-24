@@ -425,18 +425,24 @@ describe("RerailLocalChecks", () => {
     }
   });
 
-  /** A session in `root` with `size` TypeScript rules on, whose pool's warm-up ends once `warmUp` settles. */
-  function warmingSession(root: string, ruleDir: string, size: number, warmUp: Promise<void>): RerailLocalChecks {
+  /** A session in `root` with `size` TypeScript rules on, whose pool warms them by `warm`. */
+  function warmingSession(root: string, ruleDir: string, size: number, warm: () => Promise<void>): RerailLocalChecks {
     const rules = Array.from({ length: size }, (_, index) => makeRule(ruleDir, `${basename(root)}-${index}`, ["**/*.ts"], "typescript"));
     return new RerailLocalChecks({
       sessionId: "s1", workspaceRoot: root, rules: () => rules, catalogRevision: () => "v1",
       audits: { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
       steerTarget: { sessionId: "s1", delivery: { requestSteer: async () => undefined }, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
       nestedCheckouts: () => [], pool: {
-        canDivide: false, holds: () => false, warm: () => warmUp,
+        canDivide: false, holds: () => false, warm,
         run: async () => ({ status: "completed", files: 1, wallMs: 1, peakRssBytes: 0, failures: [], findings: [] }),
       } as unknown as RrLocalPool,
     });
+  }
+
+  /** A warm-up that goes on until `end` is settled; `started` settles as the pool begins it. */
+  function heldWarmUp(): { warm: () => Promise<void>; started: Promise<void>; end: PromiseWithResolvers<void> } {
+    const [started, end] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    return { warm: () => { started.resolve(); return end.promise; }, started: started.promise, end };
   }
 
   /** The home's builds stand in for the engine's child at once and store nothing; returns how many children started. */
@@ -460,21 +466,21 @@ describe("RerailLocalChecks", () => {
     vi.stubEnv("RERAIL_HOME", home);
     const [root, otherRoot, ruleDir] = [tempDir("rr-local-warming-"), tempDir("rr-local-other-"), tempDir("rr-local-warming-rules-")];
     writeFileSync(join(otherRoot, "a.ts"), "x;\n");
-    const warmUp = Promise.withResolvers<void>();
-    const local = warmingSession(root, ruleDir, size, warmUp.promise);
-    const other = warmingSession(otherRoot, ruleDir, 1, Promise.resolve());
+    const warmUp = heldWarmUp();
+    const local = warmingSession(root, ruleDir, size, warmUp.warm);
+    const other = warmingSession(otherRoot, ruleDir, 1, async () => undefined);
     const warmed = local.warm();
     try {
-      await vi.waitFor(() => expect(children()).toBe(size === 1 ? 0 : 1));
+      await warmUp.started;
       const asked = ask(home, other, [makeRule(ruleDir, "small", ["**/*.ts"], "typescript")]);
       // One turn: the build's line runs on promises alone here, so a child it did not hold back has started.
       await new Promise(resolve => setImmediate(resolve));
       expect(children()).toBe(before);
-      warmUp.resolve();
+      warmUp.end.resolve();
       await vi.waitFor(() => expect(children()).toBe(before + 1));
       await Promise.all([warmed, asked]);
     } finally {
-      warmUp.resolve();
+      warmUp.end.resolve();
       await local.close();
       await other.close();
       vi.unstubAllEnvs();
@@ -491,17 +497,17 @@ describe("RerailLocalChecks", () => {
   ])("starts a small program's build once the warm-up that held it %s", async (_name, end) => {
     const children = countedBuilds();
     vi.stubEnv("RERAIL_HOME", tempDir("rr-local-warm-end-home-"));
-    const warmUp = Promise.withResolvers<void>();
-    const local = warmingSession(tempDir("rr-local-warm-end-"), tempDir("rr-local-warm-end-rules-"), 1, warmUp.promise);
+    const warmUp = heldWarmUp();
+    const local = warmingSession(tempDir("rr-local-warm-end-"), tempDir("rr-local-warm-end-rules-"), 1, warmUp.warm);
     const warmed = local.warm().catch(() => undefined);
     try {
       await new Promise(resolve => setImmediate(resolve));
       expect(children()).toBe(0);
-      await end(warmUp, local);
+      await end(warmUp.end, local);
       await vi.waitFor(() => expect(children()).toBe(1));
       await warmed;
     } finally {
-      warmUp.resolve();
+      warmUp.end.resolve();
       await local.close();
       vi.unstubAllEnvs();
     }
@@ -512,18 +518,19 @@ describe("RerailLocalChecks", () => {
     const home = tempDir("rr-local-warm-large-home-");
     vi.stubEnv("RERAIL_HOME", home);
     const ruleDir = tempDir("rr-local-warm-large-rules-");
-    const warmUp = Promise.withResolvers<void>();
-    const local = warmingSession(tempDir("rr-local-warm-large-"), ruleDir, 128, warmUp.promise);
+    const warmUp = heldWarmUp();
+    const local = warmingSession(tempDir("rr-local-warm-large-"), ruleDir, 128, warmUp.warm);
     const warmed = local.warm();
     let asked: Promise<boolean> | undefined;
     try {
-      await vi.waitFor(() => expect(children()).toBe(1));
+      // The opening's own build has ended, and its warm-up goes on.
+      await warmUp.started;
       const large = Array.from({ length: 128 }, (_, index) => makeRule(ruleDir, `large-${index}`, ["**/*.ts"], "typescript"));
       asked = programs.prepareLocalProgram(home, programs.localProgram(large), {});
       await new Promise(resolve => setImmediate(resolve));
       expect(children()).toBe(2);
     } finally {
-      warmUp.resolve();
+      warmUp.end.resolve();
       await Promise.all([warmed, asked]);
       await local.close();
       vi.unstubAllEnvs();
