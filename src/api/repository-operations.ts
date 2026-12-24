@@ -880,17 +880,24 @@ function preparingPrograms(operation: Operation): Operation {
     handler: async (stores, input, caller) => {
       const answer = await operation.handler(stores, input, caller);
       // The body names its target as the handler read it (`targetShape`, `folderShape`).
-      prepareTargetPrograms(dirname(stores.database().$client.name), () => resolveTarget(stores, input as TargetInput, caller, false));
+      prepareTargetPrograms(dirname(stores.database().$client.name), () => changedCheckouts(resolveTarget(stores, input as TargetInput, caller, false), input));
       return answer;
     },
   };
 }
 
-/** A repository setting can change the effective rules in several checkouts. Leave the reads to the daemon. */
-function prepareTargetPrograms(home: string, target: () => Target): void {
+/**
+ * The checkouts whose rules a write to `target` changes: a checkout's own setting changes that checkout's; anything
+ * else, a repository setting written through one checkout included, changes every checkout of the repository.
+ */
+function changedCheckouts(target: Target, input: unknown): readonly { readonly checkoutPath: string }[] {
+  return target.checkout !== undefined && (input as { readonly owner?: unknown }).owner === "checkout" ? [target.checkout] : target.repository.checkouts;
+}
+
+/** Leave the reads to the daemon. */
+function prepareTargetPrograms(home: string, checkouts: () => readonly { readonly checkoutPath: string }[]): void {
   try {
-    const { repository, checkout } = target();
-    for (const row of checkout ? [checkout] : repository.checkouts) requestPreparation(home, row.checkoutPath);
+    for (const row of checkouts()) requestPreparation(home, row.checkoutPath);
   } catch (error) {
     // A repository with no checkout on this disk has none to prepare.
     if (!(error instanceof ApiError)) process.stderr.write(`rerail: could not prepare the rules a setting changed: ${error instanceof Error ? error.message : String(error)}\n`);
@@ -910,7 +917,7 @@ function preparingRuleUsers(operation: Operation): Operation {
         .where(and(eq(ruleAttachments.sourceKind, "library_rule"), eq(ruleAttachments.sourceId, (input as { readonly id: string }).id))).all();
       const answer = await operation.handler(stores, input, caller);
       for (const { key } of users) {
-        prepareTargetPrograms(dirname(db.$client.name), () => ({ repository: requireRepository(db, key), checkout: undefined, recorded: false, folder: "" }));
+        prepareTargetPrograms(dirname(db.$client.name), () => requireRepository(db, key).checkouts);
       }
       return answer;
     },

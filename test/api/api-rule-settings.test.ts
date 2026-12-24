@@ -469,6 +469,22 @@ describe("rule settings: suppressions and config", () => {
     }
   });
 
+  it("prepares every checkout of the repository for a repository setting written through one of them", async () => {
+    const other = join(root, "app-2");
+    mkdirSync(other);
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: other, stdio: "ignore" });
+    execFileSync("git", ["remote", "add", "origin", "git@github.com:acme/app.git"], { cwd: other, stdio: "ignore" });
+    expect(recordCheckout(stores.database(), other, "person").repositoryKey).toBe(repositoryKey);
+    const asked: (string | undefined)[] = [];
+    const request = onPreparationRequest(folder => asked.push(folder));
+    try {
+      const answer = await put("/api/repository/settings", { checkout, owner: "repository", targets: [{ kind: "rule", id: RULE }], on: false });
+      expect([answer.status, asked.sort()]).toEqual([200, [checkout, other].sort()]);
+    } finally {
+      request.mockRestore();
+    }
+  });
+
   it("checks config in an attachments call before anything is written", async () => {
     const answer = await put("/api/repository/attachments", {
       repository: repositoryKey,
