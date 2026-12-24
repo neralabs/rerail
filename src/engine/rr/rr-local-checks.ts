@@ -21,7 +21,7 @@ import { unchangedRules } from "./rr-rule-files.js";
 import { insideAny, takes } from "./rr-rule-scope.js";
 import { rrRunOptions, rrRunPolicies, type RrSourceGap } from "./rr-runner.js";
 import { leftRun } from "./rr-run-slots.js";
-import { rrRunFailures, rrSourceGapFailures, rrStoppedFailures, rrViolations } from "./rr-violations.js";
+import { rrRunFailures, rrSourceGapFailures, rrStoppedFailures, rrViolations, type RrStopped } from "./rr-violations.js";
 
 /** What the session's checks of one checkout give its file-local `.rerail` checks. */
 export interface RerailLocalChecksHost {
@@ -38,9 +38,15 @@ export interface RerailLocalChecksHost {
   readonly pool: RrLocalPool;
 }
 
+/** A session's edit as its check takes it. */
+interface LocalFile extends Gathered {
+  /** Per rule whose part stopped at an earlier check of the file, the preimage its unreported lines start from. */
+  readonly owed?: ReadonlyMap<string, ReportBase> | undefined;
+}
+
 /** One in-flight file-local check. */
 interface LocalCheck {
-  readonly files: readonly Gathered[];
+  readonly files: readonly LocalFile[];
   readonly owner: AuditOwner;
   readonly rules: readonly RerailRuleEntry[];
   readonly changed: AuditFailure[];
@@ -70,17 +76,23 @@ export function activeLocalGroups(rules: readonly RerailRuleEntry[]): RerailRule
   return localGroups(unchangedRules(rules.filter(rule => rule.fileLocal === true && isOn(rule))).rules);
 }
 
-/** One audit and steer even when another pack fails. Attribute a stopped group only to its matching rules. */
-function combined(check: LocalCheck, groups: readonly RerailRuleEntry[][], outcomes: RrLocalOutcome[]): RrLocalOutcome {
-  if (outcomes.length === 1) return outcomes[0]!;
+/**
+ * One audit and steer even when another pack fails. Attribute a stopped group only to its matching rules: `stopped`,
+ * whose lines the file's next check reports.
+ */
+function combined(check: LocalCheck, groups: readonly RerailRuleEntry[][], outcomes: RrLocalOutcome[]): Settled {
+  const stopped: RerailRuleEntry[] = [];
+  if (outcomes.length === 1) return { outcome: outcomes[0]!, stopped };
   const result: Extract<RrLocalOutcome, { status: "completed" }> = {
     status: "completed", findings: [], failures: [], files: check.files.length, wallMs: 0, peakRssBytes: 0,
   };
   const gaps = new Map<string, RrSourceGap>();
   for (const [index, outcome] of outcomes.entries()) {
-    if (leftRun(outcome)) return outcome;
+    if (leftRun(outcome)) return { outcome, stopped };
     if (outcome.status !== "completed") {
-      check.changed.push(...rrStoppedFailures(outcome, groups[index]!.filter(rule => check.rules.includes(rule))));
+      const rules = groups[index]!.filter(rule => check.rules.includes(rule));
+      check.changed.push(...rrStoppedFailures(outcome, rules));
+      stopped.push(...rules);
       continue;
     }
     result.findings.push(...outcome.findings);
@@ -89,7 +101,33 @@ function combined(check: LocalCheck, groups: readonly RerailRuleEntry[][], outco
     result.wallMs += outcome.wallMs;
     result.peakRssBytes += outcome.peakRssBytes;
   }
-  return { ...result, sourceGaps: [...gaps.values()] };
+  return { outcome: { ...result, sourceGaps: [...gaps.values()] }, stopped };
+}
+
+/** A check's outcome, its parts' as one, and the rules of each part that stopped while another completed. */
+interface Settled {
+  readonly outcome: RrLocalOutcome;
+  readonly stopped: readonly RerailRuleEntry[];
+}
+
+/** How a check whose run stopped ends: a gap in its coverage where the run was stopped or waited out, else a failure. */
+function stoppedStatus(outcome: RrStopped, failures: readonly AuditFailure[], superseded: boolean): AuditResult["status"] {
+  if (superseded) return "superseded";
+  const gap = outcome.status === "waited" || (outcome.status === "killed" && outcome.reason !== "aborted");
+  return gap && failures.every(isCoverageGap) ? "completed" : "failed";
+}
+
+/**
+ * `file`'s violations among `found`: those of a rule `file.owed` names in the lines since that rule's own preimage,
+ * the others' in the lines since `file.base`.
+ */
+function fileViolations(file: LocalFile, found: readonly CodeRuleViolation[]): CodeRuleViolation[] {
+  const owed = file.owed ?? new Map<string, ReportBase>();
+  const reported = new Set(editViolations(reportScope(file), file.edit, found.filter(violation => !owed.has(violation.ruleId)), file.base));
+  for (const [ruleId, base] of owed) {
+    for (const violation of editViolations(reportScope(file), file.edit, found.filter(item => item.ruleId === ruleId), base)) reported.add(violation);
+  }
+  return found.filter(violation => reported.has(violation));
 }
 
 /**
@@ -106,6 +144,9 @@ export class RerailLocalChecks {
   readonly #host: RerailLocalChecksHost;
   /** Per file (session edits only), the preimage of the oldest edit whose generated lines no local check has reported yet. */
   readonly #bases = new Map<string, ReportBase>();
+  /** Per file (session edits only), per rule whose part stopped while another reported, the preimage it reports from. */
+  // not checkout-keyed: this checkout's file paths, then rule ids; a file's entry goes once a check reports it whole.
+  readonly #owed = new Map<string, ReadonlyMap<string, ReportBase>>();
   /** Per file (session edits only), the revision of the newest local check: an older check reports nothing for it. */
   readonly #newest = new Map<string, number>();
   /** Per file (repository edits only), the revision of the newest local check. */
@@ -240,12 +281,7 @@ export class RerailLocalChecks {
 
   async #runWritten(written: readonly Gathered[], owner: AuditOwner): Promise<void> {
     if (checkoutRemoved(this.#host.workspaceRoot)) {
-      if (owner === "session") {
-        for (const file of written) {
-          this.#bases.delete(file.edit.path);
-          this.#deferred.delete(file.edit.path);
-        }
-      }
+      if (owner === "session") this.#forget(written);
       return;
     }
     const active = this.#host.rules().filter(isOn);
@@ -275,6 +311,13 @@ export class RerailLocalChecks {
       .filter(({ rules }) => rules.some(rule => selected.has(rule.id)));
     const outcomes = await Promise.all(ready.map(({ rules, key }) => this.#runGroup(check, rules, key)));
     await this.#settle(check, combined(check, ready.map(part => part.rules), outcomes));
+  }
+
+  #forget(files: readonly Gathered[]): void {
+    for (const file of files) {
+      this.#bases.delete(file.edit.path);
+      this.#deferred.delete(file.edit.path);
+    }
   }
 
   /**
@@ -366,7 +409,7 @@ export class RerailLocalChecks {
     this.#finish(check, { status: "failed", violations: [], failures });
   }
 
-  #gathered(edit: CodeRuleEdit, revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner): Gathered {
+  #gathered(edit: CodeRuleEdit, revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner): LocalFile {
     if (owner !== "session") {
       this.#repoNewest.set(edit.path, revision);
       return { edit, base: edit, revision, scope, mode };
@@ -375,7 +418,7 @@ export class RerailLocalChecks {
     this.#bases.set(edit.path, base);
     this.#newest.set(edit.path, revision);
     this.#deferred.delete(edit.path);
-    return { edit, base, revision, scope, mode };
+    return { edit, base, revision, scope, mode, owed: this.#owed.get(edit.path) };
   }
 
   #begin(files: readonly Gathered[], owner: AuditOwner, { rules, failures }: ReturnType<typeof unchangedRules<RerailRuleEntry>>): LocalCheck {
@@ -391,44 +434,40 @@ export class RerailLocalChecks {
     return check;
   }
 
-  async #settle(check: LocalCheck, outcome: RrLocalOutcome): Promise<void> {
+  /**
+   * The one place that decides whether `check` checked its edits whole: with a part `stopped`, the completed parts'
+   * findings are reported now, and the stopped rules' lines at the file's next check (`#owe`).
+   */
+  async #settle(check: LocalCheck, { outcome, stopped }: Settled): Promise<void> {
     if (this.#closed) return;
     const newest = check.owner === "session" ? this.#newest : this.#repoNewest;
     const current = check.files.filter(file => newest.get(file.edit.path) === file.revision);
-    if (leftRun(outcome)) {
-      this.#finish(check, { status: current.length === 0 ? "superseded" : "interrupted" });
-      return;
-    }
-    if (outcome.status !== "completed") {
-      if (checkoutRemoved(this.#host.workspaceRoot)) {
-        if (check.owner === "session") {
-          for (const file of current) {
-            this.#bases.delete(file.edit.path);
-            this.#deferred.delete(file.edit.path);
-          }
-        }
-        this.#finish(check, removedCheckoutResult(this.#host.workspaceRoot));
-        return;
-      }
-      const failures = [...check.changed, ...rrStoppedFailures(outcome, check.rules)];
-      const gap = outcome.status === "waited" || (outcome.status === "killed" && outcome.reason !== "aborted");
-      const status = current.length === 0 ? "superseded" : gap && failures.every(isCoverageGap) ? "completed" : "failed";
-      this.#finish(check, { status, violations: [], failures });
-      return;
-    }
-    this.#lastWallMs = outcome.wallMs;
+    if (outcome.status !== "completed") return this.#stopped(check, outcome, current);
+    if (stopped.length === 0) this.#lastWallMs = outcome.wallMs;
+    else if (this.#removedUnder(check, current)) return;
+    await this.#report(check, outcome, current, stopped);
+  }
+
+  #stopped(check: LocalCheck, outcome: Exclude<RrLocalOutcome, { status: "completed" }>, current: readonly LocalFile[]): void {
+    if (leftRun(outcome)) return this.#finish(check, { status: current.length === 0 ? "superseded" : "interrupted" });
+    if (this.#removedUnder(check, current)) return;
+    const failures = [...check.changed, ...rrStoppedFailures(outcome, check.rules)];
+    this.#finish(check, { status: stoppedStatus(outcome, failures, current.length === 0), violations: [], failures });
+  }
+
+  /** Whether the checkout was removed under `check`, which then ends as nothing checked, its files' preimages dropped. */
+  #removedUnder(check: LocalCheck, current: readonly LocalFile[]): boolean {
+    if (!checkoutRemoved(this.#host.workspaceRoot)) return false;
+    if (check.owner === "session") this.#forget(current);
+    this.#finish(check, removedCheckoutResult(this.#host.workspaceRoot));
+    return true;
+  }
+
+  async #report(check: LocalCheck, outcome: Extract<RrLocalOutcome, { status: "completed" }>, current: readonly LocalFile[], stopped: readonly RerailRuleEntry[]): Promise<void> {
     const reported = current.filter(file => asWritten(this.#host.workspaceRoot, file));
-    if (check.owner === "session") {
-      for (const file of reported) {
-        this.#bases.delete(file.edit.path);
-        this.#deferred.delete(file.edit.path);
-      }
-      for (const file of current) {
-        if (!reported.includes(file)) this.#deferred.set(file.edit.path, file);
-      }
-    }
+    if (check.owner === "session") this.#track(current, reported, stopped);
     const found = rrViolations(outcome.findings, check.rules, path => !insideAny(this.#host.nestedCheckouts(), path));
-    const violations = reported.flatMap(file => editViolations(reportScope(file), file.edit, found, file.base));
+    const violations = reported.flatMap(file => fileViolations(file, found));
     const reportedPaths = new Set(reported.map(file => file.edit.path));
     const failures = [
       ...check.changed,
@@ -438,6 +477,21 @@ export class RerailLocalChecks {
     const status = current.length === 0 ? "superseded" : failures.some(item => !isCoverageGap(item) && !isSourceGap(item)) ? "failed" : "completed";
     this.#finish(check, { status, violations, failures });
     await this.#steer(check, reported, violations);
+  }
+
+  #track(current: readonly LocalFile[], reported: readonly LocalFile[], stopped: readonly RerailRuleEntry[]): void {
+    this.#forget(reported);
+    for (const file of reported) this.#owe(file, stopped);
+    for (const file of current) {
+      if (!reported.includes(file)) this.#deferred.set(file.edit.path, file);
+    }
+  }
+
+  /** The `stopped` rules of a check that reported `file` keep the preimage they report from; the other rules owe none. */
+  #owe(file: LocalFile, stopped: readonly RerailRuleEntry[]): void {
+    const owed = new Map(stopped.map(rule => [rule.id, file.owed?.get(rule.id) ?? file.base] as const));
+    if (owed.size === 0) this.#owed.delete(file.edit.path);
+    else this.#owed.set(file.edit.path, owed);
   }
 
   async #steer(check: LocalCheck, files: readonly Gathered[], violations: readonly CodeRuleViolation[]): Promise<void> {

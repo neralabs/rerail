@@ -16,6 +16,8 @@ import { RrLocalPool, type RrLocalOutcome, type RrLocalRequest } from "../../../
 import { PoolMemory } from "../../../src/engine/rr/rr-run-slots.js";
 import { ruleFileSha256 } from "../../../src/engine/rr/rr-rule-reads.js";
 import type { RrSourceGap } from "../../../src/engine/rr/rr-runner.js";
+import { localWorkerBudgets } from "../../../src/engine/rr/rr-budgets.js";
+import { removedCheckoutResult } from "../../../src/engine/rr/rr-removed-checkout.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
 const tempDirs: string[] = [];
@@ -743,6 +745,73 @@ describe("RerailLocalChecks", () => {
     expect(results.map(result => [result.status, result.failures])).toEqual([["completed", [
       { clauseId: "source", code: "source-incomplete", message: "file has syntax errors at line 1", path: "a.ts", stage: "parse" },
     ]]]);
+  });
+
+  // A part of an edit's check stops while the other completes: the other's finding is steered at once, and the next check
+  // of the file reports the stopped part's finding in the first edit's line, not the other's again.
+  it.each<[string, RrLocalOutcome]>([
+    ["killed", { status: "killed", reason: "deadline", wallMs: 9_000, peakRssBytes: 1, budgets: localWorkerBudgets() }],
+    ["waited", { status: "waited", waitedMs: 1_000, waitMs: 1_000, behind: 1 }],
+  ])("reports the lines of an edit whose other part was %s at the file's next check", async (_name, stoppedOutcome) => {
+    const root = tempDir("rr-local-stopped-");
+    const ruleDir = tempDir("rr-local-stopped-rules-");
+    const own = makeRule(ruleDir, "own-ts", ["**/*.ts"], "typescript");
+    const other = makeRule(ruleDir, "small-ts", ["**/*.ts"], "typescript");
+    const small: RerailRuleEntry = { ...other, provenance: { ...other.provenance, source: { kind: "pack", id: "small", packId: "small" } } };
+    const span = { startByte: 0, endByte: 14, startLine: 0, startColumn: 0, endLine: 0, endColumn: 14 };
+    const finding = (policy: string) => ({ policy, clause: "Bad", code: policy, message: "avoid bad", path: "a.ts", line: 1, tag: null, parameters: {}, span, fix: null });
+    let smallRuns = 0;
+    const pool = {
+      run: async ({ policies }: RrLocalRequest): Promise<RrLocalOutcome> => {
+        const policy = policies.includes(small.documents[0]!.path) ? "small-ts" : "own-ts";
+        if (policy === "small-ts" && ++smallRuns === 1) return stoppedOutcome;
+        return { status: "completed", files: 1, wallMs: 10, peakRssBytes: 1, failures: [], findings: [finding(policy)] };
+      },
+    } as unknown as RrLocalPool;
+    const steered: (readonly string[] | undefined)[] = [];
+    const checks = new RerailLocalChecks({
+      sessionId: "s1", workspaceRoot: root, rules: () => [own, small], catalogRevision: () => "v1",
+      audits: { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
+      steerTarget: { sessionId: "s1", delivery: { requestSteer: async (_s, _d, _c, metadata) => { steered.push(metadata?.ruleIds); } }, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
+      nestedCheckouts: () => [], pool,
+    });
+    writeFileSync(join(root, "a.ts"), "const bad = 1;\n");
+    await checks.check([{ path: "a.ts", language: "typescript", generatedText: "const bad = 1;\n", previousText: "" }], 1, "ai-output", "steer", "session");
+    // No run took the stopped part's time: the checkout's last check is not one a hook may wait for.
+    expect([steered, checks.quickWithin(1_000_000)]).toEqual([[["own-ts"]], false]);
+    writeFileSync(join(root, "a.ts"), "const bad = 1;\nconst ok = 2;\n");
+    await checks.check([{ path: "a.ts", language: "typescript", generatedText: "const bad = 1;\nconst ok = 2;\n", previousText: "const bad = 1;\n" }], 2, "ai-output", "steer", "session");
+    expect(steered).toEqual([["own-ts"], ["small-ts"]]);
+  });
+
+  it("ends an edit's check as nothing checked when its checkout was removed while one of its parts stopped", async () => {
+    const root = tempDir("rr-local-gone-");
+    const ruleDir = tempDir("rr-local-gone-rules-");
+    writeFileSync(join(root, "a.ts"), "const bad = 1;\n");
+    const own = makeRule(ruleDir, "own-ts", ["**/*.ts"], "typescript");
+    const other = makeRule(ruleDir, "small-ts", ["**/*.ts"], "typescript");
+    const small: RerailRuleEntry = { ...other, provenance: { ...other.provenance, source: { kind: "pack", id: "small", packId: "small" } } };
+    const span = { startByte: 0, endByte: 14, startLine: 0, startColumn: 0, endLine: 0, endColumn: 14 };
+    const pool = {
+      run: async ({ policies }: RrLocalRequest): Promise<RrLocalOutcome> => {
+        if (!policies.includes(small.documents[0]!.path)) {
+          const findings = [{ policy: "own-ts", clause: "Bad", code: "own-ts", message: "avoid bad", path: "a.ts", line: 1, tag: null, parameters: {}, span, fix: null }];
+          return { status: "completed", files: 1, wallMs: 10, peakRssBytes: 1, failures: [], findings };
+        }
+        await removeFolder(root);
+        return { status: "killed", reason: "deadline", wallMs: 9_000, peakRssBytes: 1, budgets: localWorkerBudgets() };
+      },
+    } as unknown as RrLocalPool;
+    const results: AuditResult[] = [];
+    const steered: unknown[] = [];
+    const checks = new RerailLocalChecks({
+      sessionId: "s1", workspaceRoot: root, rules: () => [own, small], catalogRevision: () => "v1",
+      audits: { start: () => "audit", finish: (_id, result) => { results.push(result); }, progress: () => undefined, interrupt: () => undefined },
+      steerTarget: { sessionId: "s1", delivery: { requestSteer: async (...steer) => { steered.push(steer); } }, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
+      nestedCheckouts: () => [], pool,
+    });
+    await checks.check([{ path: "a.ts", language: "typescript", generatedText: "const bad = 1;\n", previousText: "" }], 1, "ai-output", "steer", "session");
+    expect([results, steered]).toEqual([[removedCheckoutResult(root)], []]);
   });
 
   it("isolates session preimages from repository edits and retries deferred !asWritten session edits at turn end", async () => {
