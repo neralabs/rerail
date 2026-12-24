@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
-import { copyFile } from "node:fs/promises";
+import { copyFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import * as checks from "../../../../src/engine/catalog/pack-compile-checks.js";
 import type { RuleCatalog } from "../../../../src/engine/catalog/repository-model.js";
@@ -11,11 +11,9 @@ import * as childProcess from "../../../../src/engine/rr/rr-child-process.js";
 import { READING_IN_BACKGROUND, ruleFileSha256 } from "../../../../src/engine/rr/rr-rule-reads.js";
 import { OPEN_WAIT_MS, rrBudgets } from "../../../../src/engine/rr/rr-budgets.js";
 import { checkGroups, localGroups, localProgram, prepareInstalledPacks, prepareLocalProgram, preparationWaitMs, programKey, usedPrograms, useProgram, waitedFor } from "../../../../src/engine/rr/programs/rr-pack-program.js";
-import { publishImage, restoreImage, sealImage, type ImageOwner } from "../../../../src/engine/rr/programs/rr-program-image.js";
+import { publishImage, restoreImage, sealImage, type ImageOwner, type StoreFileCopy } from "../../../../src/engine/rr/programs/rr-program-image.js";
 import { RerailLocalChecks, type RerailLocalChecksHost } from "../../../../src/engine/rr/rr-local-checks.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
-
-vi.mock("node:fs/promises", { spy: true });
 
 const rule = { path: "a.rerail", sha256: "first" };
 const library = { path: "shared.rr", sha256: "imported" };
@@ -87,20 +85,21 @@ it("leaves a damaged image to the next build, and keeps one published again whil
   vi.spyOn(childProcess, "runChild").mockImplementation(preparing(home, "built"));
   const key = programKey(large)!;
   const damage = () => truncateSync(join(home, "rr-programs", key, "store", store));
-  const opened = async (worker: string) => {
-    const copy = await restoreImage(home, key, join(home, worker));
+  const opened = async (worker: string, copyStoreFile?: StoreFileCopy) => {
+    const copy = await restoreImage(home, key, join(home, worker), copyStoreFile);
     return copy === undefined ? undefined : readFileSync(join(copy, store), "utf8");
   };
-  const { copyFile: copy } = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  // The daemon publishes the key again once the worker has copied the damaged store, before it compares digests.
+  const republishing = async (path: string, target: string) => {
+    await mkdir(dirname(target), { recursive: true });
+    await copyFile(path, target);
+    await publish(home, key, { used: new Set() }, "published again");
+    return target;
+  };
   try {
     await publish(home, key, { used: new Set() });
     damage();
-    // The daemon publishes the key again once the worker has copied the damaged store, before it compares digests.
-    vi.mocked(copyFile).mockImplementationOnce(async (from, to, mode) => {
-      await copy(from, to, mode);
-      await publish(home, key, { used: new Set() }, "published again");
-    });
-    expect(await opened("first")).toBeUndefined();
+    expect(await opened("first", republishing)).toBeUndefined();
     // The image published again stays, and counts as stored: no build replaces it.
     expect([await prepareLocalProgram(home, large), await opened("second")]).toEqual([true, "published again"]);
     damage();

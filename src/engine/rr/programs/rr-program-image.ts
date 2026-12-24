@@ -82,8 +82,11 @@ async function entries(store: string): Promise<string[]> {
   return names.sort();
 }
 
+/** How one file of an image's store is copied into a worker's folder (`copyInto`), returning the copy's path. */
+export type StoreFileCopy = (path: string, target: string) => Promise<string>;
+
 /** Hash what the worker will open, not a list of paths supplied by an image. Never follow a link out of it. */
-async function digest(store: string, copy?: string): Promise<string> {
+async function digest(store: string, copy: string | undefined, copyStoreFile: StoreFileCopy): Promise<string> {
   const hash = createHash("sha256");
   let left = STORE_SIZE_BOUND;
   for (const name of await entries(store)) {
@@ -96,7 +99,7 @@ async function digest(store: string, copy?: string): Promise<string> {
     left -= file.size;
     if (!file.isFile()) throw new Error("Invalid program store");
     if (left < 0) throw new ImageTooLarge("Oversized program store");
-    const target = copy === undefined ? path : await copyInto(path, join(copy, name));
+    const target = copy === undefined ? path : await copyStoreFile(path, join(copy, name));
     hash.update(JSON.stringify([name, file.size]));
     await hashFile(target, hash);
   }
@@ -119,7 +122,7 @@ async function copyInto(path: string, target: string): Promise<string> {
 
 /** Size and hash each closed store before it can become part of a published program. */
 export async function sealImage(stage: string): Promise<void> {
-  await replaceFile(join(stage, "digest"), await digest(join(stage, "store")), { mode: 0o600 });
+  await replaceFile(join(stage, "digest"), await digest(join(stage, "store"), undefined, copyInto), { mode: 0o600 });
 }
 
 /** Move a closed child store under the still-private parent before publishing the selection. */
@@ -194,12 +197,12 @@ async function installedFor(image: string): Promise<string | undefined> {
  * holds no lock, so it leaves a damaged image where it is and marks it with the digest it read (`hasImage`): the next
  * build replaces it under the home's lock, and an image published since that read keeps its place.
  */
-export async function restoreImage(home: string, key: string, directory: string): Promise<string | undefined> {
+export async function restoreImage(home: string, key: string, directory: string, copyStoreFile: StoreFileCopy = copyInto): Promise<string | undefined> {
   const source = image(home, key);
   const copy = join(directory, "program");
   try {
     const expected = await readFile(join(source, "digest"), "utf8");
-    if (await digest(join(source, "store"), copy) === expected) return copy;
+    if (await digest(join(source, "store"), copy, copyStoreFile) === expected) return copy;
     await writeFile(join(source, DAMAGED_FILE), expected, { mode: 0o600 });
   } catch {
     // A concurrent eviction can remove any of the files between listing and copying.
