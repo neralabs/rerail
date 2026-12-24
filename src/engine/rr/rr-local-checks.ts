@@ -270,8 +270,8 @@ export class RerailLocalChecks {
   }
 
   /**
-   * Each program's shared build is asked for, and waited for where it is the one running (`#shared`), before a worker
-   * opens the program under the file's deadline. A program not stored by then, the worker prepares itself.
+   * Each large program's shared build is asked for, and waited for where it is the one running (`#shared`), before a
+   * worker opens the program under the file's deadline. A program not stored by then, its worker compiles itself.
    */
   async #checkPrepared(written: readonly Gathered[], owner: AuditOwner, active: readonly RerailRuleEntry[], matching: readonly RerailRuleEntry[]): Promise<void> {
     const groups = localGroups(active, matching);
