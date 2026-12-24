@@ -1,16 +1,16 @@
 # Tests: share rerail migrate's seeded properties between five files
 
-For [pull request #1928](https://github.com/neralabs/rerail/pull/1928), head da9bb300f636. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/the-upgrade-properties-share-the-shards`, not opened yet, head cb13e0f6762d. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
 **Should rerail migrate's property tests run as five files that CI's shards run side by side, each case unchanged?**
 
-**We recommend:** approve once the times table holds the five files' rows from this pull request's CI run: no case, seed or assertion changes, and one seed still runs alone.
+**We recommend:** approve: no case, seed or assertion changes, and one seed still runs alone; the times table takes the five files' rows after the merge.
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 1,770 lines in 15 files: 157 ship, 1,613 are tests and text | Tests only. No product source changes: test/ and scripts/generate/. | The times table. Its generator reads this pull request's CI run first. | 4 |
+| 1,772 lines in 16 files: 157 ship, 1,615 are tests and text | Tests only. No product source changes: test/ and scripts/generate/. | The merge queue's run. The table takes its rows from it afterwards. | 4 |
 
 ## 2. Intent, and the gap
 
@@ -32,7 +32,7 @@ The merge queue's runs of 22 December 2026: the slowest Windows unit job held on
 
 ## 3. Where to look
 
-<img src="map.png" width="544" alt="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, Share the seeds between files, low risk, 33 lines; B, Queue runs and kept rows, low risk, 124 lines. Read first: seed-shares.ts, unit-test-times.mjs. To skim: 1,611 lines of tests and 2 lines of which runs the generator reads.">
+<img src="map.png" width="544" alt="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, Share the seeds between files, low risk, 33 lines; B, Queue runs and kept rows, low risk, 124 lines. Read first: seed-shares.ts, unit-test-times.mjs. To skim: 1,613 lines of tests and 2 lines of which runs the generator reads.">
 
 1. **Read first**, 3 min: `seed-shares.ts`: `fileSeeds`. Does every seed fall to one file for any range RERAIL_UPGRADE_SEEDS names, and does each file's name give its share?
 2. **Read first**, 2 min: `unit-test-times.mjs`: `queueRunsOnMain`, `fileMedians`, `firstShardExtraMs`. Is a queue run's tree on main the sign its code landed, and is a kept row right?
@@ -50,7 +50,7 @@ Each case runs once, in one of five files; one seed still runs alone.
 | Change | Check | Its limit, or why it does not hold yet |
 |---|---|---|
 | A. Seed shares | rules scan: nothing new | The largest file, the crash seeds 2 and 4, took 30% of the old file's time on one Linux machine: about 190 s on Windows CI, 130 s on Linux. |
-| A. Seed shares | Windows 11: no new failure | The times table has no rows for the five files until its generator reads a CI run that ran them; no Windows run here. |
+| A. Seed shares | Windows 11: no new failure | The times table has no rows for the five files until its generator reads the merge queue's run; a pull request's CI runs them on Linux alone. |
 | B. Queue runs | Windows 11: no new failure | A queue run older than main's last 100 commits is not read. |
 | A and B | CI at this head | No CI run of this head yet. |
 
@@ -94,7 +94,7 @@ It builds on main and merges cleanly. #1673 changes the generator README, and Gi
 
 1. **Headless scan** its test file still outlasts a shard's mean; an open pull request changes it.
 2. **Long files** no check names a file whose time exceeds a shard's parallel share; by the table eleven do on Linux and seven on Windows.
-3. **Times table** no rows for the five files until a CI run of them.
+3. **Times table** no rows for the five files until the merge queue runs them.
 4. **Windows 11** did not run at this head.
 
 **Limits that stay**
