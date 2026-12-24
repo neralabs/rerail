@@ -35,6 +35,7 @@ const WINDOWS_SHARD_ONE = actionsLog([
   '\u001b[36;1mnode_modules/.bin/vitest run --dir test --shard=1/5 "$@"\u001b[0m',
   "env:",
   "  TESTS: ",
+  "  UNIT: all",
   "##[endgroup]",
   " \u001b[32m✓\u001b[39m test/engine/a.test.ts \u001b[2m(45 tests)\u001b[22m\u001b[33m 353000\u001b[2mms\u001b[22m\u001b[39m",
   "\u001b[2m   Duration \u001b[22m 300.00s\u001b[2m (tests 91%)\u001b[22m",
@@ -68,7 +69,13 @@ function selectionLog(file, ms) {
 /** A times file as the generator writes it. */
 const timesFile = (times) => `export const UNIT_TEST_TIMES: TestTimes = ${JSON.stringify(times, null, 2)};\n`;
 
-const QUEUE_RUNS = "repos/{owner}/{repo}/actions/workflows/ci.yml/runs?event=pull_request&actor=mergify%5Bbot%5D&per_page=12&status=success";
+/** Whether `path` asks for ci.yml's successful pull request runs by the merge queue's bot, at any page size. */
+function queueRuns(path) {
+  const [where, query] = path.split("?");
+  const parameters = new URLSearchParams(query);
+  const asked = ["event", "actor", "status"].map((name) => parameters.get(name));
+  return where === "repos/{owner}/{repo}/actions/workflows/ci.yml/runs" && asked.join(" ") === "pull_request mergify[bot] success";
+}
 
 describe("unit-test-times", () => {
   it("allows escape sequences when reading a job log", () => {
@@ -168,7 +175,7 @@ describe("unit-test-times", () => {
   it("reads the merge queue's runs whose tree reached main, beside main's own", () => {
     const gh = vi.fn((args) => {
       const path = args[0] === "--paginate" ? args[1] : args[0];
-      if (path === QUEUE_RUNS) {
+      if (queueRuns(path)) {
         return JSON.stringify({
           workflow_runs: [
             { id: 303, created_at: "2026-12-22T03:00:00Z", head_branch: "mergify/merge-queue/a", head_commit: { tree_id: "landed" } },
@@ -185,11 +192,11 @@ describe("unit-test-times", () => {
     expect(latestUnitRuns(3, gh).map(({ run }) => run)).toEqual(["303", "101"]);
   });
 
-  it("keeps the table's row for a file the named runs did not run, and its first shard's step unless a run of every file times it", () => {
+  it("keeps the table's row for a file the named runs did not run, and its first shard's step when they ran a selection", () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
-    const ran = "test/scripts/unit-test-times.test.mjs";
-    const alsoRan = "test/support/shards/time-balanced-sequencer.test.ts";
-    const notRun = "test/scripts/check/test-selection.test.mjs";
+    const ran = "test/ran.test.ts";
+    const alsoRan = "test/also-ran.test.ts";
+    const notRun = "test/not-run.test.ts";
     const answers = new Map([
       ["--paginate repos/{owner}/{repo}/actions/runs/11/jobs --jq .jobs[] | tojson", jobsListing({ id: 1, name: "Unit tests (1/1)", conclusion: "success" })],
       ["--paginate repos/{owner}/{repo}/actions/runs/12/jobs --jq .jobs[] | tojson", jobsListing({ id: 2, name: "Unit tests (1/1)", conclusion: "success" })],
@@ -202,7 +209,8 @@ describe("unit-test-times", () => {
     };
     const written = [];
 
-    main(["11", "12"], (args) => answers.get(args.join(" ")), { read: () => timesFile(previous), write: (text) => written.push(text) });
+    const file = { read: () => timesFile(previous), write: (text) => written.push(text) };
+    main(["11", "12"], (args) => answers.get(args.join(" ")), file, (path) => path !== "test/gone.test.ts");
 
     expect(written.map(readTimes)).toEqual([{
       linux: { firstShardExtraMs: 50, files: { [ran]: 12, [alsoRan]: 24, [notRun]: 30 } },
@@ -229,6 +237,11 @@ describe("unit-test-times", () => {
     expect(Object.fromEntries(log.files)).toEqual({ "test/engine/a.test.ts": 353000 });
     expect(log.suiteMs).toBe(300000);
     expect(log.extraMs).toBe(60000);
+  });
+
+  it("reads a suite step that echoes UNIT: all as a run of every file, and one that echoes UNIT: some as a selection", () => {
+    expect(parseUnitLog(WINDOWS_SHARD_ONE).selected).toBe(false);
+    expect(parseUnitLog(selectionLog("test/a.test.ts", 1)).selected).toBe(true);
   });
 
   it("refuses a platform whose jobs give no test file's time, rather than writing it with none", () => {

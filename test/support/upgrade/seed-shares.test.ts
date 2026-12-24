@@ -1,4 +1,4 @@
-/** The files that share `rerail migrate`'s seeded properties (`seed-shares.ts`) run every seed once between them. */
+/** The files that share `rerail migrate`'s seeded properties (`seed-shares.ts`) hold every seed once between their shares. */
 import { readdirSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { upgradeSeeds } from "./random.js";
@@ -14,7 +14,7 @@ afterEach(() => {
 });
 
 describe("the files that share rerail migrate's seeded properties", () => {
-  it("run each seed once, one file of test/upgrade/ for each share", () => {
+  it("give each seed to one share, one file of test/upgrade/ for each share", () => {
     const files = readdirSync(UPGRADE).filter(file => /^migrate-properties-(crash-)?\d+\.test\.ts$/u.test(file));
     const named = PROPERTIES.flatMap(property => Array.from({ length: property.files }, (_, at) => property.file(at + 1)));
     expect(new Set(files)).toEqual(new Set(named));
@@ -28,6 +28,6 @@ describe("the files that share rerail migrate's seeded properties", () => {
   });
 
   it("refuse a file whose name is none of its property's files", () => {
-    expect(() => fileSeeds(CRASH, new URL(NO_LOSS.file(1), UPGRADE).href)).toThrow("migrate-properties-1.test.ts is none of migrate-properties-crash-1.test.ts to migrate-properties-crash-2.test.ts, the files that share its property's seeds");
+    expect(() => fileSeeds(CRASH, new URL(NO_LOSS.file(1), UPGRADE).href)).toThrow("migrate-properties-1.test.ts is none of migrate-properties-crash-1.test.ts to migrate-properties-crash-2.test.ts, the files that share its suite");
   });
 });

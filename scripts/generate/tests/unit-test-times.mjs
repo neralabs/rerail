@@ -247,7 +247,10 @@ function writeTimes(times, runs, jobCount, file) {
   console.log(`wrote ${OUTPUT} from ${jobCount} jobs of runs ${runs.join(", ")}: ${counts.join(", ")}`);
 }
 
-export function main(ids, gh = callGh, file = TIMES_FILE) {
+/** Whether the checkout has the file at `path`, from the repository root. */
+const inCheckout = (path) => existsSync(join(ROOT, path));
+
+export function main(ids, gh = callGh, file = TIMES_FILE, exists = inCheckout) {
   if (ids.some((id) => !/^\d+$/u.test(id))) throw new Error("expected numeric CI run IDs");
   let runs;
   let jobs;
@@ -263,7 +266,7 @@ export function main(ids, gh = callGh, file = TIMES_FILE) {
     jobs = runs.flatMap((run) => unitJobs(run, gh));
     if (jobs.length === 0) throw new Error(`no successful unit test jobs in runs ${runs.join(", ")}`);
   }
-  const times = unitTestTimes(jobs, (path) => existsSync(join(ROOT, path)), readTimes(file.read()));
+  const times = unitTestTimes(jobs, exists, readTimes(file.read()));
   writeTimes(times, runs, jobs.length, file);
 }
 
