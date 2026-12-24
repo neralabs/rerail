@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pull request 1717 report</title>
+<style>
+/* Base: the team page's tokens, type, layout, figures and tables. */
+/* Layout: a contents rail beside one reading column; every idea is a figure with a caption that says what to notice. */
+:root { --bg: #f7f7f5; --surface: #ffffff; --surface2: #f0f0ec; --text: #1c1c1a; --muted: #5d5d57; --border: #dcdcd5; --line: #b9b9b0; --accent: #3f4fd8; --accentsoft: #e6e8fb; --good: #1e7a46; --goodsoft: #e1f2e8; --warn: #9a5b00; --warnsoft: #fbf0dc; --bad: #b3261e; --badsoft: #fbe4e2; --info: #20639b; --infosoft: #e1eef8; --before: #a9a9a1; --shadow: 0 1px 2px rgba(0,0,0,.05), 0 2px 8px rgba(0,0,0,.04); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #141413; --surface: #1d1d1b; --surface2: #262623; --text: #ecece8; --muted: #a6a69e; --border: #3a3a36; --line: #5a5a54; --accent: #9aa6ff; --accentsoft: #252a4d; --good: #6fcf97; --goodsoft: #17301f; --warn: #f0b45a; --warnsoft: #36290f; --bad: #f28b82; --badsoft: #3a1a18; --info: #7cb8e8; --infosoft: #14283a; --before: #6f6f68; --shadow: none; color-scheme: dark; } }
+:root[data-theme="dark"] { --bg: #141413; --surface: #1d1d1b; --surface2: #262623; --text: #ecece8; --muted: #a6a69e; --border: #3a3a36; --line: #5a5a54; --accent: #9aa6ff; --accentsoft: #252a4d; --good: #6fcf97; --goodsoft: #17301f; --warn: #f0b45a; --warnsoft: #36290f; --bad: #f28b82; --badsoft: #3a1a18; --info: #7cb8e8; --infosoft: #14283a; --before: #6f6f68; --shadow: none; color-scheme: dark; }
+@media print { :root, :root[data-theme="dark"], :root:not([data-theme="light"]) { --bg: #f7f7f5; --surface: #ffffff; --surface2: #f0f0ec; --text: #1c1c1a; --muted: #5d5d57; --border: #dcdcd5; --line: #b9b9b0; --accent: #3f4fd8; --accentsoft: #e6e8fb; --good: #1e7a46; --goodsoft: #e1f2e8; --warn: #9a5b00; --warnsoft: #fbf0dc; --bad: #b3261e; --badsoft: #fbe4e2; --info: #20639b; --infosoft: #e1eef8; --before: #a9a9a1; --shadow: none; color-scheme: light; } }
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; }
+a { color: var(--accent); }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.layout { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 40px; max-width: 1200px; margin: 0 auto;
+  padding-block: 32px 80px; padding-left: max(24px, env(safe-area-inset-left, 0px)); padding-right: max(24px, env(safe-area-inset-right, 0px)); }
+nav.toc { position: sticky; top: 24px; align-self: start; font-size: 14px; max-height: calc(100vh - 48px); overflow-y: auto; }
+nav.toc .brand { font-weight: 700; font-size: 15px; margin-bottom: 12px; }
+nav.toc ol { list-style: none; margin: 0; padding: 0; counter-reset: s; }
+nav.toc li { counter-increment: s; }
+nav.toc a { display: block; padding: 5px 10px; border-radius: 6px; color: var(--muted); text-decoration: none; }
+nav.toc a::before { content: counter(s) ". "; opacity: .7; }
+nav.toc a:hover { background: var(--surface2); color: var(--text); }
+nav.toc .theme { margin-top: 16px; }
+nav.toc button { font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
+main { min-width: 0; }
+header.hero { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 28px 32px; box-shadow: var(--shadow); }
+.eyebrow { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+h1 { font-size: 34px; line-height: 1.2; margin: 6px 0 10px; text-wrap: balance; }
+h2 { font-size: 26px; line-height: 1.25; margin: 0 0 6px; text-wrap: balance; }
+h3 { font-size: 19px; margin: 34px 0 8px; text-wrap: balance; }
+h4 { font-size: 17px; margin: 0 0 6px; line-height: 1.35; text-wrap: balance; }
+.lede { font-size: 18px; color: var(--muted); margin: 0; max-width: 64ch; }
+section { margin-top: 52px; scroll-margin-top: 20px; }
+.sub { color: var(--muted); margin: 0 0 18px; max-width: 72ch; }
+p { max-width: 72ch; margin: 10px 0; }
+.muted { color: var(--muted); } .small { font-size: 14px; }
+.state { font-size: 14px; color: var(--muted); margin: 10px 0 0; max-width: none; }
+.callout { border-left: 4px solid var(--accent); background: var(--accentsoft); padding: 14px 18px; border-radius: 0 10px 10px 0; margin: 16px 0; max-width: 78ch; }
+.callout strong:first-child { display: block; margin-bottom: 2px; }
+table { width: 100%; border-collapse: collapse; font-size: 15px; }
+th, td { text-align: left; vertical-align: top; padding: 9px 12px; border-bottom: 1px solid var(--border); }
+th { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; background: var(--surface2); }
+.table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); margin: 14px 0; }
+.table-wrap table tr:last-child td { border-bottom: 0; }
+.numc { font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.k { font-weight: 700; min-width: 8.5em; }
+td.n { white-space: nowrap; }
+.tag { margin-left: 6px; font-weight: 600; font-size: 12px; padding: 1px 7px; border-radius: 6px; background: var(--surface2); border: 1px solid var(--border); white-space: nowrap; vertical-align: 1px; }
+.tag.new { background: var(--accentsoft); border-color: var(--accent); color: var(--accent); }
+
+/* The words a section needs, defined once */
+.words { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 16px 0; }
+.word { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: var(--surface); }
+.word b { display: block; } .word span { font-size: 14.5px; color: var(--muted); }
+
+/* Figures */
+figure.fg { margin: 16px 0 0; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+figure.fg figcaption { font-size: 14px; color: var(--muted); margin-top: 10px; max-width: 86ch; }
+.pns { display: grid; gap: 12px; } .pns.c2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .pns.c3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.pn { border: 1px solid var(--border); border-radius: 10px; padding: 10px; background: var(--bg); min-width: 0; }
+.pt { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; font-weight: 700; color: var(--muted); margin-bottom: 6px; }
+.pn.before .pt { color: var(--bad); } .pn.after .pt { color: var(--good); } .pn.mid .pt { color: var(--accent); }
+svg.dg { display: block; width: 100%; height: auto; max-width: 440px; margin: 0 auto; }
+svg.dg.wide { max-width: 840px; }
+svg.dg.narrow { display: none; max-width: 380px; }
+svg.dg.mock { max-width: 420px; margin: 0; }
+svg.defs { position: absolute; }
+.t { font: 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; fill: var(--text); }
+.t.b { font-weight: 700; } .t.s { font-size: 11px; fill: var(--muted); }
+.t.inv { fill: var(--surface); } .t.acc { fill: var(--accent); }
+.bx { fill: var(--surface); stroke: var(--line); stroke-width: 1.2; }
+.bx.good { fill: var(--goodsoft); stroke: var(--good); } .bx.warn { fill: var(--warnsoft); stroke: var(--warn); }
+.bx.acc { fill: var(--accentsoft); stroke: var(--accent); } .bx.info { fill: var(--infosoft); stroke: var(--info); }
+.bx.ghost { fill: none; stroke: var(--muted); stroke-dasharray: 5 4; } .bx.mono { fill: var(--surface2); }
+.bx.accf { fill: var(--accent); stroke: none; }
+.bx.zone { fill: var(--surface2); stroke: none; } .bx.zoneacc { fill: var(--accentsoft); stroke: none; }
+.sq { fill: var(--surface2); stroke: var(--line); stroke-width: .8; }
+.sq.acc { fill: var(--accent); stroke: var(--accent); } .sq.good { fill: var(--good); stroke: var(--good); }
+.sq.draft { fill: none; stroke: var(--muted); stroke-dasharray: 3 2; } .sq.hollow { fill: var(--surface); stroke: var(--line); stroke-width: 1; }
+.ar { stroke: var(--muted); stroke-width: 1.5; fill: none; }
+.ar.good { stroke: var(--good); } .ar.acc { stroke: var(--accent); }
+.ar.thin { stroke-width: .7; } .ar.dash { stroke-dasharray: 5 4; }
+line.ar.thin:not(.acc) { stroke: var(--border); stroke-width: 1; }
+.mk { fill: var(--muted); } .mk.bad { fill: var(--bad); } .mk.good { fill: var(--good); } .mk.acc { fill: var(--accent); }
+.nc { fill: var(--accent); }
+.cm { stroke: var(--muted); stroke-width: 1.5; fill: var(--surface); }
+.cm.on { fill: var(--accent); stroke: var(--accent); } .cm.off { stroke-dasharray: 3 2; }
+.bar { fill: var(--accent); } .barrm { fill: var(--before); }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 13.5px; color: var(--muted); margin: 10px 0 0; align-items: center; }
+.legend .key { display: inline-flex; align-items: center; gap: 6px; }
+.legend .sw { width: 16px; height: 10px; border-radius: 3px; display: inline-block; border: 1px solid var(--line); background: var(--surface); }
+.legend .sw.f { background: var(--good); border-color: var(--good); } .legend .sw.a { background: var(--accent); border-color: var(--accent); }
+.legend .sw.r { background: var(--before); border-color: var(--before); } .legend .sw.d { border: 1px dashed var(--muted); background: none; }
+.legend .sw.l { width: 0; height: 12px; border: 0; border-left: 1.5px dashed var(--accent); border-radius: 0; background: none; }
+
+/* Numbers, lists, rules, questions */
+.big { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 18px 0 0; }
+.big div { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: var(--bg); }
+.big b { display: block; font-size: 28px; line-height: 1.15; font-variant-numeric: tabular-nums; } .big span { font-size: 14px; color: var(--muted); }
+.three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 14px 0; }
+.lesson { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: var(--surface); }
+.lesson b { display: block; margin-bottom: 4px; } .lesson span { font-size: 14.5px; color: var(--muted); }
+.facts { margin: 12px 0; padding-left: 20px; } .facts li { margin: 5px 0; max-width: 76ch; }
+.rules { counter-reset: r; list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 8px; }
+.rules li { counter-increment: r; display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; align-items: start; max-width: 80ch; }
+.rules li::before { content: counter(r); width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: var(--surface); font-weight: 700; font-size: 13px; display: grid; place-items: center; margin-top: 1px; }
+.rl { list-style: none; padding: 0; margin: 16px 0; display: grid; gap: 8px; }
+.rl li { display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 12px; align-items: start; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 11px 14px; }
+.rl .rn { font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--accent); padding-top: 4px; white-space: nowrap; }
+.rl .x { display: block; color: var(--muted); font-size: 15px; max-width: 78ch; }
+.asks { list-style: none; padding: 0; margin: 16px 0; display: grid; gap: 12px; counter-reset: q; }
+.asks li { counter-increment: q; display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; box-shadow: var(--shadow); }
+.asks li::before { content: counter(q); width: 28px; height: 28px; border-radius: 50%; background: var(--accent); color: var(--surface); font-weight: 700; font-size: 14px; display: grid; place-items: center; }
+.asks h4 { margin: 2px 0 4px; } .asks p { margin: 4px 0; }
+.asks .now { font-size: 14.5px; color: var(--muted); }
+.anat { display: grid; grid-template-columns: minmax(0, 420px) minmax(0, 1fr); gap: 22px; align-items: start; }
+.anat .rules { margin: 0; font-size: 15px; }
+.dec { display: grid; gap: 18px; }
+.dp { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; align-items: start; }
+.dp > .dn { width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: var(--surface); font-size: 13px; display: grid; place-items: center; margin-top: 1px; }
+.dp h4 { margin: 2px 0 4px; } .dp p { margin: 4px 0; }
+.dp ul { margin: 4px 0; padding-left: 20px; } .dp li { margin: 5px 0; max-width: 76ch; }
+.dp .table-wrap { margin: 8px 0 2px; box-shadow: none; }
+.t.n { font-size: 11px; font-weight: 600; }
+.opn { fill: none; stroke: var(--accent); stroke-width: 2; }
+.legend .sw.gs { background: var(--goodsoft); border-color: var(--good); } .legend .sw.ws { background: var(--warnsoft); border-color: var(--warn); }
+.legend .sw.o { border: 2px solid var(--accent); }
+.legend .sw.as { background: var(--accentsoft); border-color: var(--accent); }
+/* The mock-up is drawn narrow, so its small lines are one unit larger than elsewhere. */
+svg.dg.anat .t.s { font-size: 12px; }
+.big a { color: inherit; }
+.ord { display: inline-block; min-width: 26px; padding: 0 6px; margin-right: 7px; border-radius: 6px; background: var(--surface2); border: 1px solid var(--border); font-size: 13px; font-variant-numeric: tabular-nums; text-align: center; }
+.sm { display: block; font-size: 13px; color: var(--muted); font-weight: 400; overflow-wrap: anywhere; }
+table.tight { font-size: 14px; } table.tight th, table.tight td { padding: 8px 10px; } table.tight td.k { min-width: 0; }
+dl.gloss { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 8px 16px; margin: 0; }
+dl.gloss dt { font-weight: 600; } dl.gloss dd { margin: 0; color: var(--muted); }
+footer { margin-top: 56px; font-size: 14px; color: var(--muted); }
+footer p { max-width: 86ch; }
+
+@media (max-width: 980px) {
+  .layout { grid-template-columns: 1fr; gap: 16px; padding-block: 16px 60px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  nav.toc { position: static; max-height: none; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+  nav.toc ol { columns: 2; }
+  .layout { display: flex; flex-direction: column; } main { display: contents; }
+  main > header.hero { order: 0; } nav.toc { order: 1; } main > section, main > footer { order: 2; }
+  .pns.c3 { grid-template-columns: 1fr; }
+  .anat { grid-template-columns: 1fr; } svg.dg.mock { margin: 0 auto; }
+}
+@media (max-width: 760px) {
+  svg.dg.wide { display: none; }
+  svg.dg.narrow { display: block; }
+}
+@media (max-width: 680px) {
+  h1 { font-size: 27px; } h2 { font-size: 22px; }
+  header.hero { padding: 20px; }
+  nav.toc ol { columns: 1; }
+  .pns.c2, .three, .words { grid-template-columns: 1fr; }
+  dl.gloss { grid-template-columns: 1fr; gap: 2px; } dl.gloss dd { margin-bottom: 8px; }
+  .rl li { grid-template-columns: 1fr; gap: 2px; }
+  .dp { grid-template-columns: 1fr; gap: 4px; }
+  figure.fg { padding: 10px; }
+  /* Tables become one card per row, each cell named by its column */
+  table.tc, table.tc tbody, table.tc tr, table.tc td { display: block; }
+  table.tc thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  table.tc tr { padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  table.tc tr:last-child { border-bottom: 0; }
+  table.tc td { padding: 2px 0; border-bottom: 0; white-space: normal; }
+  table.tc td[data-l]::before { content: attr(data-l) ": "; font-size: 13px; font-weight: 600; color: var(--muted); }
+  table.tc td:first-child { font-weight: 700; font-size: 16px; }
+  table.tc td:first-child::before { content: none; }
+}
+@media print {
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  nav.toc { display: none; } .layout { grid-template-columns: 1fr; max-width: none; padding: 0; }
+  @page { size: Letter; margin: 12mm; }
+  /* A drawing, a card or a table row never splits across two pages; a long table may, between rows. */
+  figure.fg, .lesson, .callout, .rl li, .asks li, svg, .pn, .dp, .word, .big > div, tr, .rules li, .facts li { break-inside: avoid; }
+  .table-wrap { overflow: visible; } thead { display: table-header-group; }
+  /* Print keeps the wide drawings, and the mock-up at a width whose height fits one page. */
+  svg.dg.wide { display: block; } svg.dg.narrow { display: none; }
+  .anat { grid-template-columns: 1fr; } svg.dg.anat { max-width: 400px; margin: 0 auto; }
+  /* Print is denser than the screen: the whole page at 82%, full-width text, no page tint. */
+  body { zoom: 0.82; background: #fff; }
+  p, .sub, .lede, figure.fg figcaption, .facts li, .rules li, .callout, footer p, .rl .x { max-width: none; }
+  .big { grid-template-columns: repeat(4, minmax(0, 1fr)); } .pns.c3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  h2, h3, h4, .sub { break-after: avoid; } .sub { break-inside: avoid; }
+  section { margin-top: 26px; }
+  header.hero, .asks li { box-shadow: none; }
+  a { color: inherit; text-decoration: none; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+
+/* The report's own parts. Risk is an ordered scale, so it is one hue from light to dark, and every use carries its word. */
+:root { --r-low: #f6d5d1; --r-med: #d9695f; --r-high: #8a1c16; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --r-low: #55302d; --r-med: #c45a51; --r-high: #ffb9b1; } }
+:root[data-theme="dark"] { --r-low: #55302d; --r-med: #c45a51; --r-high: #ffb9b1; }
+@media print { :root, :root[data-theme="dark"], :root:not([data-theme="light"]) { --r-low: #f6d5d1; --r-med: #d9695f; --r-high: #8a1c16; } }
+.rk { stroke: none; } .rk.high { fill: var(--r-high); } .rk.med { fill: var(--r-med); }
+.rk.low { fill: var(--r-low); stroke: var(--r-med); stroke-width: 1; } .rk.skim, .rk.was { fill: var(--before); } .rk.now { fill: var(--accent); } .rk.tick { fill: var(--text); }
+.bx.hib { fill: var(--surface2); stroke: var(--r-high); stroke-width: 1.5; }
+.lt { fill: var(--surface); stroke: var(--text); stroke-width: 1.3; }
+.mh { fill: var(--good); } .mt { fill: none; stroke: var(--surface); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.ml { fill: var(--surface); stroke: var(--warn); stroke-width: 1.6; } .mlf { fill: var(--warn); }
+/* A check that does not hold yet: an empty dashed ring. */
+.mo { fill: var(--surface); stroke: var(--muted); stroke-width: 1.6; stroke-dasharray: 3 2; }
+.rule { stroke: var(--line); stroke-width: 1; }
+svg.dg.grid { max-width: 470px; } svg.dg.pic { max-width: 380px; margin: 0; }
+/* The flag of an answer changed on purpose: filled for the change of intent, hollow for the others. */
+svg.fl { width: 13px; height: 15px; flex: none; vertical-align: -2px; margin-right: 5px; fill: var(--surface); stroke: var(--warn); stroke-width: 1.7; stroke-linejoin: round; }
+svg.fl.full { fill: var(--warn); }
+.q { border-left: 4px solid var(--accent); background: var(--accentsoft); padding: 12px 18px; border-radius: 0 10px 10px 0; margin: 12px 0 10px; }
+.q .ql { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; font-weight: 700; color: var(--accent); }
+.q p { font-size: 18px; line-height: 1.4; margin: 3px 0 6px; max-width: 80ch; }
+.q ol { margin: 0; padding-left: 22px; font-size: 15px; } .q li { margin: 1px 0; }
+.rec { margin: 10px 0 0; max-width: 100ch; font-size: 16px; }
+.hero .big { margin-top: 12px; } .hero .big div { padding: 10px 14px; }
+.big b.w { font-size: 21px; } .hero .big span { font-size: 13.5px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface2); white-space: nowrap; }
+.chip i { width: 13px; height: 9px; border-radius: 2px; display: inline-block; }
+.chip svg.fl { margin-right: 0; }
+.chip.high i { background: var(--r-high); } .chip.medium i { background: var(--r-med); } .chip.low i { background: var(--r-low); outline: 1px solid var(--r-med); }
+.chip.intent { border-color: var(--warn); background: var(--warnsoft); } .chip.answer { border-color: var(--warn); }
+.lb { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; border: 1.5px solid var(--text); font-weight: 700; font-size: 13.5px; background: var(--surface); flex: none; }
+/* Part 2: a row per change, three cells joined by arrows. A table, so a screen reader reads it by row and a phone stacks it. */
+table.it { border-collapse: separate; border-spacing: 14px 9px; font-size: 14.5px; line-height: 1.45; }
+table.it th { background: none; padding: 0 2px; border: 0; }
+table.it td { border: 1.2px solid var(--line); border-radius: 9px; padding: 9px 11px; position: relative; }
+table.it td.k { border: 0; padding: 9px 0 0; min-width: 0; font-weight: 400; }
+table.it td.k b { display: block; margin: 5px 0 4px; }
+table.it td.in { background: var(--surface2); }
+table.it td.now { background: var(--goodsoft); border-color: var(--good); }
+table.it tr.intent td.now { background: var(--warnsoft); border-color: var(--warn); }
+table.it tr.intent td:not(.k) { border-width: 2.4px; border-color: var(--warn); }
+table.it td.fo::after, table.it td.now::after { content: ""; position: absolute; left: -12px; top: 50%; margin-top: -5px; border: 5px solid transparent; border-left: 7px solid var(--muted); border-right: 0; }
+.tagx { display: inline-block; font-size: 12px; color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 0 6px; background: var(--surface); white-space: nowrap; }
+figure.fg.flat { padding: 4px; } figure.fg.flat figcaption { margin: 6px 12px 10px; }
+/* A drawing beside its text: side by side on a desktop and on paper, stacked on a phone. */
+.duo { display: grid; grid-template-columns: minmax(0, 430px) minmax(0, 1fr); gap: 22px; align-items: start; margin-top: 14px; }
+.duo figure.fg { margin: 0; } .duo > div > :first-child { margin-top: 0; }
+.steps { counter-reset: st; list-style: none; padding: 0; margin: 0 0 8px; display: grid; gap: 7px; }
+.steps li, .skim { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 10px; align-items: start; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; font-size: 14.5px; line-height: 1.45; }
+.steps li { counter-increment: st; }
+.steps li::before { content: counter(st); width: 24px; height: 24px; border-radius: 50%; background: var(--surface2); border: 1px solid var(--line); font-weight: 700; font-size: 13px; display: grid; place-items: center; }
+.steps li.first::before { background: var(--accent); border-color: var(--accent); color: var(--surface); }
+.steps .min, .skim .min { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--muted); white-space: nowrap; margin-left: 6px; }
+.steps .x, .skim .x { display: block; color: var(--muted); } .steps b { overflow-wrap: anywhere; } .steps b code { white-space: normal; }
+#grid figure.fg { max-width: 560px; }
+.steps .rf, .skim .rf { font-size: 11.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--accent); margin-right: 6px; }
+/* What can be skimmed is set apart from the steps: a dashed frame, a grey bar where a step has its number. */
+.skim { border-style: dashed; background: var(--surface2); } .skim .rf { color: var(--muted); }
+.skim i { width: 22px; height: 10px; border-radius: 3px; background: var(--before); margin-top: 7px; }
+.dblock { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 18px; box-shadow: var(--shadow); margin: 12px 0; }
+.dblock h3 { margin: 0 0 4px; font-size: 17.5px; } .dblock p { margin: 4px 0; max-width: none; }
+.dblock .table-wrap { box-shadow: none; } .dblock .pns { margin: 12px 0; }
+.lines { list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 7px; }
+.lines > li { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 8px 14px; }
+ol.lines { counter-reset: q; } ol.lines > li { counter-increment: q; display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 10px; }
+ol.lines > li::before { content: counter(q); width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: var(--surface); font-weight: 700; font-size: 13px; display: grid; place-items: center; margin-top: 1px; }
+/* Folded parts. A card's summary is its one line in view. */
+details.ev, details.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; margin: 8px 0; }
+details.ev { padding: 2px 14px; } details.ev > summary { cursor: pointer; font-weight: 600; font-size: 14.5px; padding: 7px 0; color: var(--muted); }
+details.ev[open] > summary { border-bottom: 1px solid var(--border); margin-bottom: 8px; color: var(--text); }
+details.ev .table-wrap { box-shadow: none; }
+details.card > summary { list-style: none; cursor: pointer; display: flex; flex-wrap: wrap; gap: 5px 9px; align-items: center; padding: 9px 14px; }
+details.card > summary::-webkit-details-marker { display: none; }
+details.card > summary .sx { flex: 1 1 320px; font-size: 15px; }
+details.card > summary::after { content: "+"; font-weight: 700; font-size: 18px; line-height: 1; color: var(--accent); }
+details.card[open] > summary { border-bottom: 1px solid var(--border); } details.card[open] > summary::after { content: "\2212"; }
+.card .two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 360px); gap: 20px; align-items: start; padding: 12px 14px 14px; }
+.kv { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 6px 12px; margin: 0; }
+.kv dt { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; padding-top: 3px; }
+.kv dd { margin: 0; font-size: 14.5px; }
+.card figure { margin: 0; } .card figcaption { font-size: 13px; color: var(--muted); margin-top: 6px; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .9em; background: var(--surface2); padding: 1px 4px; border-radius: 4px; overflow-wrap: anywhere; }
+td .src { display: block; font-size: 13px; color: var(--muted); margin-top: 3px; overflow-wrap: anywhere; }
+@media (max-width: 840px) { .duo { grid-template-columns: 1fr; } .card .two { grid-template-columns: 1fr; } }
+@media (max-width: 680px) {
+  .kv { grid-template-columns: 1fr; gap: 2px; } .kv dd { margin-bottom: 8px; }
+  .dblock { padding: 12px 14px; } .q p { font-size: 17px; }
+  figure.fg.flat { padding: 0; }
+  table.it { border-spacing: 0; } table.it tr { padding: 12px; }
+  table.it td:not(.k) { padding: 8px 10px; margin-top: 6px; }
+  table.it td.k { padding: 0; } table.it td.k b { display: inline; margin: 0 6px; }
+  table.it td.fo::after, table.it td.now::after { content: none; }
+}
+
+/* At phone width nothing may force a sideways scroll: the cells and tags kept on one line elsewhere may wrap. */
+@media (max-width: 480px) {
+  td.n, .numc, .tag, .tagx, .chip, .rl .rn, .steps .min, .skim .min { white-space: normal; overflow-wrap: anywhere; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  /* A token longer than the line (a commit id, a path, an address) breaks where it must, in any prose. */
+  p, li, dd, summary { overflow-wrap: anywhere; }
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" class="defs" aria-hidden="true"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk "/></marker><marker id="ah-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk bad"/></marker><marker id="ah-good" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk good"/></marker><marker id="ah-acc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk acc"/></marker></defs></svg>
+<div class="layout">
+<nav class="toc" aria-label="Contents">
+  <div class="brand">Decision report</div>
+  <ol><li><a href="#decision">The decision</a></li>
+<li><a href="#intent">Intent and the gap</a></li>
+<li><a href="#look">Where to look</a></li>
+<li><a href="#grid">Risk and verification</a></li>
+<li><a href="#changes">The changes</a></li>
+<li><a href="#decisions">The decisions</a></li>
+<li><a href="#fits">How it fits</a></li>
+<li><a href="#gaps">Not covered</a></li>
+<li><a href="#asks">Our asks</a></li>
+<li><a href="#evidence">Evidence</a></li>
+</ol>
+  <div class="theme"><button type="button" id="theme-toggle">Light or dark</button></div>
+</nav>
+<main>
+<header class="hero" id="decision">
+  <div class="eyebrow">Decision report &middot; Rerail pull request #1717</div>
+  <h1>Prepare each pack&#x27;s program once, and let edits wait for it</h1>
+  <div class="q"><div class="ql">1. The one question</div>
+  <p>Should an edit wait for the daemon&#x27;s build of its program instead of compiling its own?</p>
+  </div>
+  <p class="rec"><b>We recommend:</b> wait for a running build of a program of 128 rules or more that no worker holds and that runs at the daemon&#x27;s priority; else compile in the worker.</p>
+  <div class="big">
+    <div><b class="w">4,223 lines</b><span>in 51 files. 1,774 ship, 44 run in every test run, 2,405 are tests and text.</span></div><div><b class="w">High risk review</b><span>Review the CLI and pack installation.</span></div><div><b class="w">Waits on Review</b><span>Main 843fafcc3942 merged; check #1718&#x27;s pool changes.</span></div><div><b class="w">4 not verified</b><span><a href="#gaps">Part 8</a> lists each.</span></div>
+  </div>
+  <p class="state">Read from <a href="https://github.com/neralabs/rerail/pull/1717">GitHub</a> on 24 December 2026, at head 152c3c1c320d.</p>
+</header>
+<section id="intent"><h2>2. Intent, and the gap</h2>
+<figure class="fg flat"><table class="tc it"><colgroup><col style="width:15%"><col style="width:25%"><col style="width:29%"><col style="width:31%"></colgroup><thead><tr><th>Change</th><th>Intended</th><th>Found</th><th>Now</th></tr></thead><tbody><tr><td class="k"><span class="lb">A</span><b>File-local preparation</b></td><td class="in" data-l="Intended">Compile a pack once, and check each edit soon after it. <span class="tagx">main</span></td><td class="fo" data-l="Found">Each new worker compiled 232 policies again in its first check. <span class="tagx">#1681</span></td><td class="now" data-l="Now"><b>Closes the gap</b> by preparing each program once in the daemon, which a worker opens within its first check&#x27;s deadline.</td></tr><tr><td class="k"><span class="lb">B</span><b>Edit groups</b></td><td class="in" data-l="Intended">Check an edit with the programs prepared ahead. <span class="tagx">main</span></td><td class="fo" data-l="Found">That program changes with each edit, so none could be prepared ahead. <span class="tagx">#1681</span></td><td class="now" data-l="Now"><b>Closes the gap</b> by running each pack&#x27;s rules as their own group.</td></tr></tbody></table>
+<figcaption>Linux tests and first-edit measurements in December 2026.</figcaption></figure>
+<details class="ev"><summary>Sources at main, and causes</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:16%"><col style="width:42%"><col style="width:42%"></colgroup><thead><tr><th>Change</th><th>Where main states the intent</th><th>The cause, and what was measured</th></tr></thead><tbody><tr><td class="k">A. File-local preparation</td><td data-l="Where main states the intent"><code>src/engine/rr/rr-local-pool.ts:8</code> says each worker “keeps compiled programs hot”.</td><td data-l="The cause, and what was measured">No compiled program outlived its worker. Moving the build into installation delayed pack commands.</td></tr><tr><td class="k">B. Edit groups</td><td data-l="Where main states the intent"><code>src/engine/rr/rr-local-checks.ts</code> on main runs an edit with one program of the rules that take its files.</td><td data-l="The cause, and what was measured">The rules that take a file differ from file to file; a pack&#x27;s whole active set does not, so the daemon can prepare it.</td></tr></tbody></table></div></details>
+</section><section id="look"><h2>3. Where to look</h2>
+<p class="sub">Minutes are our estimate.</p>
+<div class="duo"><figure class="fg"><svg viewBox="0 0 340 279" role="img" aria-label="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, Prepare packs off the edit, high risk, 1,024 lines; B, Check edits in prepared groups, high risk, 794 lines. Read first: rule-pack-store.ts, rr-pack-program.ts, rr-local-checks.ts. To skim: 2,397 lines of tests and 8 lines of privacy page, threat model and release note." class="dg map"><text x="4" y="14" class="t b">Code to read</text><text x="336" y="14" text-anchor="end" class="t s">bar: changed lines</text><rect x="4.5" y="24.5" width="19" height="19" rx="5" class="lt"/><text x="14" y="38" text-anchor="middle" class="t b">A</text><rect x="30" y="29" width="14" height="10" rx="2" class="rk high"/><text x="49" y="38" class="t s">High risk, 1,024 lines</text><text x="128" y="59" text-anchor="end" class="t s">rule-pack-store.ts</text><g><title>rule-pack-store.ts: 2 changed lines, high risk</title><path d="M134 50h0a2 2 0 0 1 2 2v7a2 2 0 0 1 -2 2h0z" class="rk high"/></g><text x="139.209" y="59" class="t n">2</text><text x="336" y="59" text-anchor="end" class="t b acc">read first</text><circle cx="254" cy="55" r="8.5" class="nc"/><text x="254" y="59" text-anchor="middle" class="t b inv">1</text><text x="128" y="76" text-anchor="end" class="t s">rr-pack-program.ts</text><g><title>rr-pack-program.ts: 410 changed lines, high risk</title><path d="M134 67h38.8571a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-38.8571z" class="rk high"/></g><text x="181.857" y="76" class="t n">410</text><text x="336" y="76" text-anchor="end" class="t b acc">read first</text><circle cx="254" cy="72" r="8.5" class="nc"/><text x="254" y="76" text-anchor="middle" class="t b inv">2</text><text x="128" y="93" text-anchor="end" class="t s">13 other files</text><g><title>13 other files: 612 changed lines, high risk</title><path d="M134 84h59.9721a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-59.9721z" class="rk high"/></g><text x="202.972" y="93" class="t n">612</text><rect x="4.5" y="107.5" width="19" height="19" rx="5" class="lt"/><text x="14" y="121" text-anchor="middle" class="t b">B</text><rect x="30" y="112" width="14" height="10" rx="2" class="rk high"/><text x="49" y="121" class="t s">High risk, 794 lines</text><text x="128" y="142" text-anchor="end" class="t s">rr-local-checks.ts</text><g><title>rr-local-checks.ts: 241 changed lines, high risk</title><path d="M134 133h21.1916a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-21.1916z" class="rk high"/></g><text x="164.192" y="142" class="t n">241</text><text x="336" y="142" text-anchor="end" class="t b acc">read first</text><circle cx="254" cy="138" r="8.5" class="nc"/><text x="254" y="142" text-anchor="middle" class="t b inv">3</text><text x="128" y="159" text-anchor="end" class="t s">11 other files</text><g><title>11 other files: 553 changed lines, high risk</title><path d="M134 150h53.8049a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-53.8049z" class="rk high"/></g><text x="196.805" y="159" class="t n">553</text><line x1="4" y1="173" x2="336" y2="173" class="ar thin"/><text x="4" y="193" class="t b">Skim: tests and text</text><text x="128" y="213" text-anchor="end" class="t s">tests of A</text><g><title>Tests of change A: 962 changed lines, skim</title><path d="M134 204h96.5575a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-96.5575z" class="rk skim"/></g><text x="239.557" y="213" class="t n">962</text><text x="128" y="230" text-anchor="end" class="t s">tests of B</text><g><title>Tests of change B: 1,435 changed lines, skim</title><path d="M134 221h146a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-146z" class="rk skim"/></g><text x="289" y="230" class="t n">1,435</text><text x="128" y="247" text-anchor="end" class="t s">Docs and notes</text><g><title>Privacy page, threat model and release note: 8 lines</title><path d="M134 238h0a2 2 0 0 1 2 2v7a2 2 0 0 1 -2 2h0z" class="rk skim"/></g><text x="139.836" y="247" class="t n">8</text><rect x="4" y="263" width="14" height="10" rx="2" class="rk high"/><text x="22" y="272" class="t s">High</text><rect x="62.8" y="263" width="14" height="10" rx="2" class="rk med"/><text x="80.8" y="272" class="t s">Medium</text><rect x="133" y="263" width="14" height="10" rx="2" class="rk low"/><text x="151" y="272" class="t s">Low risk</text><rect x="214.6" y="263" width="14" height="10" rx="2" class="rk skim"/><text x="232.6" y="272" class="t s">Skim</text></svg>
+<figcaption>Start with installation, then the program store and the edit&#x27;s groups.</figcaption></figure>
+<div><ol class="steps"><li class="first"><div><span class="rf">Read first</span><b><code>rule-pack-store.ts</code>: <code>installChecked</code></b><span class="min">5 min</span><span class="x">Does a validated installation return without waiting for preparation?</span></div></li><li class="first"><div><span class="rf">Read first</span><b><code>rr-pack-program.ts</code>: <code>prepareLocalProgram</code>, <code>buildingOther</code> and the refusals</b><span class="min">5 min</span><span class="x">Do the daemon, an opening and an edit share one build, and does a refusal stay with its group?</span></div></li><li class="first"><div><span class="rf">Read first</span><b><code>rr-local-checks.ts</code>: <code>#checkPrepared</code></b><span class="min">5 min</span><span class="x">Does an edit wait only for its own running build, and run only rules that take the file?</span></div></li><li><div><b><code>rr-session.ts</code>, <code>rr-child.ts</code>, <code>rr-local-pool.ts</code>, <code>rr-child-process.ts</code>, <code>rr-messages.ts</code>, <code>rr-rule-scope.ts</code>, <code>rr-budgets.ts</code> and <code>rr-checkout-runs.ts</code></b><span class="min">25 min</span></div></li><li><div><b><code>rr-program-image.ts</code>, <code>rr-program-pins.ts</code>, <code>rr-checkout-programs.ts</code>, <code>rr-preparation-requests.ts</code>, <code>daemon.ts</code>, <code>index.ts</code>, <code>check-owned-builtins.mjs</code> and <code>pack-compile-checks.ts</code></b><span class="min">20 min</span></div></li><li><div><b><code>packs-cli.ts</code>, <code>project-cli.ts</code>, <code>repository-setup.ts</code>, <code>rule-draft.ts</code>, <code>repository-operations.ts</code>, <code>claude-hook.ts</code>, <code>rr-violations.ts</code> and <code>daemon-harness.ts</code></b><span class="min">15 min</span></div></li></ol>
+<div class="skim"><i></i><div><span class="rf">Then skim</span><b>Tests and text</b><span class="min">25 min</span><span class="x">Read the first edit, worker reuse and kept-program cases. Test helpers count with tests.</span></div></div>
+</div></div>
+</section><section id="grid"><h2>4. Risk against verification</h2>
+<figure class="fg"><svg viewBox="0 0 340 191" role="img" aria-label="The changes by risk, high on top, against six checks. A, Preparation, high risk: fails without the fix holds with a limit, independent review does not hold yet, users lose nothing holds with a limit, rules scan: nothing new holds with a limit, Windows 11: no new failure does not hold yet. B, Edit groups, high risk: fails without the fix holds with a limit, independent review does not hold yet, users lose nothing holds with a limit, rules scan: nothing new holds with a limit, Windows 11: no new failure holds with a limit. CI at this head holds with a limit for every change." class="dg grid"><text x="150" y="13" text-anchor="middle" class="t b">1</text><text x="184" y="13" text-anchor="middle" class="t b">2</text><text x="218" y="13" text-anchor="middle" class="t b">3</text><text x="252" y="13" text-anchor="middle" class="t b">4</text><text x="286" y="13" text-anchor="middle" class="t b">5</text><text x="320" y="13" text-anchor="middle" class="t b">6</text><rect x="1" y="20" width="338" height="82" rx="8" class="bx hib"/><rect x="9" y="25" width="14" height="10" rx="2" class="rk high"/><text x="28" y="34" class="t s b">High risk</text><rect x="8.5" y="42.5" width="19" height="19" rx="5" class="lt"/><text x="18" y="56" text-anchor="middle" class="t b">A</text><text x="34" y="56" class="t b">Preparation</text><g><title>Preparation, fails without the fix: Medians of 5 at 38c321a412ef against main 843fafcc3942: a first Python edit 19.1 against 37.3 s with the pack prepared, and 30.8 against 30.8 s while it is prepared; no Python finding by Stop on either side.</title><circle cx="150" cy="52" r="7.4" class="ml"/><path d="M150 44.6A7.4 7.4 0 0 0 150 59.4Z" class="mlf"/></g><g><title>Preparation, independent review: A person must review `src/cli/` and `src/setup/rule-pack-store.ts` under REVIEW.md:65,67.</title><circle cx="184" cy="52" r="7.4" class="mo"/></g><g><title>Preparation, users lose nothing: By the engine&#x27;s own trace a first Python edit that opened the stored program prepared 0 programs, against 8 with nothing stored; the case fails for an empty store or a copy of another program.</title><circle cx="218" cy="52" r="7.4" class="ml"/><path d="M218 44.6A7.4 7.4 0 0 0 218 59.4Z" class="mlf"/></g><g><title>Preparation, rules scan: nothing new: At 152c3c1c320d, Rerail built from main ran 93 rules: 0 new Steer, Log and complexity findings.</title><circle cx="252" cy="52" r="7.4" class="ml"/><path d="M252 44.6A7.4 7.4 0 0 0 252 59.4Z" class="mlf"/></g><g><title>Preparation, Windows 11: no new failure: CI at this head, run 51647955983, ran and passed the cases on Windows Server 2025, the first Python edit, the preparation lock and the store&#x27;s moves among them; the times are Linux only.</title><circle cx="286" cy="52" r="7.4" class="mo"/></g><g><title>Preparation, CI at this head: Our fork&#x27;s CI passed whole at this head on Linux and Windows; not macOS.</title><circle cx="320" cy="52" r="7.4" class="ml"/><path d="M320 44.6A7.4 7.4 0 0 0 320 59.4Z" class="mlf"/></g><line x1="8" y1="68" x2="332" y2="68" class="ar thin"/><rect x="8.5" y="74.5" width="19" height="19" rx="5" class="lt"/><text x="18" y="88" text-anchor="middle" class="t b">B</text><text x="34" y="88" class="t b">Edit groups</text><g><title>Edit groups, fails without the fix: A next Python session&#x27;s edit is 7.4 against 6.8 s with the pack prepared and 4.9 against 6.4 s after a first edit made during preparation, at 38c321a412ef; a next JavaScript session&#x27;s edit 1.4 against 2.4 s.</title><circle cx="150" cy="84" r="7.4" class="ml"/><path d="M150 76.6A7.4 7.4 0 0 0 150 91.4Z" class="mlf"/></g><g><title>Edit groups, independent review: A person must review `src/cli/` and `src/setup/rule-pack-store.ts` under REVIEW.md:65,67.</title><circle cx="184" cy="84" r="7.4" class="mo"/></g><g><title>Edit groups, users lose nothing: A home&#x27;s first tool call at 38c321a412ef, medians of 12 homes: with the complexity pack 1,230 against 1,308 ms; with one Python rule, 403 against 372 ms, while the start reads the checkout&#x27;s rules.</title><circle cx="218" cy="84" r="7.4" class="ml"/><path d="M218 76.6A7.4 7.4 0 0 0 218 91.4Z" class="mlf"/></g><g><title>Edit groups, rules scan: nothing new: At 152c3c1c320d, Rerail built from main ran 93 rules: 0 new Steer, Log and complexity findings.</title><circle cx="252" cy="84" r="7.4" class="ml"/><path d="M252 76.6A7.4 7.4 0 0 0 252 91.4Z" class="mlf"/></g><g><title>Edit groups, Windows 11: no new failure: Putting back rr-child.ts&#x27;s static import of the image module fails rr-child-bundle.test.ts:20. A describing child still starts within 4 ms of main.</title><circle cx="286" cy="84" r="7.4" class="ml"/><path d="M286 76.6A7.4 7.4 0 0 0 286 91.4Z" class="mlf"/></g><g><title>Edit groups, CI at this head: Our fork&#x27;s CI passed whole at this head on Linux and Windows; not macOS.</title><circle cx="320" cy="84" r="7.4" class="ml"/><path d="M320 76.6A7.4 7.4 0 0 0 320 91.4Z" class="mlf"/></g><text x="8" y="121" class="t s">1  fails without the fix</text><text x="168" y="121" class="t s">2  independent review</text><text x="8" y="137" class="t s">3  users lose nothing</text><text x="168" y="137" class="t s">4  rules scan: nothing new</text><text x="8" y="153" class="t s">5  Windows 11: no new failure</text><text x="168" y="153" class="t s">6  CI at this head</text><g><title>holds</title><circle cx="14" cy="177" r="8" class="mh"/><path d="M10 177l3 3l5 -6" class="mt"/></g><text x="28" y="181" class="t s">holds</text><g><title>holds with a limit</title><circle cx="92" cy="177" r="7.4" class="ml"/><path d="M92 169.6A7.4 7.4 0 0 0 92 184.4Z" class="mlf"/></g><text x="106" y="181" class="t s">holds with a limit</text><g><title>does not hold yet</title><circle cx="244.1" cy="177" r="7.4" class="mo"/></g><text x="258.1" y="181" class="t s">not yet</text></svg>
+<figcaption>Check first Write delivery separately from the audit. CI passed whole on Linux and Windows.</figcaption></figure>
+<details class="ev"><summary>Each limit, and each check that does not hold yet</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:18%"><col style="width:22%"><col style="width:60%"></colgroup><thead><tr><th>Change</th><th>Check</th><th>Its limit, or why it does not hold yet</th></tr></thead><tbody><tr><td class="k">A. Preparation</td><td data-l="Check">fails without the fix</td><td data-l="Its limit, or why it does not hold yet">Medians of 5 at 38c321a412ef against main 843fafcc3942: a first Python edit 19.1 against 37.3 s with the pack prepared, and 30.8 against 30.8 s while it is prepared; no Python finding by Stop on either side.</td></tr><tr><td class="k">A. Preparation</td><td data-l="Check">independent review</td><td data-l="Its limit, or why it does not hold yet">A person must review <code>src/cli/</code> and <code>src/setup/rule-pack-store.ts</code> under REVIEW.md:65,67.</td></tr><tr><td class="k">A. Preparation</td><td data-l="Check">users lose nothing</td><td data-l="Its limit, or why it does not hold yet">By the engine&#x27;s own trace a first Python edit that opened the stored program prepared 0 programs, against 8 with nothing stored; the case fails for an empty store or a copy of another program.</td></tr><tr><td class="k">A. Preparation</td><td data-l="Check">rules scan: nothing new</td><td data-l="Its limit, or why it does not hold yet">At 152c3c1c320d, Rerail built from main ran 93 rules: 0 new Steer, Log and complexity findings.</td></tr><tr><td class="k">A. Preparation</td><td data-l="Check">Windows 11: no new failure</td><td data-l="Its limit, or why it does not hold yet">CI at this head, run 51647955983, ran and passed the cases on Windows Server 2025, the first Python edit, the preparation lock and the store&#x27;s moves among them; the times are Linux only.</td></tr><tr><td class="k">B. Edit groups</td><td data-l="Check">fails without the fix</td><td data-l="Its limit, or why it does not hold yet">A next Python session&#x27;s edit is 7.4 against 6.8 s with the pack prepared and 4.9 against 6.4 s after a first edit made during preparation, at 38c321a412ef; a next JavaScript session&#x27;s edit 1.4 against 2.4 s.</td></tr><tr><td class="k">B. Edit groups</td><td data-l="Check">independent review</td><td data-l="Its limit, or why it does not hold yet">A person must review <code>src/cli/</code> and <code>src/setup/rule-pack-store.ts</code> under REVIEW.md:65,67.</td></tr><tr><td class="k">B. Edit groups</td><td data-l="Check">users lose nothing</td><td data-l="Its limit, or why it does not hold yet">A home&#x27;s first tool call at 38c321a412ef, medians of 12 homes: with the complexity pack 1,230 against 1,308 ms; with one Python rule, 403 against 372 ms, while the start reads the checkout&#x27;s rules.</td></tr><tr><td class="k">B. Edit groups</td><td data-l="Check">rules scan: nothing new</td><td data-l="Its limit, or why it does not hold yet">At 152c3c1c320d, Rerail built from main ran 93 rules: 0 new Steer, Log and complexity findings.</td></tr><tr><td class="k">B. Edit groups</td><td data-l="Check">Windows 11: no new failure</td><td data-l="Its limit, or why it does not hold yet">Putting back rr-child.ts&#x27;s static import of the image module fails rr-child-bundle.test.ts:20. A describing child still starts within 4 ms of main.</td></tr><tr><td class="k">A and B</td><td data-l="Check">CI at this head</td><td data-l="Its limit, or why it does not hold yet">Our fork&#x27;s CI passed whole at this head on Linux and Windows; not macOS.</td></tr></tbody></table></div></details>
+</section><section id="changes"><h2>5. The changes</h2>
+<p class="sub">Each line opens its card.</p>
+<details class="card"><summary><span class="lb">A</span><b>Prepare packs off the edit</b><span class="chip high"><i></i>High risk</span><span class="sx">Installing a pack no longer waits for a build; an edit waits for its program&#x27;s running build.</span></summary>
+<div class="two"><dl class="kv">
+<dt>Problem</dt><dd>The first Python check compiled the pack in each new worker, and Stop sent nothing.</dd>
+<dt>Who meets it</dt><dd>People using installed packs, checkout rules or individually attached rules.</dd>
+<dt>What it does</dt><dd>Commands and setting changes leave the daemon a request. The daemon prepares the pack&#x27;s program and stores it under the Rerail home, keyed by every input of the program.</dd>
+<dt>Risk</dt><dd>High. Reusing the wrong program could hide a finding.</dd>
+<dt>Check</dt><dd>Hold the build and check the findings before release. Repeat with a stored program. Compare the audit with what Stop sent.</dd>
+</dl><figure><svg viewBox="0 0 340 128" role="img" aria-label="Median first checks once the daemon prepared, on main and with the change, ten pairs. Python check (ms): 29,300 and 14,700. JavaScript check (ms): 10,700 and 1,400." class="dg pic"><text x="4" y="17" class="t b">Python check (ms)</text><text x="74" y="34" text-anchor="end" class="t s">main</text><g><title>Python check (ms), main: 29300</title><path d="M80 24h186a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-186z" class="rk was"/></g><text x="276" y="34" class="t n">29300</text><text x="74" y="51" text-anchor="end" class="t s">this change</text><g><title>Python check (ms), this change: 14700</title><path d="M80 41h91.3242a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-91.3242z" class="rk now"/></g><text x="181.324" y="51" class="t n">14700</text><text x="4" y="75" class="t b">JavaScript check (ms)</text><text x="74" y="92" text-anchor="end" class="t s">main</text><g><title>JavaScript check (ms), main: 10700</title><path d="M80 82h65.3857a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-65.3857z" class="rk was"/></g><text x="155.386" y="92" class="t n">10700</text><text x="74" y="109" text-anchor="end" class="t s">this change</text><g><title>JavaScript check (ms), this change: 1400</title><path d="M80 99h5.0785a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-5.0785z" class="rk now"/></g><text x="95.0785" y="109" class="t n">1400</text></svg><figcaption>Method: Linux x64, ten interleaved pairs at the merge 8f675ea38ece and main 843fafcc3942, the daemon done before the first Write. Median first checks.</figcaption></figure></div></details><details class="card"><summary><span class="lb">B</span><b>Check edits in prepared groups</b><span class="chip high"><i></i>High risk</span><span class="sx">An edit runs its rules in the groups their programs were prepared for.</span></summary>
+<div class="two"><dl class="kv">
+<dt>Problem</dt><dd>A single combined program per language did not match what the daemon prepared ahead.</dd>
+<dt>Who meets it</dt><dd>Every session with installed packs.</dd>
+<dt>What it does</dt><dd>Each installed pack runs as its own group, checkout and attached rules as one. A worker opens the stored program, or prepares the dialects the edit selects, within the deadline of its first check.</dd>
+<dt>Risk</dt><dd>High. A group&#x27;s failure could drop the other groups&#x27; findings.</dd>
+<dt>Check</dt><dd>Run two groups where one stops at its budget and check the other group&#x27;s findings and each file&#x27;s source gap.</dd>
+</dl><figure><svg viewBox="0 0 340 64" role="img" aria-label="Second and third JavaScript checks of a session took 2,000 to 6,528 ms on main and 2,316 to 3,338 ms with the change&#x27;s worker reuse." class="dg pic"><text x="4" y="17" class="t b">Later JavaScript checks (ms)</text><text x="74" y="34" text-anchor="end" class="t s">main</text><line x1="80" y1="30" x2="123.119" y2="30" class="rule"/><g><title>main: 2,000 to 6,528</title><rect x="123.119" y="24" width="97.6216" height="12" rx="4" class="rk was"/></g><text x="226.741" y="34" class="t n">2,000 to 6,528</text><text x="74" y="51" text-anchor="end" class="t s">this change</text><line x1="80" y1="47" x2="129.932" y2="47" class="rule"/><g><title>this change: 2,316 to 3,338</title><rect x="129.932" y="41" width="22.0339" height="12" rx="4" class="rk now"/></g><text x="157.966" y="51" class="t n">2,316 to 3,338</text><line x1="80" y1="22" x2="80" y2="56" class="ar thin"/></svg><figcaption>Method: Linux x64, one worker, four JavaScript-family packs. Second and third checks of a session, in milliseconds, on main 24dd7397d5d6 and at 08d728999e91, whose worker reuse is this head&#x27;s.</figcaption></figure></div></details>
+</section><section id="decisions"><h2>6. The decisions</h2>
+<div class="dblock"><h3>When should the engine prepare a pack, and should an edit wait for it?</h3>
+<p><b>We chose</b> the daemon, once per program; an edit waits for its own program&#x27;s running build and compiles privately behind another pack&#x27;s.</p>
+<p><b>Would change our mind:</b> one compile of each program without putting an edit behind other packs&#x27; builds.</p>
+<details class="ev"><summary>Options and evidence</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:28%"><col style="width:22%"><col style="width:22%"><col style="width:28%"></colgroup><thead><tr><th>Option</th><th>What a user gets</th><th>Cost</th><th>What it breaks</th></tr></thead><tbody><tr><td class="k">In the daemon, the edit waiting for its running build <span class='tag new'>chosen</span></td><td data-l="What a user gets">One compile for the first session&#x27;s edit; installation returns after validation and a request.</td><td data-l="Cost">The edit waits out the rest of its own build.</td><td data-l="What it breaks">Stop still misses the first Python findings with nothing stored.</td></tr><tr><td class="k">During installation</td><td data-l="What a user gets">A successful build leaves a ready program.</td><td data-l="Cost">The installer waits for locks and native preparation.</td><td data-l="What it breaks">Eleven reinstall tests ran out of time with the earlier implementation.</td></tr><tr><td class="k">In the daemon, the edit never waiting</td><td data-l="What a user gets">No edit waits for the daemon.</td><td data-l="Cost">The first session&#x27;s edit compiles the program a second time, beside the daemon.</td><td data-l="What it breaks">Two compiles of one program on the same cores.</td></tr><tr><td class="k">In the daemon, the edit waiting in line</td><td data-l="What a user gets">One compile of every program.</td><td data-l="Cost">An edit waits for other packs&#x27; builds.</td><td data-l="What it breaks">The first JavaScript Write waited 65 s at fec55314c8c1, past Stop, where main delivered both findings.</td></tr></tbody></table></div><p><b>Evidence.</b> Three pairs at 0182af6a5829 against main 75812009b9be, loads 8.7 to 22.2: a first Python Write once the daemon prepared took 14.0 to 18.1 s (2 of 3 by Stop) against 26.9 to 35.3 s (none); while the daemon prepares 28.7 to 54.9 s against 27.7 to 32.1 s, one preparation against three worker compiles. At fec55314c8c1, waiting in line held a first JavaScript Write 65 s.</p></details></div>
+</section><section id="fits"><h2>7. How it fits</h2>
+<div class="duo"><figure class="fg"><svg viewBox="0 0 340 130" role="img" aria-label="This change merges main 843fafcc39, which holds #1848 and #1875. It shares the worker pool with #1718 and #1744." class="dg fit"><rect x="4" y="4" width="332" height="50" rx="8" class="bx good"/><text x="14" y="23" class="t b">Main</text><text x="14" y="38" class="t s">2c6e74e904</text><line x1="170" y1="55" x2="170" y2="79" class="ar " marker-end="url(#ah)"/><text x="176" y="71" class="t s">Base</text><rect x="4" y="80" width="332" height="46" rx="8" class="bx acc"/><text x="170" y="100" text-anchor="middle" class="t b">Prepare rule packs</text><text x="170" y="116" text-anchor="middle" class="t s">Preparation and edit groups</text></svg></figure>
+<div><p>#1718 and #1744 change the same pool and local checks; #1848 and #1875 are merged here; #1673 and #1692 conflict with main.</p>
+<p>#1716 already gives hooks their lighter loading; this change leaves every hook file as main has it.</p>
+</div></div>
+</section><section id="gaps"><h2>8. What is not covered</h2>
+<ul class="lines">
+<li><b>First Write</b> At 38c321a412ef: Python 19.1 against 37.3 s prepared, 30.8 against 30.8 s preparing; at b4c89115f1f1: JavaScript 1.6 against 14.5 s, and 3.6 against 11.1 s preparing (38c321a412ef). No Python finding by Stop.</li>
+<li><b>Windows</b> Time the first edit on Windows: CI ran its cases there, and every time in this report is from Linux.</li>
+<li><b>Combined performance</b> The concurrent measurements belong to older builds.</li>
+<li><b>Second session</b> At 38c321a412ef: Python 7.4 s against 6.8 s once prepared, 4.9 s against 6.4 s after a first edit made during preparation; at b4c89115f1f1: JavaScript 1.4 s against 2.4 s.</li>
+</ul>
+<details class="ev"><summary>Five limits that stay</summary>
+<p><b>Limits that stay.</b></p>
+<ul class="facts">
+<li>Part of #1681. The compile&#x27;s own time and the evaluation (#1773) keep the first Python Write past Stop. A worker&#x27;s first check still has 5 minutes, a later one 60 seconds, and Stop still waits 15 seconds.</li>
+<li>At 281ce5c42875 the 410-rule Ruff program exceeded 512 MiB. The split test uses a smaller selection forced over that bound. It does not measure Ruff ALL.</li>
+<li>Directory scopes and combinations of files can still require compilation. One oversized rule cannot split. A full pool can replace workers. Cross-file rules still prepare in the daemon.</li>
+<li>A missing key, failed publication, busy lock, a build in line behind another pack&#x27;s, or a missing, evicted, damaged or uncopyable image leaves the worker to prepare its own copy within its first check&#x27;s deadline, as on main.</li>
+<li>Behind another pack&#x27;s build the worker compiles a copy the daemon also builds later. Neither a ready image nor a successful audit guarantees delivery by Stop.</li>
+</ul></details>
+</section><section id="asks"><h2>9. What we ask of you</h2>
+<p>We ask no ruling.</p>
+</section><section id="evidence"><h2>10. Evidence</h2>
+<p>At 152c3c1c320d, Rerail built from main ran 93 rules: 0 new Steer, Log and complexity findings.</p>
+<details class="ev"><summary>Runs at this head</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:16%"><col style="width:40%"><col style="width:44%"></colgroup><thead><tr><th>Where</th><th>What ran</th><th>Result</th></tr></thead><tbody><tr><td class="k">Linux x64</td><td data-l="What ran">Python: ten pairs at the merge 8f675ea38ece with the daemon done, five while it prepares. JavaScript: three pairs each way at 3ea04322628c. Main 843fafcc3942. First Write, Stop, then a second session&#x27;s Write.</td><td data-l="Result">Second session: Python 7.0 vs 5.2 s, JavaScript 1.1 vs 2.3 s. First Write once prepared: Python 16.0 vs 28.6 s, JavaScript 1.3 vs 9.1 s. While preparing: Python 39.4 vs 30.6 s, JavaScript 15.1 vs 8.2 s. Medians; loads 6.7 to 32.6.</td></tr><tr><td class="k">Linux x64</td><td data-l="What ran">Timed packs add at b23d2c1c86d6 against 75812009b9be, three pairs, fresh home, no daemon.</td><td data-l="Result">Medians: Python 9,573 vs 9,849 ms, CPU 90.4 vs 95.8 s; four JavaScript packs 3,214 vs 2,972 ms, CPU 19.8 vs 19.8 s. Loads 9.37 to 15.85.</td></tr><tr><td class="k">Linux x64</td><td data-l="What ran">First Write at 6c7efdfdbece against 75812009b9be. Three fresh starts per pack and build. All twelve audits found the expected violations.</td><td data-l="Result">Median first checks in ms: Python 28,273 vs 27,110, JavaScript 8,434 vs 10,799. Median Stop responses: Python 15,144 vs 15,254, JavaScript 7,513 vs 9,905.</td></tr><tr><td class="k">Linux x64</td><td data-l="What ran">Changed tests at 3ea04322628c, and the new rules&#x27; cases over the source before each</td><td data-l="Result">14 changed files: 260 passed three times; each new rule&#x27;s case fails over the source before it, and each rule&#x27;s reversal fails its case at its line.</td></tr></tbody></table></div></details>
+<details class="ev"><summary>What this report adds</summary><ul class="facts">
+<li><b>Upgrade from 0.2.7</b> Git merged #1780 without conflicts. PackStore keeps the invoking core for both catalog reads under the lock. Updates and successor installs keep the selected channel. A failed check restores the prefix. Only successful validation and cleanup leave the preparation request.</li>
+<li><b>Describing child</b> At b23d2c1c86d6 a describing child starts in 72.4 ms against 69.3 ms on main, medians of 20 interleaved starts at load 9.3. Its bundle still imports the image module&#x27;s Node built-ins at the top.</li>
+</ul></details>
+<details class="ev"><summary>Sources</summary><p>Diff against main 843fafcc3942 at 3ea04322628c, Linux records, #1681, #1773, #1848 and #1875.</p></details>
+</section>
+<footer><p>A figure we could not source is left out.</p></footer>
+</main>
+</div>
+<script>
+(function () {
+  var root = document.documentElement, key = "pr-report-theme";
+  try { var saved = localStorage.getItem(key); if (saved) root.setAttribute("data-theme", saved); } catch (e) {}
+  document.getElementById("theme-toggle").addEventListener("click", function () {
+    var dark = root.getAttribute("data-theme") === "dark" || (!root.getAttribute("data-theme") && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    var next = dark ? "light" : "dark"; root.setAttribute("data-theme", next);
+    try { localStorage.setItem(key, next); } catch (e) {}
+  });
+})();
+</script>
+</body>
+</html>
