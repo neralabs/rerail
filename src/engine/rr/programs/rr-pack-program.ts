@@ -152,6 +152,9 @@ async function build(home: string, key: string, program: LocalProgram, pack: str
   });
 }
 
+/** A build whose child gave way to the sessions and was stopped at its deadline: one at the daemon's priority may end. */
+class GaveWay extends Error {}
+
 /** Consume the closed store before the child's scratch directory goes away. */
 async function stageProgram(home: string, program: LocalProgram, givesWay: boolean, consume: (stage: string) => Promise<void>): Promise<void> {
   const policies = [...program.policies];
@@ -163,7 +166,9 @@ async function stageProgram(home: string, program: LocalProgram, givesWay: boole
       await sealOrSplit(home, stage, program.rules ?? [], givesWay);
       await consume(stage);
     });
-  if (!prepared(outcome)) throw new Error(notPrepared(outcome));
+  if (prepared(outcome)) return;
+  const why = notPrepared(outcome);
+  throw givesWay && outcome.status === "killed" && outcome.reason === "deadline" ? new GaveWay(why) : new Error(why);
 }
 
 async function sealOrSplit(home: string, stage: string, rules: readonly LocalRule[], givesWay: boolean): Promise<void> {
@@ -365,8 +370,9 @@ async function endRemovedPacks(home: string, catalog: RuleCatalog): Promise<void
   }
 }
 
+/** Refuses the program at the next calls where its build would fail again the same way (`GaveWay`: not then). */
 function failedOnce(home: string, key: string, program: LocalProgram, error: unknown): void {
-  refusals.set(home, (refusals.get(home) ?? new Map<string, string>()).set(program.group ?? key, key));
+  if (!(error instanceof GaveWay)) refusals.set(home, (refusals.get(home) ?? new Map<string, string>()).set(program.group ?? key, key));
   const why = error instanceof Error ? error.message : String(error);
   process.stderr.write(`rerail: .rerail: could not store the prepared program of ${program.policies.length} pack rules in `
     + `${join(home, "rr-programs")}: ${why}. A worker without a stored program prepares it before timing the file check.\n`);

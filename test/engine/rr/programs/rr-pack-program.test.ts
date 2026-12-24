@@ -111,6 +111,22 @@ it("leaves a damaged image to the next build, and keeps one published again whil
   }
 });
 
+// A copy that fails reads as damage, and the next build replaces the image; one whose file was removed is an eviction's.
+it.each<[string, number]>([["EIO", 1], ["ENOENT", 0]])("rebuilds an image a worker's copy of failed with %s only where it is not removed", async (code, builds) => {
+  const home = mkdtempSync(join(tmpdir(), "rr-unread-"));
+  vi.spyOn(checks, "engineBuild").mockReturnValue("engine");
+  const child = vi.spyOn(childProcess, "runChild").mockImplementation(preparing(home, "built"));
+  const failing: StoreFileCopy = async () => { throw Object.assign(new Error(code), { code }); };
+  try {
+    await publish(home, programKey(large)!, { used: new Set() });
+    const copy = await restoreImage(home, programKey(large)!, join(home, "worker"), failing);
+    expect([copy, await prepareLocalProgram(home, large), child.mock.calls.length]).toEqual([undefined, true, builds]);
+  } finally {
+    vi.restoreAllMocks();
+    await removeFolder(home);
+  }
+});
+
 it("stores nothing under a program's key when one of its rule files changes while its build runs", async () => {
   const home = mkdtempSync(join(tmpdir(), "rr-changed-"));
   vi.spyOn(checks, "engineBuild").mockReturnValue("engine");
@@ -266,6 +282,28 @@ it.each<[string, (home: string) => Promise<unknown>, boolean]>([
   } finally {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+    await removeFolder(home);
+  }
+});
+
+// A child that gave way under load may finish at the daemon's priority; one that ran at it would stop again.
+it.each<[string, (home: string) => Promise<unknown>, number]>([
+  ["gave way, and is prepared again at the next call", home => prepareLocalProgram(home, large, {}), 2],
+  ["ran at the daemon's priority, and stays refused", async home => {
+    const build = prepareLocalProgram(home, large, {});
+    waitedFor(home, large);
+    await build;
+  }, 1],
+])("a program whose child was stopped at its deadline %s", async (_name, ask, children) => {
+  const home = mkdtempSync(join(tmpdir(), "rr-stopped-"));
+  vi.spyOn(checks, "engineBuild").mockReturnValue("engine");
+  vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+  const child = vi.spyOn(childProcess, "runChild").mockResolvedValue({ status: "killed", reason: "deadline", wallMs: 1, peakRssBytes: 0 });
+  try {
+    await ask(home);
+    expect([await prepareLocalProgram(home, large, {}), child.mock.calls.length]).toEqual([false, children]);
+  } finally {
+    vi.restoreAllMocks();
     await removeFolder(home);
   }
 });
