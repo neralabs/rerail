@@ -11,7 +11,7 @@ import { RerailRuntime, SqliteSessionReader } from "../../../src/runtime/index.j
 import { testEmbedder } from "../../support/hook-events.js";
 import { effectOf } from "../../support/engine/tool-effects.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
-import { startTestRepository } from "../../support/started-repository.js";
+import { setUpTestRepository } from "../../support/repository-rules.js";
 
 const folders: string[] = [];
 afterEach(async () => {
@@ -51,7 +51,8 @@ it("ends a session, opens it again and checks its edit while the build its openi
     'P(c) :- kind(c, "call"), field(c, "function", f), text(f, "print").', "",
   ].join("\n"));
   execFileSync("git", ["init", "--quiet"], { cwd: root });
-  startTestRepository(root!, databasePath);
+  // Set up and started, with no pack: the checkout's own rules run there.
+  setUpTestRepository(root!, {}, databasePath);
   const { builds, release } = heldBuilds(home!);
   const runtime = new RerailRuntime({ storageRoot: join(root!, "sessions"), databasePath, workspaceRoot: root!, autostart: false, embedder: testEmbedder });
   const [audits, sessions, catalogs] = [new SqliteAuditStore(databasePath), new SqliteSessionReader(databasePath), new CheckoutCatalogs(databasePath)];
