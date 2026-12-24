@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PACKAGE_ROOT } from "../../../src/engine/package-root.js";
 import { processState } from "../../../src/engine/process-liveness.js";
-import { removeLeftoverChildFolders, RR_CHILDREN_FOLDER, type RrChildOutcome, runChild, TEMP_CHILD_FOLDER_PREFIX } from "../../../src/engine/rr/rr-child-process.js";
+import { giveWay, removeLeftoverChildFolders, RR_CHILDREN_FOLDER, type RrChildOutcome, runChild, TEMP_CHILD_FOLDER_PREFIX } from "../../../src/engine/rr/rr-child-process.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
 
 let root: string;
@@ -232,6 +232,17 @@ describe("a .rerail child that gives way", () => {
     await ran;
     const lower = process.platform === "win32" ? constants.priority.PRIORITY_BELOW_NORMAL : constants.priority.PRIORITY_LOW;
     expect(priority).toBe(Math.max(getPriority(), lower));
+  });
+
+  it("puts a child below normal on Windows, unless this process is lower", async () => {
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60_000)"], { stdio: ["ignore", "ignore", "pipe", "ipc"] });
+    try {
+      await once(child, "spawn");
+      giveWay(child, "win32");
+      expect(getPriority(child.pid!)).toBe(Math.max(getPriority(), constants.priority.PRIORITY_BELOW_NORMAL));
+    } finally {
+      child.kill();
+    }
   });
 
   // A command (`rerail scan`, a hook with no daemon) ends once its own work has: a build no session waits for does not

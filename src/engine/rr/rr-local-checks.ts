@@ -232,9 +232,8 @@ export class RerailLocalChecks {
     const home = defaultRerailHome();
     this.#programs.push(useProgram(home, program));
     if (!largeProgram(group)) return this.#warmSmall(home, group, program);
-    const build = prepareLocalProgram(home, program);
-    // The opening waits for the program's build where an edit would (`#waits`): never behind another program's build.
-    if (this.#waits(home, group, program)) await this.#waitFor(home, program, build);
+    // The opening waits for the program's build where an edit would: never behind another program's build.
+    await this.#shared(home, group);
     await this.#warmParts(home, group);
   }
 

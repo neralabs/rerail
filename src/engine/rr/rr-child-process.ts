@@ -335,11 +335,11 @@ function watch(child: ChildProcess, resultFile: string, options: RrChildOptions)
 /**
  * `child` below this process's priority (`RrBudgets.givesWay`): nice 19 where nice is a share of the processor; below
  * normal on Windows, whose classes are strict, so an idle one would get no core while anything else runs. A process
- * already that low keeps its own, which the child inherits.
+ * already that low keeps its own, which the child inherits. `platform`: whose classes it follows.
  */
-function giveWay(child: ChildProcess): void {
+export function giveWay(child: ChildProcess, platform: NodeJS.Platform = process.platform): void {
   letProcessEnd(child);
-  const lower = process.platform === "win32" ? osConstants.priority.PRIORITY_BELOW_NORMAL : osConstants.priority.PRIORITY_LOW;
+  const lower = platform === "win32" ? osConstants.priority.PRIORITY_BELOW_NORMAL : osConstants.priority.PRIORITY_LOW;
   if (child.pid === undefined || getPriority() >= lower) return;
   try {
     setPriority(child.pid, lower);

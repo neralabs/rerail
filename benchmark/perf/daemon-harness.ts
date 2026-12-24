@@ -11,7 +11,6 @@ import { promisify } from "node:util";
 
 import { z } from "zod";
 
-import { RULE_PACKS_UNREAD } from "../../src/daemon/index.js";
 import { DAEMON_ACCESS_HEADER } from "../../src/runtime/index.js";
 import type { Unit } from "./record.js";
 import { covers, type Edit, editChecks, query } from "./verdicts.js";
@@ -251,29 +250,6 @@ export async function stopDaemon(daemon: Daemon): Promise<void> {
   killNow(daemon);
 }
 
-/** Takes the daemon's address once its state file names it and it answers the authenticated /healthz. */
-async function takeAddress(daemon: Daemon): Promise<void> {
-  if (daemon.origin !== "" || !existsSync(daemon.stateFile)) return;
-  const state = JSON.parse(readFileSync(daemon.stateFile, "utf8")) as { url: string; accessToken: string; kernelSocketPath: string; pid: number };
-  const healthResp = await fetch(`${new URL(state.url).origin}/healthz`, { headers: { [DAEMON_ACCESS_HEADER]: state.accessToken } }).catch(
-    () => undefined,
-  );
-  if (healthResp?.ok !== true) return;
-  if (state.pid !== daemon.pid) throw new Error(`daemon.json names pid ${state.pid}, not the started daemon's ${daemon.pid}`);
-  Object.assign(daemon, { origin: new URL(state.url).origin, accessToken: state.accessToken, kernelSocketPath: state.kernelSocketPath });
-}
-
-/**
- * Whether daemon.log names the packs the daemon's start read. A start whose catalog read failed says so on its own
- * line (`RULE_PACKS_UNREAD`), and never names its packs: that fails at once.
- */
-function packsRead(logPath: string): boolean {
-  const text = readFileSync(logPath, "utf8");
-  if (/ rule packs: /.test(text)) return true;
-  if (text.includes(RULE_PACKS_UNREAD)) throw new Error(`the daemon could not read its rule packs; see ${logPath}`);
-  return false;
-}
-
 /**
  * The daemon as its own process group, once its state file is written, it answers the authenticated /healthz, and it
  * has read the installed packs' rule files (daemon.log says `rule packs: ...`): a session opened while it still reads
@@ -305,8 +281,21 @@ export async function startDaemon(
     const deadline = Date.now() + DAEMON_START_TIMEOUT_MS;
     while (Date.now() < deadline) {
       if (daemon.exited !== null) throw new Error(`the daemon stopped before answering (${daemon.exited}); see ${logPath}`);
-      await takeAddress(daemon);
-      if (daemon.origin !== "" && packsRead(logPath)) return daemon;
+      if (daemon.origin === "" && existsSync(stateFile)) {
+        const state = JSON.parse(readFileSync(stateFile, "utf8")) as { url: string; accessToken: string; kernelSocketPath: string; pid: number };
+        const healthResp = await fetch(`${new URL(state.url).origin}/healthz`, { headers: { [DAEMON_ACCESS_HEADER]: state.accessToken } }).catch(
+          () => undefined,
+        );
+        if (healthResp?.ok === true) {
+          if (state.pid !== daemon.pid) throw new Error(`daemon.json names pid ${state.pid}, not the started daemon's ${daemon.pid}`);
+          Object.assign(daemon, { origin: new URL(state.url).origin, accessToken: state.accessToken, kernelSocketPath: state.kernelSocketPath });
+        }
+      }
+      if (daemon.origin !== "") {
+        const text = readFileSync(logPath, "utf8");
+        if (text.includes("could not read the installed rule packs")) throw new Error(`the daemon could not read its rule packs; see ${logPath}`);
+        if (/ rule packs: /.test(text)) return daemon;
+      }
       await delay(HEALTH_EVERY_MS);
     }
     throw new Error(`the daemon did not answer /healthz and read its rule packs within ${DAEMON_START_TIMEOUT_MS} ms; see ${logPath}`);

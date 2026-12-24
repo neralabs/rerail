@@ -829,15 +829,6 @@ async function updateInstalled(store: PackStore, channel: string, out: NodeJS.Wr
   return 1;
 }
 
-/** Only a calibration that writes settings can change the checkout's program. */
-function calibrate(args: readonly string[], usage: () => string, store: PackStore): number {
-  const code = runPacksCalibrateCommand(args, usage, { home: store.home });
-  if (hasHelpFlag(args)) return code;
-  const { flags, options } = parseArguments(args, { flags: ["--dry-run", "--json"], options: ["--repo"] }, usage);
-  if (!flags.has("--dry-run")) requestPreparation(store.home, resolve(options.get("--repo") ?? process.cwd()));
-  return code;
-}
-
 type PacksSubcommand = (args: readonly string[], usage: () => string, store: PackStore, restricted: boolean) => number | Promise<number>;
 
 /** By the word a person types: a Map, so a word like `toString` is no subcommand. */
@@ -847,7 +838,7 @@ const PACKS_SUBCOMMANDS: ReadonlyMap<string, PacksSubcommand> = new Map<string, 
   ["remove", remove],
   ["update", update],
   ["recommend", recommend],
-  ["calibrate", calibrate],
+  ["calibrate", (args, usage, store) => runPacksCalibrateCommand(args, usage, { home: store.home })],
 ]);
 
 /**
