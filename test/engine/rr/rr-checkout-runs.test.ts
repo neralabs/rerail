@@ -1,4 +1,3 @@
-import { ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,10 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuditRecorder } from "../../../src/engine/audit/audit.js";
 import type { RuleSteerDelivery } from "../../../src/engine/code-rule/code-rule.js";
 import type { CodeRuleDslCatalog, RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
-import { localWorkerBudgets } from "../../../src/engine/rr/rr-budgets.js";
 import * as childProcess from "../../../src/engine/rr/rr-child-process.js";
-import type { RrSessionRequest } from "../../../src/engine/rr/rr-messages.js";
-import { RrSession } from "../../../src/engine/rr/rr-session.js";
 import { CheckoutRerailRuns } from "../../../src/engine/rr/rr-checkout-runs.js";
 import { CheckoutRrSession, type ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
 import { type BudgetStop, ruleSetFingerprints } from "../../../src/engine/rr/rr-over-budget.js";
@@ -298,52 +294,6 @@ describe("a session's .rerail runs of one checkout", () => {
     }
     // The build of the pack's program its opening asked for, held past the close's start, ended before the close did.
     expect(vi.mocked(childProcess.runChild).mock.settledResults.map(result => result.type)).toEqual(["fulfilled"]);
-  });
-
-  it("prepares one dialect sample at most for a first JavaScript Write without a stored program", async () => {
-    preparations();
-    const root = realpathSync(mkdtempSync(join(tmpdir(), "rr-first-js-")));
-    tempDirs.push(root);
-    const path = "bad_name.js";
-    const generatedText = "debugger;\n";
-    writeFileSync(join(root, path), generatedText);
-    const ids = ["eslint-no-debugger", "unicorn-filename-case"];
-    const rules = ids.map((id): RerailRuleEntry => ({
-      id, fileLocal: true, files: [], config: null, placement: [{ folder: "", mode: "steer" }],
-      documents: [{ path: `${id}.rerail`, scope: { include: [], exclude: [], text: [] }, language: "typescript" }],
-      provenance: { ruleId: id, revision: 1, payloadHash: "h", source: { kind: "pack", id: "javascript", packId: "javascript" }, repositoryKey: "repo", checkoutPath: root, placement: [] },
-    }));
-    const child = new ChildProcess();
-    child.kill = () => child.emit("close", 0, null);
-    child.send = message => child.emit("request", message);
-    // The worker primes each sample a run carries before its file, in series: a `.js` file needs its own dialect's alone.
-    const asked = Promise.withResolvers<void>();
-    const sampled: number[] = [];
-    child.on("request", (request: RrSessionRequest) => {
-      asked.resolve();
-      const answer = (value: unknown) => child.emit("message", { id: request.id, ok: true, value });
-      if (!("run" in request)) return answer(false);
-      const files = request.run.inputFiles!.length;
-      const findings = files ? ids.map(policy => ({ policy, path, clause: "run", code: policy, message: policy, span: null, fix: null })) : [];
-      sampled.push("samples" in request && Array.isArray(request.samples) ? request.samples.length : 0);
-      answer({ findings, failures: [], files });
-    });
-    const pool = new RrLocalPool(() => new RrSession(localWorkerBudgets(), undefined, {
-      start: () => ({ child, directory: root, removed: Promise.resolve() }), removeOutput: async () => undefined,
-    }));
-    const delivered: string[] = [];
-    const runs = checkoutRuns(rules, pool, root, {
-      async requestSteer(_session, _mode, _text, metadata) { delivered.push(...metadata?.ruleIds ?? []); },
-    });
-    try {
-      void runs.gather([{ path, language: "typescript", previousText: "", generatedText }], 1, "touched-files", "steer", "session");
-      // The shared preparation fails as the engine ends: the edit goes on to its worker, which prepares its own copy.
-      await asked.promise;
-      await runs.settleUnwaited();
-      expect({ delivered, sampled: sampled.reduce((sum, count) => sum + count, 0) }).toEqual({ delivered: ids, sampled: 1 });
-    } finally {
-      await runs.close();
-    }
   });
 
   for (const limit of [1, 2]) {

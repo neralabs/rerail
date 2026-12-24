@@ -261,23 +261,30 @@ it("reads the four JavaScript packs at their defaults without preparing a progra
   }
 });
 
-it("uses the program another process publishes as it releases the opening's lock", { timeout: PACK_RULE_TIMEOUT }, async () => {
+it("uses the program another process publishes as it releases the lock its warm-up's build waits for", { timeout: PACK_RULE_TIMEOUT }, async () => {
   const root = mkdtempSync(join(home, "checkout-"));
   setUpTestRepository(root, { packs: ["python"] });
   const catalogs = new CheckoutCatalogs();
-  const { pool, asked, folders } = workers();
+  const { pool } = workers();
   const { runs, edit } = checkout(root, catalogs, pool, true);
   const image = join(home, "rr-programs", storedByDaemon[0]![0]);
   const stage = join(home, "publishing");
   renameSync(image, stage);
+  let closed = false;
   try {
-    await whileAnotherPrepares(async () => {
+    const children = await whileAnotherPrepares(async () => {
+      const child = vi.spyOn(childProcess, "runChild");
+      // Nothing stored: the worker compiles this small program as main's does, and the build waits for the lock.
       await runs.open();
       expect(await edit("first.py", source)).toEqual(expected);
-      expectStoredRead(asked(), folders);
+      // The close waits for the build its warm-up asked for.
+      await runs.close();
+      closed = true;
+      return child.mock.calls.filter(([request]) => request("out").kind === "prepare").length;
     }, () => renameSync(stage, image));
+    expect({ children, stored: existsSync(image) }).toEqual({ children: 0, stored: true });
   } finally {
-    await runs.close();
+    if (!closed) await runs.close();
     catalogs.close();
   }
 });
