@@ -297,7 +297,7 @@ it("uses the program another process publishes as it releases the lock its warm-
     const children = await whileAnotherPrepares(async () => {
       const child = vi.spyOn(childProcess, "runChild");
       const builds = vi.spyOn(programs, "prepareLocalProgram");
-      // Nothing stored: the worker compiles this small program as main's does, and the build waits for the lock.
+      // Nothing stored: the worker compiles this small program in memory, and the build waits for the lock.
       await runs.open();
       expect(await edit("first.py", source)).toEqual(expected);
       await runs.close();
@@ -448,7 +448,7 @@ it("finds what a full run without the stored program finds in the reported file,
 });
 
 // The engine's own trace counts the programs it prepares: a worker that opens the stored copy reads them from it, and
-// one with nothing stored prepares them all, as main's workers do. A copy the engine cannot use costs the same as none.
+// one with nothing stored prepares them all itself. A copy the engine cannot use costs the same as none.
 it("prepares far fewer engine programs for a first edit whose program is stored than for one whose program is not", { timeout: PACK_RULE_TIMEOUT }, async () => {
   const counts: number[] = [];
   // The same rules and file each time: the daemon stored their program for this engine, and nothing for another.

@@ -95,7 +95,7 @@ class LocalWorker implements PoolMember {
 
   /**
    * The key the run sends: its store's where this worker opened that program, none where this worker compiled the
-   * policy set with no key (a small program's, before it was stored), which it holds as main's worker does, so it
+   * policy set with no key (a small program's, before it was stored), which it holds in memory, so it
    * never opens the stored copy beside it.
    */
   #key(programKey: RrLocalRequest["programKey"], policyKey: string): RrSessionRun["programKey"] {
@@ -121,8 +121,8 @@ interface QueuedLocal {
 }
 
 /**
- * The idle worker a request takes: one that checked files with its policy set, which holds the program in memory as
- * main's worker does after its first check; else one holding the program (opened, warmed or compiled with no key);
+ * The idle worker a request takes: one that checked files with its policy set, which holds the program in memory from
+ * its first check; else one holding the program (opened, warmed or compiled with no key);
  * else one with room to open another. A warm-up that opened a stored program has read no file's part of it yet.
  */
 function preferredWorker(idle: readonly LocalWorker[], policyKey: string, key: string | undefined): LocalWorker | undefined {

@@ -239,7 +239,7 @@ export class RerailLocalChecks {
   }
 
   /**
-   * A small program warms as main's does: where nothing is stored, its worker compiles it with no key (`checkGroups`).
+   * A small program warms in its worker: where nothing is stored, the worker compiles it with no key (`checkGroups`).
    * Its build is asked for once the warm-up has ended, failed or not, the session closed or not, so no child compiles
    * it beside the worker and the sessions after open the stored copy.
    */
@@ -254,7 +254,7 @@ export class RerailLocalChecks {
   /**
    * Measure every program for the first hook's wait, stored or not, so a quick pack's first edit is waited for in its
    * own hook. A worker given a key that finds no stored copy prepares its own, which the edit then runs in; one given
-   * none compiles the program as main's does and holds it for the edits (`RrLocalPool`).
+   * none compiles the program in memory and holds it for the edits (`RrLocalPool`).
    */
   async #warmParts(home: string, group: RerailRuleEntry[]): Promise<void> {
     for (const { key, rules } of checkGroups(home, group)) {
@@ -323,7 +323,7 @@ export class RerailLocalChecks {
   /**
    * The shared build of `group`'s program (`prepareLocalProgram`: joined where it runs, started where the line is
    * empty), for an edit to wait for where it waits (`#waits`). An edit asks for no small program's build: the warm-up's
-   * end does (`#warmSmall`), and its worker compiles the program meanwhile, as main's does.
+   * end does (`#warmSmall`), and its worker compiles the program in memory meanwhile.
    */
   #shared(home: string, group: readonly RerailRuleEntry[]): Promise<boolean> | undefined {
     if (!largeProgram(group)) return undefined;
@@ -353,7 +353,7 @@ export class RerailLocalChecks {
 
   /**
    * Whether workers checked files with each part `group`'s program runs in (`#parts`), and so hold it in memory: they
-   * serve the edit, as main's do, and the stored program is for a process that has none.
+   * serve the edit from memory, and the stored program is for a process that has none.
    */
   #held(home: string, group: readonly RerailRuleEntry[]): boolean {
     return this.#parts(home, [...group]).every(({ rules }) => this.#holds(rules));

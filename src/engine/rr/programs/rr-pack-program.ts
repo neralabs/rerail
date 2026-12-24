@@ -91,7 +91,7 @@ function stored(home: string, key: string, program: LocalProgram): boolean {
   return parts(home, key, [...program.rules ?? []]).every(part => hasImage(home, part.key));
 }
 
-/** A large program, of 128 rules or more. A smaller one its worker compiles itself, as before packs were prepared. */
+/** A large program, of 128 rules or more. A smaller one its worker compiles in memory, with no stored copy. */
 export function largeProgram(rules: readonly unknown[]): boolean {
   return rules.length >= 128;
 }
@@ -111,14 +111,14 @@ function divides(home: string, key: string, rules: RerailRuleEntry[], held: Held
 
 /**
  * A part of a check: its rules and the key its worker opens a stored copy by; none (`undefined`) where the worker
- * compiles the program itself, as main's does, and null where no key can be made, so the worker prepares a copy alone.
+ * compiles the program itself in memory, and null where no key can be made, so the worker prepares a copy alone.
  */
 export interface CheckPart {
   readonly rules: RerailRuleEntry[];
   readonly key: string | null | undefined;
 }
 
-/** A small program nothing stored yet: its worker compiles it as main's does, with no second store or priming run. */
+/** A small program nothing stored yet: its worker compiles it in memory, with no second store or priming run. */
 function compiledByItsWorker(home: string, key: string, rules: RerailRuleEntry[]): boolean {
   return !largeProgram(rules) && !stored(home, key, localProgram(rules));
 }
