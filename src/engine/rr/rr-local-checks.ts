@@ -141,7 +141,7 @@ export class RerailLocalChecks {
   /** Per file (session edits only), the preimage of the oldest edit whose generated lines no local check has reported yet. */
   readonly #bases = new Map<string, ReportBase>();
   /** Per file (session edits only), per rule whose part stopped while another reported, the preimage it reports from. */
-  // not checkout-keyed: this checkout's file paths, then rule ids; a file's entry goes once a check reports it whole.
+  // not checkout-keyed: this checkout's file paths, then rule ids; a check that reports a file whole leaves it none.
   readonly #owed = new Map<string, ReadonlyMap<string, ReportBase>>();
   /** Per file (session edits only), the revision of the newest local check: an older check reports nothing for it. */
   readonly #newest = new Map<string, number>();
@@ -484,9 +484,7 @@ export class RerailLocalChecks {
 
   /** The `stopped` rules of a check that reported `file` keep the preimage they report from; the other rules owe none. */
   #owe(file: LocalFile, stopped: readonly RerailRuleEntry[]): void {
-    const owed = new Map(stopped.map(rule => [rule.id, file.owed?.get(rule.id) ?? file.base] as const));
-    if (owed.size === 0) this.#owed.delete(file.edit.path);
-    else this.#owed.set(file.edit.path, owed);
+    this.#owed.set(file.edit.path, new Map(stopped.map(rule => [rule.id, file.owed?.get(rule.id) ?? file.base] as const)));
   }
 
   async #steer(check: LocalCheck, files: readonly Gathered[], violations: readonly CodeRuleViolation[]): Promise<void> {

@@ -96,7 +96,7 @@ it("prepares the requests it can read and removes them all, one it cannot read i
   const checkout = folder("checkout");
   requestPreparation(home, checkout);
   const prepared: string[] = [];
-  await prepareRequests(home, async target => { prepared.push(target); });
+  await expect(prepareRequests(home, async target => { prepared.push(target); })).resolves.toBeUndefined();
   expect([prepared, readdirSync(join(home, "rr-preparations"))]).toEqual([[checkout], []]);
 });
 

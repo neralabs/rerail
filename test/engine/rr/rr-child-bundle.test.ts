@@ -29,8 +29,8 @@ it("answers a request the session child cannot serve as failed, rather than endi
   try {
     const answer = new Promise(resolve => child.once("message", resolve));
     child.send({ id: 1, retireOutput: "out" });
-    expect(await Promise.race([answer, once(child, "exit").then(() => "exited")]))
-      .toEqual({ id: 1, ok: false, message: "No open .rerail session for this request" });
+    const answered = await Promise.race([answer, once(child, "exit").then(() => "exited")]);
+    expect(answered).toEqual({ id: 1, ok: false, message: "No open .rerail session for this request" });
   } finally {
     child.kill();
     await removed;
