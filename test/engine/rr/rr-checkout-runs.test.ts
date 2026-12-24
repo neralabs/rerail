@@ -15,6 +15,7 @@ import { RerailEditRuns } from "../../../src/engine/rr/rr-edit-runs.js";
 import { RerailLocalChecks } from "../../../src/engine/rr/rr-local-checks.js";
 import { RrLocalPool } from "../../../src/engine/rr/rr-local-pool.js";
 import { PoolMemory, PROCESS_SLOTS } from "../../../src/engine/rr/rr-run-slots.js";
+import { defaultRerailHome } from "../../../src/engine/storage/rerail-home.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
 const tempDirs: string[] = [];
@@ -332,6 +333,8 @@ describe("a session's .rerail runs of one checkout", () => {
         await waited;
       } finally {
         await runs.close();
+        // The build of the rule's program its opening asked for goes on past the close: it ends here, before the next case.
+        await prepareLocalProgram(defaultRerailHome(), groupProgram(root, [localRule]));
       }
     });
   }
