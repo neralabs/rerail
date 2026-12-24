@@ -53,10 +53,10 @@ import { repositoriesWithRuleCounts } from "../api/repository-operations.js";
 import type { ChangeFeedOptions } from "../api/change-feed.js";
 import { nativeHealth as loadNativeHealth, type NativeHealth } from "../engine/native/native.js";
 import { modelStatus } from "../engine/native/model-status.js";
-import type { RuleCatalog } from "../engine/catalog/repository-model.js";
+import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { type LeftoverChildFolders, removeLeftoverChildFolders } from "../engine/rr/rr-child-process.js";
 import { daemonMemoryBytes } from "../engine/rr/rr-budgets.js";
-import { readRuleFilesInBackground } from "../engine/rr/rr-rule-reads.js";
+import { readRuleFilesInBackground, withRuleFilesRead } from "../engine/rr/rr-rule-reads.js";
 import { prepareRequestedPrograms } from "../engine/rr/programs/rr-checkout-programs.js";
 import { watchPreparations } from "../engine/rr/programs/rr-preparation-requests.js";
 import { repositoryRulesVersionReader } from "../engine/catalog/rule-configuration.js";
@@ -1944,7 +1944,7 @@ function reportStart(daemon: RerailDaemon, leftovers: LeftoverChildFolders): voi
  */
 function preparePrograms(databasePath: string, workspaceRoot: string, answered: Promise<void>): () => void {
   const launcher = (process.env[SESSION_LAUNCH_VARIABLE] ?? "") === "" ? undefined : workspaceRoot;
-  return watchPreparations(defaultRerailHome(), startup => startup ? prepareRequestedPrograms(databasePath, reportRulePacks, launcher) : prepareRequestedPrograms(databasePath), answered);
+  return watchPreparations(defaultRerailHome(), startup => prepareRequestedPrograms(databasePath, startup ? { launcher } : undefined), answered);
 }
 
 /**
@@ -1952,7 +1952,8 @@ function preparePrograms(databasePath: string, workspaceRoot: string, answered: 
  * daemon's thread (`withRuleFilesRead`), so it says so once those it has not read before are read, and the daemon
  * answers meanwhile. A pack whose files are still being read then is said to be so, not left out: it loads once read.
  */
-function reportRulePacks(catalog: RuleCatalog): void {
+async function reportRulePacks(): Promise<void> {
+  const catalog = await withRuleFilesRead(() => loadRuleCatalog());
   const packs = [...catalog.packs.values()].map(pack => `${pack.id}@${pack.version ?? "unversioned"}`);
   process.stdout.write(`rule packs: ${packs.length === 0 ? "none installed" : packs.join(", ")}\n`);
   // A pack left out is otherwise only visible to someone who asks (`rerail packs list`, `GET /api/rule-packs`).
@@ -2062,4 +2063,7 @@ async function runRerailDaemon(argv: readonly string[], services: RerailDaemonSe
   });
   // A hook that waits out a blocked event loop times out before its event reaches the daemon: this line says why.
   watchEventLoopBlocking(line => process.stderr.write(line));
+  void reportRulePacks().catch((error: unknown) => {
+    process.stderr.write(`rerail daemon: could not read the installed rule packs: ${error instanceof Error ? error.message : String(error)}\n`);
+  });
 }

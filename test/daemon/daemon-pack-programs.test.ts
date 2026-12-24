@@ -51,11 +51,12 @@ it("prepares a started repository's program at startup and the installed pack's 
     setUpTestRepository(other, { start: false });
     requestPreparation(home, other);
     await until(() => lines(logged, "Pack rule preparation took").length > 0, 30_000, "the command's preparation");
-    expect([lines(logged, "Preparing"), lines(said, "rule packs: ")]).toEqual([[`Preparing pack rules for ${other}…\n`], []]);
+    // The line of its packs comes as the daemon starts, beside its first answer and the session that opens then.
+    await until(() => lines(said, "rule packs: ").length > 0, 30_000, "the daemon's line of its packs");
+    expect(lines(logged, "Preparing")).toEqual([`Preparing pack rules for ${other}…\n`]);
     // What starts a daemon asks it first whether it is up.
     const { url, accessToken } = JSON.parse(readFileSync(stateFile, "utf8")) as { url: string; accessToken: string };
     expect((await fetch(new URL("/healthz", url), { headers: { "x-rerail-access": accessToken } })).ok).toBe(true);
-    await until(() => lines(said, "rule packs: ").length > 0, 30_000, "the daemon's line of its packs");
     await until(() => lines(logged, "Pack rule preparation took").length > 1, 30_000, "the daemon's preparation");
     await expectStoredProgram(checkout);
     const updated = pythonPackOf(join(home, "updated"), ["bandit-b307-eval", "ruff-e722-bare-except"]);

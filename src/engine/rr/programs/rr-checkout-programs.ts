@@ -1,7 +1,6 @@
 /** The daemon prepares current pack selections from the installed catalog and each changed checkout's settings. */
 import { CheckoutOwners } from "../../catalog/checkout-owner.js";
 import { listedCheckoutStates, listRepositories } from "../../catalog/repository-registry.js";
-import type { RuleCatalog } from "../../catalog/repository-model.js";
 import { checkoutsOnDisk } from "../../catalog/repository-rules/recorded-rules.js";
 import { loadRuleCatalog } from "../../catalog/rule-catalog.js";
 import { CheckoutCatalogs, startingCheckout } from "../../code-rule/code-rule-dsl-catalog.js";
@@ -13,15 +12,21 @@ import { groupProgram, largeProgram, prepareInstalledPacks, prepareLocalProgram,
 import { prepareRequests } from "./rr-preparation-requests.js";
 
 /**
- * At startup, the programs of the checkouts where Rerail runs, with each one's settings, so one prepared by another
- * engine before an update is ready before its next session; a pack that no such checkout turns on costs nothing until
- * a command asks for it. Then the requests commands left while no daemon read them. `launcher`: the folder of the
- * session whose hook launched the daemon. That session opens next, and its opening asks for its checkout's small
- * programs once its warm-up has ended (`RerailLocalChecks.warm`), so the start leaves those to it.
+ * The daemon's start's read (`prepareRequestedPrograms`'s `start`). `launcher`: the folder of the session whose hook
+ * launched the daemon. That session opens next, and its opening asks for its checkout's small programs once its
+ * warm-up has ended (`RerailLocalChecks.warm`), so the start leaves those to it.
  */
-export async function prepareRequestedPrograms(databasePath = defaultRerailDatabasePath(), atStart?: (catalog: RuleCatalog) => void, launcher?: string): Promise<void> {
+export interface StartRead {
+  readonly launcher?: string | undefined;
+}
+
+/**
+ * At startup (`start`), the programs of the checkouts where Rerail runs, with each one's settings, so one prepared by
+ * another engine before an update is ready before its next session; a pack that no such checkout turns on costs
+ * nothing until a command asks for it. Then the requests commands left while no daemon read them.
+ */
+export async function prepareRequestedPrograms(databasePath = defaultRerailDatabasePath(), start?: StartRead): Promise<void> {
   const home = defaultRerailHome();
-  if (atStart !== undefined) atStart(await withRuleFilesRead(() => loadRuleCatalog(home)));
   await prepareRequests(home, async folder => {
     if (folder === "") {
       const catalog = await withRuleFilesRead(() => loadRuleCatalog(home));
@@ -29,9 +34,9 @@ export async function prepareRequestedPrograms(databasePath = defaultRerailDatab
     }
     // A repository can disable rules or set options that differ from the pack's defaults.
     await preparingRules(`pack rules for ${folder}`, async () => {
-      for (const program of await checkoutPrograms(databasePath, folder, launcher)) await prepareLocalProgram(home, program, {});
+      for (const program of await checkoutPrograms(databasePath, folder, start?.launcher)) await prepareLocalProgram(home, program, {});
     });
-  }, atStart === undefined ? [] : startedCheckouts(databasePath));
+  }, start === undefined ? [] : startedCheckouts(databasePath));
 }
 
 /** The accepted checkouts on disk of the set-up repositories, where Rerail is started. */

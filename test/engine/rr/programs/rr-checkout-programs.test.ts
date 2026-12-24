@@ -1,5 +1,5 @@
 /**
- * What a daemon's start prepares (`prepareRequestedPrograms` given the start's report of its packs): the program of each
+ * What a daemon's start prepares (`prepareRequestedPrograms` as the start reads): the program of each
  * checkout of a set-up repository where Rerail is started, with that repository's settings, and nothing for a pack no
  * such checkout turns on; and when: once the daemon has answered its first request (`watchPreparations`). The engine's
  * child is answered here, so each case reads what the start asked it for.
@@ -53,7 +53,7 @@ function withDatabase(write: (database: RerailDatabase) => void): void {
 async function start(launcher?: string): Promise<{ lines: string[]; programs: string[][] }> {
   const child = vi.spyOn(childProcess, "runChild").mockResolvedValue({ status: "completed", value: true, wallMs: 1, peakRssBytes: 0 });
   const said = vi.spyOn(process.stderr, "write").mockReturnValue(true);
-  await prepareRequestedPrograms(join(home, "rerail.sqlite"), () => undefined, launcher);
+  await prepareRequestedPrograms(join(home, "rerail.sqlite"), { launcher });
   const lines = said.mock.calls.map(([chunk]) => String(chunk)).filter(line => line.startsWith("Preparing"));
   const programs = child.mock.calls.map(([requestOf]) => {
     const request = requestOf("out");
