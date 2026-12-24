@@ -18,7 +18,7 @@ import { stopAskingSubmodules } from "../engine/catalog/checkouts/declared-submo
 import type { CodingAgentState } from "../engine/adapter-contract.js";
 import {
   DAEMON_ACCESS_CODE_PATH, DAEMON_ACCESS_TOKEN_FILE, DAEMON_BROWSER_KEYS_FILE, DAEMON_LOG_FILE, DAEMON_OPEN_PATH, dashboardLink, dashboardOpenRequest, lookupDaemon, openLinkForCommand, readDaemonState,
-  relaunchDaemon, sameSecret, SESSION_LAUNCH_VARIABLE, type DaemonHealth, type DaemonLaunchOptions, type DaemonState, type DaemonTlsFiles, type LinkOpening, type NativeStatus,
+  relaunchDaemon, sameSecret, type DaemonHealth, type DaemonLaunchOptions, type DaemonState, type DaemonTlsFiles, type LinkOpening, type NativeStatus,
 } from "../runtime/daemon-control.js";
 import { daemonExit } from "./daemon-exit.js";
 import type { TrayDaemon, TrayHandle, TrayRepository } from "./tray.js";
@@ -29,6 +29,7 @@ import { startRemoteSink, type RemoteSinkLoop } from "../runtime/remote-outbox.j
 import { chooseEngineSocketPath, engineWorktreeWalks, startEngineService, type EngineService } from "../runtime/engine-service.js";
 import { engineIdentity, enginePipeName, fallbackPipe } from "../runtime/daemon/engine-pipe.js";
 import { readTlsPem } from "../runtime/daemon/tls-startup.js";
+import { SESSION_LAUNCH_VARIABLE } from "../runtime/daemon-control.js";
 import { resolveSessionPaths } from "../runtime/session-paths.js";
 import type { UntakenPass } from "../engine/storage/hook-records/untaken-events.js";
 import { createMergeAssistService, type MergeAssistRuntime } from "../runtime/merge-assist/service.js";
