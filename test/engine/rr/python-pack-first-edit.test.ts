@@ -457,3 +457,37 @@ it("prepares far fewer engine programs for a first edit whose program is stored 
   const [fromStore, withoutStore] = counts;
   expect({ fromStore, fewer: fromStore! * 4 < withoutStore! }).toEqual({ fromStore: 0, fewer: true });
 });
+
+// A large program (128 rules or more), stored whole or, past the byte limit, in halves, read on the first edit.
+it.each([["whole", false], ["in halves", true]])("reads a stored program of 128 rules %s on the first edit", { timeout: PACK_RULE_TIMEOUT }, async (_name, split) => {
+  const run = childProcess.runChild;
+  vi.spyOn(childProcess, "runChild").mockImplementation(async (request, options, afterExit) =>
+    run(request, options, async (directory, ended) => {
+      const input = request("");
+      if (split && input.kind === "prepare" && input.policies.length > 64) {
+        truncateSync(join(directory, "image", "store", "session.sqlite"), 512 * 1024 ** 2 + 1);
+      }
+      await afterExit?.(directory, ended);
+    }));
+  const root = mkdtempSync(join(home, "many-"));
+  const own = join(root, ".rerail", "rules");
+  mkdirSync(own, { recursive: true });
+  const rule = readFileSync(join(home, "python", "rules", "ruff-e722-bare-except.rerail"), "utf8");
+  const ids = Array.from({ length: 128 }, (_, index) => `own-except-${index}`);
+  for (const id of ids) writeFileSync(join(own, `${id}.rerail`), rule.replace("ruff-e722-bare-except", id));
+  setUpTestRepository(root, {});
+  const catalogs = new CheckoutCatalogs();
+  const { pool, asked, folders } = workers();
+  const { runs, edit } = checkout(root, catalogs, pool, true, ids);
+  try {
+    await storeOpening(home, root, catalogs);
+    await openBeforeEdit(runs, pool);
+    expect(await edit("many.py", source)).toEqual(ids.toSorted());
+    const [group] = activeLocalGroups(catalogs.catalog(root).snapshot().rerailRules);
+    expect(existsSync(join(home, "rr-programs", programs.programKey(programs.groupProgram(root, group!))!, "0", "digest"))).toBe(split);
+    expectStoredRead(asked(), folders);
+  } finally {
+    await runs.close();
+    catalogs.close();
+  }
+});
