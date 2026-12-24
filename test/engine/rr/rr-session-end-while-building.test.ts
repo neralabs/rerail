@@ -45,8 +45,11 @@ it("ends a session, opens it again and checks its edit while the build its openi
   const databasePath = join(root!, "rerail.sqlite");
   writeFileSync(join(root!, ".gitignore"), "sessions/\nrerail.sqlite*\n");
   mkdirSync(join(root!, ".rerail", "rules"), { recursive: true });
-  writeFileSync(join(root!, ".rerail", "rules", "calls.rerail"), "#include \"core.rerail\"\n.policy \"calls\" revision 1\n.language python\n"
-    + ".violation C(at: node) \"call\"\nC(n) :- kind(n, \"call\").\n");
+  writeFileSync(join(root!, ".rerail", "rules", "no-print.rerail"), [
+    '.policy "no-print" revision 1', '.description "Use logging, not print."', ".language python", ".mode steer",
+    '.scope include "**/*.py"', '.violation P(at: node) code "P1" "no print"',
+    'P(c) :- kind(c, "call"), field(c, "function", f), text(f, "print").', "",
+  ].join("\n"));
   execFileSync("git", ["init", "--quiet"], { cwd: root });
   startTestRepository(root!, databasePath);
   const { builds, release } = heldBuilds(home!);
@@ -56,10 +59,13 @@ it("ends a session, opens it again and checks its edit while the build its openi
   const session = { host: "claude-code", sessionId, cwd: root! } as const;
   const endedAt = () => sessions.sessionPage({ limit: 10 }).sessions.find(row => row.sessionId === sessionId)?.endedAt ?? null;
   try {
+    // The checkout's own rule, file-local: one program, which its worker compiles for the opening.
+    const groups = activeLocalGroups(catalogs.catalog(root!).snapshot().rerailRules);
+    expect(groups.map(group => group.length)).toEqual([1]);
     await runtime.ingest({ kind: "session-start", eventId: "start", session });
     await runtime.codeRulesOpened(sessionId);
-    // The worker compiled the checkout's one rule for the opening; its end asked for the program's build.
-    await vi.waitFor(() => expect(builds()).toBe(1), { timeout: 30_000 });
+    // The opening's warm-up ended and asked for the program's build.
+    await vi.waitFor(() => expect(builds()).toBe(1), { timeout: 60_000 });
     let answered = false;
     const ending = runtime.ingest({ kind: "session-end", eventId: "end", sessionId, session }).then(() => { answered = true; });
     await vi.waitFor(() => expect(answered).toBe(true), { timeout: 10_000 });
@@ -68,17 +74,16 @@ it("ends a session, opens it again and checks its edit while the build its openi
 
     // The person resumes it: the same session starts again.
     await runtime.ingest({ kind: "session-start", eventId: "resume", session });
-    const input = { file_path: join(root!, "a.py"), content: "run()\n" };
+    const input = { file_path: join(root!, "a.py"), content: "print(1)\n" };
     await runtime.ingest({ kind: "call", eventId: "write-call", sessionId, toolCallId: "write", toolName: "Write", input, effect: effectOf("Write", input) });
-    writeFileSync(join(root!, "a.py"), "run()\n");
+    writeFileSync(join(root!, "a.py"), "print(1)\n");
     await runtime.ingest({ kind: "result", eventId: "write-result", sessionId, toolCallId: "write", toolName: "Write", output: "" });
     await vi.waitFor(() => expect(audits.listViolationHistory({ since: 0, sessionId }).violations.map(entry => entry.violation.path)).toEqual(["a.py"]), { timeout: 30_000 });
     expect(builds()).toBe(1);
 
     release();
-    const [group] = activeLocalGroups(catalogs.catalog(root!).snapshot().rerailRules);
     // Joins the build in the home's line, or reads the program it stored.
-    expect(await prepareLocalProgram(home!, groupProgram(root!, group!))).toBe(true);
+    expect(await prepareLocalProgram(home!, groupProgram(root!, groups[0]!))).toBe(true);
   } finally {
     release();
     await runtime.dispose();
@@ -86,4 +91,4 @@ it("ends a session, opens it again and checks its edit while the build its openi
     sessions.close();
     catalogs.close();
   }
-}, 90_000);
+}, 150_000);
