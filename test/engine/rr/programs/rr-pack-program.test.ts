@@ -100,7 +100,9 @@ it("leaves a damaged image to the next build, and keeps one published again whil
       await copy(from, to, mode);
       await publish(home, key, { used: new Set() }, "published again");
     });
-    expect([await opened("first"), await opened("second")]).toEqual([undefined, "published again"]);
+    expect(await opened("first")).toBeUndefined();
+    // The image published again stays, and counts as stored: no build replaces it.
+    expect([await prepareLocalProgram(home, large), await opened("second")]).toEqual([true, "published again"]);
     damage();
     expect([await opened("third"), await prepareLocalProgram(home, large), await opened("fourth")]).toEqual([undefined, true, "built"]);
   } finally {
