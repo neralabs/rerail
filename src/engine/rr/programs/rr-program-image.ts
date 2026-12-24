@@ -202,10 +202,20 @@ export async function restoreImage(home: string, key: string, directory: string,
   const copy = join(directory, "program");
   try {
     const expected = await readFile(join(source, "digest"), "utf8");
-    if (await digest(join(source, "store"), copy, copyStoreFile) === expected) return copy;
+    if (await copiedWhole(source, copy, copyStoreFile, expected)) return copy;
     await writeFile(join(source, DAMAGED_FILE), expected, { mode: 0o600 });
   } catch {
     // A concurrent eviction can remove any of the files between listing and copying.
   }
   return undefined;
+}
+
+/** Whether the copy of `source`'s store holds what its digest names: a walk that stops but at a removed file does not. */
+async function copiedWhole(source: string, copy: string, copyStoreFile: StoreFileCopy, expected: string): Promise<boolean> {
+  try {
+    return await digest(join(source, "store"), copy, copyStoreFile) === expected;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw error;
+    return false;
+  }
 }
