@@ -117,9 +117,6 @@ describe("RerailLocalChecks", () => {
     expect(ranRequests).toHaveLength(1);
     expect(ranRequests[0]!.policies).toEqual([tsRule.documents[0]!.path, pyRule.documents[0]!.path]);
     expect(ranRequests[0]!.inputFiles).toEqual(["a.ts"]);
-    // The key covers the libraries a rule reads, not only its documents.
-    const files = [...tsRule.files, ...pyRule.files];
-    expect(ranRequests[0]!.programKey).toBe(programs.programKey({ policies: ranRequests[0]!.policies, options: {}, files, rules: [tsRule, pyRule] }));
     expect(results).toHaveLength(1);
     expect(results[0]!.status).toBe("completed");
     expect(results[0]!.violations).toHaveLength(1);
@@ -383,10 +380,7 @@ describe("RerailLocalChecks", () => {
     }
   });
 
-  it.each<[string, (local: RerailLocalChecks) => Promise<void>]>([
-    ["opening", local => local.warm()],
-    ["edit", local => local.check([{ path: "a.ts", language: "typescript", generatedText: "const x = 1;\n", previousText: "" }], 1, "ai-output", "steer", "session")],
-  ])("closes once the build its %s asked for has ended", async (_name, act) => {
+  it("closes once the build its opening asked for has ended", async () => {
     vi.mocked(programs.prepareLocalProgram).mockRestore();
     const root = tempDir("rr-local-close-");
     const ruleDir = tempDir("rr-local-close-rules-");
@@ -412,8 +406,8 @@ describe("RerailLocalChecks", () => {
       } as unknown as RrLocalPool,
     });
     try {
-      // A small program's opening or edit ends while its build still runs.
-      await act(local);
+      // A small program's opening ends while its build still runs.
+      await local.warm();
       setImmediate(() => release.resolve());
       await local.close();
       const givesWay = vi.mocked(childProcess.runChild).mock.calls.map(([, options]) => options.budgets.givesWay);
@@ -425,9 +419,9 @@ describe("RerailLocalChecks", () => {
     }
   });
 
-  /** A session in `root` with `size` TypeScript rules on, whose pool warms them by `warm`. */
-  function warmingSession(root: string, ruleDir: string, size: number, warm: () => Promise<void>): RerailLocalChecks {
-    const rules = Array.from({ length: size }, (_, index) => makeRule(ruleDir, `${basename(root)}-${index}`, ["**/*.ts"], "typescript"));
+  /** A session in `root` with one TypeScript rule on, whose pool warms it by `warm`. */
+  function warmingSession(root: string, ruleDir: string, warm: () => Promise<void>): RerailLocalChecks {
+    const rules = [makeRule(ruleDir, basename(root), ["**/*.ts"], "typescript")];
     return new RerailLocalChecks({
       sessionId: "s1", workspaceRoot: root, rules: () => rules, catalogRevision: () => "v1",
       audits: { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
@@ -455,56 +449,30 @@ describe("RerailLocalChecks", () => {
     return () => child.mock.calls.length;
   }
 
-  // The session warms a small program, whose build it asks for itself, or a large one, whose build it waits for first.
-  it.each<[string, number, (home: string, other: RerailLocalChecks, rules: RerailRuleEntry[]) => Promise<unknown>, number]>([
-    ["its own opening", 1, async () => undefined, 0],
-    ["an edit in another checkout", 128, (_home, other) => other.check([{ path: "a.ts", language: "typescript", generatedText: "x;\n", previousText: "" }], 1, "ai-output", "steer", "session"), 1],
-    ["a command, as the daemon's start asks", 128, (home, _other, rules) => programs.prepareLocalProgram(home, programs.localProgram(rules), {}), 1],
-  ])("starts a small program's build once a session's warm-up has ended: asked by %s", async (_name, size, ask, before) => {
-    const children = countedBuilds();
-    const home = tempDir("rr-local-warming-home-");
-    vi.stubEnv("RERAIL_HOME", home);
-    const [root, otherRoot, ruleDir] = [tempDir("rr-local-warming-"), tempDir("rr-local-other-"), tempDir("rr-local-warming-rules-")];
-    writeFileSync(join(otherRoot, "a.ts"), "x;\n");
-    const warmUp = heldWarmUp();
-    const local = warmingSession(root, ruleDir, size, warmUp.warm);
-    const other = warmingSession(otherRoot, ruleDir, 1, async () => undefined);
-    const warmed = local.warm();
-    try {
-      await warmUp.started;
-      const asked = ask(home, other, [makeRule(ruleDir, "small", ["**/*.ts"], "typescript")]);
-      // One turn: the build's line runs on promises alone here, so a child it did not hold back has started.
-      await new Promise(resolve => setImmediate(resolve));
-      expect(children()).toBe(before);
-      warmUp.end.resolve();
-      await vi.waitFor(() => expect(children()).toBe(before + 1));
-      await Promise.all([warmed, asked]);
-    } finally {
-      warmUp.end.resolve();
-      await local.close();
-      await other.close();
-      vi.unstubAllEnvs();
-    }
-  });
-
   it.each<[string, (warmUp: PromiseWithResolvers<void>, local: RerailLocalChecks) => Promise<void>]>([
+    ["ends", async warmUp => warmUp.resolve()],
     ["fails", async warmUp => warmUp.reject(new Error("the worker ended"))],
     ["ends after its session closed", async (warmUp, local) => {
       const closed = local.close();
       warmUp.resolve();
       await closed;
     }],
-  ])("starts a small program's build once the warm-up that held it %s", async (_name, end) => {
+  ])("asks for a small program's build once its warm-up %s, and not before, its edits included", async (_name, end) => {
     const children = countedBuilds();
     vi.stubEnv("RERAIL_HOME", tempDir("rr-local-warm-end-home-"));
+    const root = tempDir("rr-local-warm-end-");
+    writeFileSync(join(root, "a.ts"), "x;\n");
     const warmUp = heldWarmUp();
-    const local = warmingSession(tempDir("rr-local-warm-end-"), tempDir("rr-local-warm-end-rules-"), 1, warmUp.warm);
+    const local = warmingSession(root, tempDir("rr-local-warm-end-rules-"), warmUp.warm);
     const warmed = local.warm().catch(() => undefined);
     try {
+      await warmUp.started;
+      await local.check([{ path: "a.ts", language: "typescript", generatedText: "x;\n", previousText: "" }], 1, "ai-output", "steer", "session");
+      // One turn: the build's line runs on promises alone here, so a build asked for has started its child.
       await new Promise(resolve => setImmediate(resolve));
-      expect(children()).toBe(0);
+      const during = children();
       await end(warmUp.end, local);
-      await vi.waitFor(() => expect(children()).toBe(1));
+      await vi.waitFor(() => expect({ during, after: children() }).toEqual({ during: 0, after: 1 }));
       await warmed;
     } finally {
       warmUp.end.resolve();
@@ -513,26 +481,59 @@ describe("RerailLocalChecks", () => {
     }
   });
 
-  it("starts a large program's build while a session's warm-up goes on, as an opening may wait for it", async () => {
-    const children = countedBuilds();
-    const home = tempDir("rr-local-warm-large-home-");
+  it("gives a small program's worker no key while nothing is stored, at the warm-up and the edit, and a new session the stored copy's", async () => {
+    vi.mocked(programs.prepareLocalProgram).mockRestore();
+    const root = tempDir("rr-local-key-");
+    const ruleDir = tempDir("rr-local-key-rules-");
+    const home = tempDir("rr-local-key-home-");
     vi.stubEnv("RERAIL_HOME", home);
-    const ruleDir = tempDir("rr-local-warm-large-rules-");
-    const warmUp = heldWarmUp();
-    const local = warmingSession(tempDir("rr-local-warm-large-"), ruleDir, 128, warmUp.warm);
-    const warmed = local.warm();
-    let asked: Promise<boolean> | undefined;
+    writeFileSync(join(root, "a.ts"), "const x = 1;\n");
+    vi.spyOn(compileChecks, "engineBuild").mockReturnValue("engine");
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const release = Promise.withResolvers<void>();
+    // The build the warm-up's end asks for stores the program once released.
+    vi.spyOn(childProcess, "runChild").mockImplementation(async (_request, _options, afterExit) => {
+      await release.promise;
+      const directory = mkdtempSync(join(home, "child-"));
+      mkdirSync(join(directory, "image", "store"), { recursive: true });
+      writeFileSync(join(directory, "image", "store", "session.sqlite"), "prepared");
+      const outcome = { status: "completed", value: true, wallMs: 1, peakRssBytes: 0 } as const;
+      await afterExit?.(directory, outcome);
+      return outcome;
+    });
+    const library = join(ruleDir, "shared.rr");
+    writeFileSync(library, ".library \"shared\"\n");
+    const own = makeRule(ruleDir, "no-bad-ts", ["**/*.ts"], "typescript");
+    const rule = { ...own, files: [...own.files, { path: library, sha256: ruleFileSha256(library)! }] };
+    const keys: unknown[] = [];
+    const session = (): RerailLocalChecks => new RerailLocalChecks({
+      sessionId: "s1", workspaceRoot: root, rules: () => [rule], catalogRevision: () => "v1",
+      audits: { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
+      steerTarget: { sessionId: "s1", delivery: { requestSteer: async () => undefined }, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
+      nestedCheckouts: () => [], pool: {
+        canDivide: false, holds: () => false,
+        warm: async (request: RrLocalRequest) => { keys.push(request.programKey); },
+        run: async (request: RrLocalRequest) => {
+          keys.push(request.programKey);
+          return { status: "completed", files: 1, wallMs: 1, peakRssBytes: 0, failures: [], findings: [] };
+        },
+      } as unknown as RrLocalPool,
+    });
+    const [first, next] = [session(), session()];
     try {
-      // The opening's own build has ended, and its warm-up goes on.
-      await warmUp.started;
-      const large = Array.from({ length: 128 }, (_, index) => makeRule(ruleDir, `large-${index}`, ["**/*.ts"], "typescript"));
-      asked = programs.prepareLocalProgram(home, programs.localProgram(large), {});
-      await new Promise(resolve => setImmediate(resolve));
-      expect(children()).toBe(2);
+      await first.warm();
+      await first.check([{ path: "a.ts", language: "typescript", generatedText: "const x = 1;\n", previousText: "" }], 1, "ai-output", "steer", "session");
+      release.resolve();
+      // The close waits for the build the warm-up's end asked for, which stores the program.
+      await first.close();
+      await next.warm();
+      // The key covers the libraries a rule reads, not only its documents.
+      const stored = programs.programKey({ policies: [rule.documents[0]!.path], options: {}, files: rule.files, rules: [rule] });
+      expect(keys).toEqual([undefined, undefined, stored]);
     } finally {
-      warmUp.end.resolve();
-      await Promise.all([warmed, asked]);
-      await local.close();
+      release.resolve();
+      await first.close();
+      await next.close();
       vi.unstubAllEnvs();
     }
   });

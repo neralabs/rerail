@@ -15,7 +15,7 @@ import type { LocalProgram } from "./programs/rr-pack-program.js";
 import { mib, told } from "./rr-repository-session.js";
 import type { RrRunOutcome } from "./rr-runner.js";
 import { LEFT_RUN, type LeftRunEnd, type PoolMember, type PoolMemory, type PoolPressure, PROCESS_SLOTS, type RrWaited } from "./rr-run-slots.js";
-import { RrSession } from "./rr-session.js";
+import { RrSession, type RrSessionRun } from "./rr-session.js";
 
 /** One file-local check request: the checkout root, the file-local policies taking `inputFiles`, and their options. */
 export interface RrLocalRequest extends LocalProgram {
@@ -84,15 +84,26 @@ class LocalWorker implements PoolMember {
 
   /** A worker runs one request at a time. A failed open retires it before another request can use that key. */
   run(request: RrLocalRequest, policyKey: string, deadlineMs: number): Promise<RrRunOutcome> {
-    const { programKey } = request;
-    const key = typeof programKey === "string" && this.programs.has(programKey) ? { resident: programKey } : programKey;
-    if (typeof key === "string") this.programs.add(key);
+    const key = this.#key(request.programKey, policyKey);
     this.busy = true;
     this.cold = !this.compiledPolicies.has(policyKey);
     this.#memory.used(this);
     const { policies, options, inputFiles } = request;
     const input = { policies: [...policies], options: { ...options }, inputFiles: [...inputFiles] };
     return this.session.run(request.root, { ...input, programKey: key, programRules: request.rules }, deadlineMs);
+  }
+
+  /**
+   * The key the run sends: its store's where this worker opened that program, none where this worker compiled the
+   * policy set with no key (a small program's, before it was stored), which it holds as main's worker does, so it
+   * never opens the stored copy beside it.
+   */
+  #key(programKey: RrLocalRequest["programKey"], policyKey: string): RrSessionRun["programKey"] {
+    if (typeof programKey !== "string") return programKey;
+    if (this.programs.has(programKey)) return { resident: programKey };
+    if (this.compiledPolicies.has(policyKey)) return undefined;
+    this.programs.add(programKey);
+    return programKey;
   }
 
   sweep(): void {
@@ -111,12 +122,12 @@ interface QueuedLocal {
 
 /**
  * The idle worker a request takes: one that checked files with its policy set, which holds the program in memory as
- * main's worker does after its first check; else one holding the program (opened or warmed); else one with room to
- * open another. A warm-up that opened a stored program has read no file's part of it yet.
+ * main's worker does after its first check; else one holding the program (opened, warmed or compiled with no key);
+ * else one with room to open another. A warm-up that opened a stored program has read no file's part of it yet.
  */
 function preferredWorker(idle: readonly LocalWorker[], policyKey: string, key: string | undefined): LocalWorker | undefined {
   return idle.find(worker => worker.checkedPolicies.has(policyKey))
-    ?? idle.find(worker => key === undefined ? worker.compiledPolicies.has(policyKey) : worker.programs.has(key))
+    ?? idle.find(worker => worker.compiledPolicies.has(policyKey))
     ?? idle.find(worker => key === undefined || worker.programs.size < PROGRAMS_PER_WORKER);
 }
 

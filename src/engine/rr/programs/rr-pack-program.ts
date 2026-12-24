@@ -110,16 +110,30 @@ function divides(home: string, key: string, rules: RerailRuleEntry[], held: Held
 }
 
 /**
- * The parts a check runs `rules`' program in: two halves on two workers where `divides`, else what is stored, the
- * whole or its split parts.
+ * A part of a check: its rules and the key its worker opens a stored copy by; none (`undefined`) where the worker
+ * compiles the program itself, as main's does, and null where no key can be made, so the worker prepares a copy alone.
  */
-export function checkGroups(home: string, rules: RerailRuleEntry[], canDivide = false, held: Held = () => false): { rules: RerailRuleEntry[]; key: string | null }[] {
+export interface CheckPart {
+  readonly rules: RerailRuleEntry[];
+  readonly key: string | null | undefined;
+}
+
+/** A small program nothing stored yet: its worker compiles it as main's does, with no second store or priming run. */
+function compiledByItsWorker(home: string, key: string, rules: RerailRuleEntry[]): boolean {
+  return !largeProgram(rules) && !stored(home, key, localProgram(rules));
+}
+
+/**
+ * The parts a check runs `rules`' program in: two halves on two workers where `divides`, else what is stored, the
+ * whole or its split parts; the whole with no key while a small program is not stored (`compiledByItsWorker`).
+ */
+export function checkGroups(home: string, rules: RerailRuleEntry[], canDivide = false, held: Held = () => false): CheckPart[] {
   const key = programKey(localProgram(rules));
   if (key === undefined) return [{ rules, key: null }];
   if (canDivide && divides(home, key, rules, held)) {
     return halves(rules).map((half, side) => ({ rules: half, key: `${key}/${side}` }));
   }
-  return parts(home, key, rules);
+  return compiledByItsWorker(home, key, rules) ? [{ rules, key: undefined }] : parts(home, key, rules);
 }
 
 /**
@@ -129,7 +143,6 @@ export function checkGroups(home: string, rules: RerailRuleEntry[], canDivide = 
  */
 async function build(home: string, key: string, program: LocalProgram, pack: string | undefined): Promise<void> {
   if (stored(home, key, program)) return;
-  await standBack(home, program);
   const line = lineOf(home, key);
   const givesWay = line?.waited !== true;
   if (line !== undefined) line.yields = givesWay;
@@ -255,28 +268,6 @@ function inLine(home: string, key: string, program: LocalProgram, command: Comma
   builds.set(key, line);
   preparing.set(home, builds);
   return line.answer;
-}
-
-// not checkout-keyed: per Rerail home, one promise that settles once every warm-up this process's sessions began there
-// has ended (`holdBuilds`); one entry a home, kept while the process lives.
-const warming = new Map<string, Promise<unknown>>();
-
-/**
- * A session's warm-up of its programs (`RerailLocalChecks.warm`): until it ends, failed or not, a small program's build
- * in `home` does not start its child (`standBack`).
- */
-export function holdBuilds(home: string, warmUp: Promise<unknown>): void {
-  warming.set(home, Promise.allSettled([warming.get(home), warmUp]));
-}
-
-/**
- * Before a small program's build starts its child, the warm-ups going on in `home` end, so no worker compiles a program
- * while this child compiles it too. The build holds the home's lock by then and found nothing stored: a program another
- * process published while this build waited for the lock is used at once. No opening or edit waits for such a build
- * (`largeProgram`): its worker compiles the program itself. A large one starts at once, as a session may wait for it.
- */
-async function standBack(home: string, program: LocalProgram): Promise<void> {
-  if (!largeProgram(program.rules ?? [])) await warming.get(home);
 }
 
 /** A session's opening or edit waits for `program`'s build in the line: a child not started yet runs at the daemon's priority. */

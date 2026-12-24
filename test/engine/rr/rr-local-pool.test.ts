@@ -174,6 +174,36 @@ describe("RrLocalPool", () => {
     }
   });
 
+  it("gives an edit the worker that compiled its program with no key, and no key, once the program is stored", async () => {
+    const runs: unknown[][] = [];
+    let started = 0;
+    const pool = new RrLocalPool(() => {
+      const index = started++;
+      return {
+        lost: undefined,
+        async run(_root, run) {
+          runs.push([index, run.inputFiles, run.programKey]);
+          return OK;
+        },
+        forget: () => undefined,
+        async close() { return undefined; },
+      };
+    }, new PoolMemory(), () => 2);
+    pool.hold();
+    try {
+      // Two small programs nothing stored warm at once, each on a worker of its own that compiles it as main's does.
+      const one = { root: "/repo", policies: ["/a.rerail"], options: {} };
+      const other = { ...one, policies: ["/b.rerail"] };
+      await Promise.all([pool.warm(one), pool.warm(other)]);
+      runs.length = 0;
+      // The daemon has stored the second program since, so its edit names the stored copy's key.
+      expect(await pool.run({ ...other, programKey: "b".repeat(64), inputFiles: ["a.py"] })).toEqual(OK);
+      expect(runs).toEqual([[1, ["a.py"], undefined]]);
+    } finally {
+      await pool.release();
+    }
+  });
+
   /** Two workers whose run of a file `gates` names waits for its gate; each worker's runs are recorded. */
   function gatedPool(gates: Record<string, Promise<RrRunOutcome>>): { pool: RrLocalPool; workers: FakeWorker[] } {
     const workers: FakeWorker[] = [];

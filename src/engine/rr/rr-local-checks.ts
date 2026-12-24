@@ -15,7 +15,7 @@ import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit
 import { asWritten, reportScope, type Gathered } from "./rr-edit-runs.js";
 import type { RrLocalOutcome, RrLocalPool } from "./rr-local-pool.js";
 import { defaultRerailHome } from "../storage/rerail-home.js";
-import { buildingOther, buildYields, checkGroups, groupProgram, holdBuilds, largeProgram, localGroups, localProgram, prepareLocalProgram, useProgram, waitedFor, type LocalProgram } from "./programs/rr-pack-program.js";
+import { buildingOther, buildYields, checkGroups, groupProgram, largeProgram, localGroups, localProgram, prepareLocalProgram, useProgram, waitedFor, type CheckPart, type LocalProgram } from "./programs/rr-pack-program.js";
 import { preparationsEnded } from "./programs/rr-preparation-requests.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
 import { unchangedRules } from "./rr-rule-files.js";
@@ -194,19 +194,30 @@ export class RerailLocalChecks {
     const program = groupProgram(this.#host.workspaceRoot, group);
     const home = defaultRerailHome();
     this.#programs.push(useProgram(home, program));
+    if (!largeProgram(group)) return this.#warmSmall(home, group, program);
     const build = this.#prepare(home, program);
-    // The opening waits for the program's build where an edit would (`#waits`): never for a small program, which its
-    // worker compiles itself, nor behind another program's build.
+    // The opening waits for the program's build where an edit would (`#waits`): never behind another program's build.
     if (this.#waits(home, group, program)) await this.#waitFor(home, program, build);
-    // Held before the small build just asked for starts its child, which happens no sooner than the next microtask.
-    const warmed = this.#warmParts(home, group);
-    holdBuilds(home, warmed);
-    await warmed;
+    await this.#warmParts(home, group);
+  }
+
+  /**
+   * A small program warms as main's does: where nothing is stored, its worker compiles it with no key (`checkGroups`).
+   * Its build is asked for once the warm-up has ended, failed or not, the session closed or not, so no child compiles
+   * it beside the worker and the sessions after open the stored copy.
+   */
+  async #warmSmall(home: string, group: RerailRuleEntry[], program: LocalProgram): Promise<void> {
+    try {
+      await this.#warmParts(home, group);
+    } finally {
+      void this.#prepare(home, program);
+    }
   }
 
   /**
    * Measure every program for the first hook's wait, stored or not, so a quick pack's first edit is waited for in its
-   * own hook. A worker that finds no stored program prepares its own copy, which the edit then runs in.
+   * own hook. A worker given a key that finds no stored copy prepares its own, which the edit then runs in; one given
+   * none compiles the program as main's does and holds it for the edits (`RrLocalPool`).
    */
   async #warmParts(home: string, group: RerailRuleEntry[]): Promise<void> {
     for (const { key, rules } of checkGroups(home, group)) {
@@ -283,23 +294,24 @@ export class RerailLocalChecks {
 
   /**
    * The shared build of `group`'s program (`prepareLocalProgram`: joined where it runs, started where the line is
-   * empty), for an edit to wait for where it waits (`#waits`).
+   * empty), for an edit to wait for where it waits (`#waits`). An edit asks for no small program's build: the warm-up's
+   * end does (`#warmSmall`), and its worker compiles the program meanwhile, as main's does.
    */
   #shared(home: string, group: readonly RerailRuleEntry[]): Promise<boolean> | undefined {
+    if (!largeProgram(group)) return undefined;
     const program = groupProgram(this.#host.workspaceRoot, group);
     const build = this.#prepare(home, program);
     return this.#waits(home, group, program) ? this.#waitFor(home, program, build) : undefined;
   }
 
   /**
-   * Whether an opening or an edit waits for `group`'s shared build. Not behind another program's build
+   * Whether an opening or an edit waits for a large `group`'s shared build. Not behind another program's build
    * (`buildingOther`), as the daemon prepares one program at a time: its own build stays in line for later sessions,
-   * and its worker prepares a copy now. Nor for a small program (`largeProgram`), which its worker compiles itself, nor
-   * one workers hold (`#held`), nor a build whose child gives way (`buildYields`), which its worker beats by preparing
-   * its own copy at the daemon's priority.
+   * and its worker prepares a copy now. Nor for one workers hold (`#held`), nor a build whose child gives way
+   * (`buildYields`), which its worker beats by preparing its own copy at the daemon's priority.
    */
   #waits(home: string, group: readonly RerailRuleEntry[], program: LocalProgram): boolean {
-    return !buildingOther(home, program) && largeProgram(group) && !this.#held(home, group) && !buildYields(home, program);
+    return !buildingOther(home, program) && !this.#held(home, group) && !buildYields(home, program);
   }
 
   /**
@@ -320,7 +332,7 @@ export class RerailLocalChecks {
   }
 
   /** The parts an edit runs `group`'s program in (`checkGroups`): the halves workers hold, while they hold both. */
-  #parts(home: string, group: RerailRuleEntry[]): ReturnType<typeof checkGroups> {
+  #parts(home: string, group: RerailRuleEntry[]): CheckPart[] {
     return checkGroups(home, group, this.#host.pool.canDivide, rules => this.#holds(rules));
   }
 
@@ -329,7 +341,7 @@ export class RerailLocalChecks {
     return this.#host.pool.holds?.({ ...localProgram(rules), policyFingerprint: rrRunPolicyFingerprint(rules) }) === true;
   }
 
-  async #runGroup(check: LocalCheck, rules: readonly RerailRuleEntry[], programKey: string | null): Promise<RrLocalOutcome> {
+  async #runGroup(check: LocalCheck, rules: readonly RerailRuleEntry[], programKey: CheckPart["key"]): Promise<RrLocalOutcome> {
     const outcome = await this.#host.pool.run({
       root: this.#host.workspaceRoot, programKey,
       ...localProgram(rules), policyFingerprint: rrRunPolicyFingerprint(rules),

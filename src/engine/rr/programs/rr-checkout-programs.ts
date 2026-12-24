@@ -17,7 +17,7 @@ import { prepareRequests } from "./rr-preparation-requests.js";
  * engine before an update is ready before its next session; a pack that no such checkout turns on costs nothing until
  * a command asks for it. Then the requests commands left while no daemon read them. `launcher`: the folder of the
  * session whose hook launched the daemon. That session opens next, and its opening asks for its checkout's small
- * programs once its worker has compiled them (`holdBuilds`), so the start leaves those to it.
+ * programs once its warm-up has ended (`RerailLocalChecks.warm`), so the start leaves those to it.
  */
 export async function prepareRequestedPrograms(databasePath = defaultRerailDatabasePath(), atStart?: (catalog: RuleCatalog) => void, launcher?: string): Promise<void> {
   const home = defaultRerailHome();
