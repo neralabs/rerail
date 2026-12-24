@@ -42,19 +42,22 @@ let storedByDaemon: [string, string | undefined][] = [];
 /**
  * Runs `work` while another process's preparation holds the home's lock, as a daemon's opening of another repository
  * would: the holder lets go once a preparation waits for the lock, so one that tries it only once finds it held.
+ * `publish` runs as the holder lets go, told whether a preparation waited for the lock by then.
  */
-async function whileAnotherPrepares<T>(work: () => Promise<T>, publish?: () => void): Promise<T> {
+async function whileAnotherPrepares<T>(work: () => Promise<T>, publish?: (waited: boolean) => void): Promise<T> {
   const take = fileLock.withHomeLock;
   const [holds, letGo] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  let waited = false;
   const holder = take(home, { name: "rr-programs", busy: () => new Error("held") }, async () => {
     holds.resolve();
     await letGo.promise;
-    publish?.();
+    publish?.(waited);
   });
   await holds.promise;
   const native = loadNativeBinding();
   const lockExclusive = (path: string, waitMs: number) => {
     const waiting = native.lockExclusive(path, waitMs);
+    waited ||= waitMs > 0;
     if (waitMs > 0) letGo.resolve();
     return waiting;
   };
@@ -117,19 +120,28 @@ function recorded(started: childProcess.StartedSessionChild, asked: Asked[]): ch
 }
 
 /**
- * The pool's workers, never the separate process building an image at open; `asked` takes their requests so far, and
- * `folders` holds each worker's own folder.
+ * The engine's line for each program it prepares itself, under `RERAIL_PREPARED_TRACE`: one it reads from the store
+ * or holds from an earlier run in its process ends otherwise ("read", "not in the store") or prints none.
+ */
+const PREPARED = /^RERAIL_PREPARED_TRACE \(.*?\) [0-9a-f]{12} .*: prepared, durable /u;
+
+/**
+ * The pool's workers, never the separate process building an image at open; `asked` takes their requests so far,
+ * `folders` holds each worker's own folder, and `prepared` counts the programs their engines prepared (`PREPARED`).
  */
 function workers() {
   const asked: Asked[] = [];
   const folders: string[] = [];
+  let stderr = "";
   const start = (budgets: RrBudgets) => {
     const started = recorded(childProcess.startSessionChild(budgets), asked);
     folders.push(started.directory);
+    started.child.stderr?.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
     return started;
   };
   const pool = new RrLocalPool(reported => new RrSession(localWorkerBudgets(), reported, { start }), undefined, () => 1);
-  return { pool, asked: () => asked.splice(0), folders };
+  const prepared = () => stderr.split("\n").filter(line => PREPARED.test(line)).length;
+  return { pool, asked: () => asked.splice(0), folders, prepared };
 }
 
 /** Opening can answer before a worker finishes warming: wait for its warm-ups, so the edit finds the program open. */
@@ -271,6 +283,8 @@ it("uses the program another process publishes as it releases the lock its warm-
   const stage = join(home, "publishing");
   renameSync(image, stage);
   let closed = false;
+  // Whether the warm-up's build waited for the lock before the other process published: without a build, none did.
+  let waited = false;
   try {
     const children = await whileAnotherPrepares(async () => {
       const child = vi.spyOn(childProcess, "runChild");
@@ -281,8 +295,11 @@ it("uses the program another process publishes as it releases the lock its warm-
       await runs.close();
       closed = true;
       return child.mock.calls.filter(([request]) => request("out").kind === "prepare").length;
-    }, () => renameSync(stage, image));
-    expect({ children, stored: existsSync(image) }).toEqual({ children: 0, stored: true });
+    }, asked => {
+      waited = asked;
+      renameSync(stage, image);
+    });
+    expect({ waited, children, stored: existsSync(image) }).toEqual({ waited: true, children: 0, stored: true });
   } finally {
     if (!closed) await runs.close();
     catalogs.close();
@@ -418,4 +435,25 @@ it("finds what a full run without the stored program finds in the reported file,
     await runs.close();
     catalogs.close();
   }
+});
+
+// The engine's own trace counts the programs it prepares: a worker that opens the stored copy reads them from it, and
+// one with nothing stored prepares them all, as main's workers do. A copy the engine cannot use costs the same as none.
+it("prepares far fewer engine programs for a first edit whose program is stored than for one whose program is not", { timeout: PACK_RULE_TIMEOUT }, async () => {
+  vi.stubEnv("RERAIL_PREPARED_TRACE", "1");
+  const counts: number[] = [];
+  // The same rules and file each time: the daemon stored their program for this engine, and nothing for another.
+  for (const engine of [undefined, "an engine nothing stored a program for"]) {
+    if (engine !== undefined) vi.spyOn(checks, "engineBuild").mockReturnValue(engine);
+    const { runs, edit, prepared, close } = pythonCheckout(false);
+    try {
+      await runs.open();
+      expect(await edit("app/bad.py", source)).toEqual(expected);
+      counts.push(prepared());
+    } finally {
+      await close();
+    }
+  }
+  const [fromStore, withoutStore] = counts;
+  expect({ fromStore, fewer: fromStore! * 4 < withoutStore! }).toEqual({ fromStore: 0, fewer: true });
 });
