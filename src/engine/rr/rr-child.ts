@@ -176,22 +176,27 @@ async function serveSession(directory: string | undefined): Promise<never> {
   const programs = new Map<string, NativeRrSession>();
   let ordinary: NativeRrSession | undefined;
   let owner: NativeRrSession | undefined;
+  // A request that throws is answered as failed, as `sessionAnswer` answers a failed run: the child and its stores stay.
   process.on("message", async (request: RrSessionRequest) => {
-    if ("openProgram" in request) {
-      // Loaded here alone: a describing child, started for each read of the rules, never opens a stored program.
-      const { restoreImage } = await import("./programs/rr-program-image.js");
-      const slot = join(directory, `store-${programs.size}`);
-      const copy = await restoreImage(defaultRerailHome(), request.openProgram, slot);
-      programs.set(request.openProgram, openSession(copy ?? slot));
-      process.send?.({ id: request.id, ok: true, value: copy !== undefined });
-      return;
+    try {
+      if ("openProgram" in request) {
+        // Loaded here alone: a describing child, started for each read of the rules, never opens a stored program.
+        const { restoreImage } = await import("./programs/rr-program-image.js");
+        const slot = join(directory, `store-${programs.size}`);
+        const copy = await restoreImage(defaultRerailHome(), request.openProgram, slot);
+        programs.set(request.openProgram, openSession(copy ?? slot));
+        process.send?.({ id: request.id, ok: true, value: copy !== undefined });
+        return;
+      }
+      // Opening the next store precedes retirement of the previous output. Only a run changes its owner.
+      if ("run" in request) {
+        owner = request.program === undefined ? ordinary ??= openSession(directory) : programs.get(request.program);
+      }
+      if (owner === undefined) throw new Error("No open .rerail session for this request");
+      process.send?.(await sessionAnswer(owner, request));
+    } catch (error) {
+      process.send?.({ id: request.id, ok: false, message: messageOf(error) });
     }
-    // Opening the next store precedes retirement of the previous output. Only a run changes its owner.
-    if ("run" in request) {
-      owner = request.program === undefined ? ordinary ??= openSession(directory) : programs.get(request.program);
-    }
-    if (owner === undefined) throw new Error("No open .rerail session for this request");
-    process.send?.(await sessionAnswer(owner, request));
   });
   return await new Promise<never>(() => {});
 }
