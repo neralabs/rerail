@@ -11,6 +11,7 @@ import { promisify } from "node:util";
 
 import { z } from "zod";
 
+import { RULE_PACKS_UNREAD } from "../../src/daemon/index.js";
 import { DAEMON_ACCESS_HEADER } from "../../src/runtime/index.js";
 import type { Unit } from "./record.js";
 import { covers, type Edit, editChecks, query } from "./verdicts.js";
@@ -263,13 +264,13 @@ async function takeAddress(daemon: Daemon): Promise<void> {
 }
 
 /**
- * Whether daemon.log names the packs the daemon's start read. A start whose catalog read failed says so on the line
- * the request watcher writes, and never names its packs: that fails at once.
+ * Whether daemon.log names the packs the daemon's start read. A start whose catalog read failed says so on its own
+ * line (`RULE_PACKS_UNREAD`), and never names its packs: that fails at once.
  */
 function packsRead(logPath: string): boolean {
   const text = readFileSync(logPath, "utf8");
   if (/ rule packs: /.test(text)) return true;
-  if (text.includes("rerail: pack preparation request failed: ")) throw new Error(`the daemon could not read its rule packs; see ${logPath}`);
+  if (text.includes(RULE_PACKS_UNREAD)) throw new Error(`the daemon could not read its rule packs; see ${logPath}`);
   return false;
 }
 

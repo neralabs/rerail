@@ -1947,6 +1947,9 @@ function preparePrograms(databasePath: string, workspaceRoot: string, answered: 
   return watchPreparations(defaultRerailHome(), startup => prepareRequestedPrograms(databasePath, startup ? { launcher } : undefined), answered);
 }
 
+/** What begins daemon.log's line when the start's read of the installed rule packs fails (`reportRulePacks`). */
+export const RULE_PACKS_UNREAD = "rerail daemon: could not read the installed rule packs: ";
+
 /**
  * Says in daemon.log which rule packs the daemon runs, and which it left out. Their rule files are read off the
  * daemon's thread (`withRuleFilesRead`), so it says so once those it has not read before are read, and the daemon
@@ -2064,6 +2067,6 @@ async function runRerailDaemon(argv: readonly string[], services: RerailDaemonSe
   // A hook that waits out a blocked event loop times out before its event reaches the daemon: this line says why.
   watchEventLoopBlocking(line => process.stderr.write(line));
   void reportRulePacks().catch((error: unknown) => {
-    process.stderr.write(`rerail daemon: could not read the installed rule packs: ${error instanceof Error ? error.message : String(error)}\n`);
+    process.stderr.write(`${RULE_PACKS_UNREAD}${error instanceof Error ? error.message : String(error)}\n`);
   });
 }
