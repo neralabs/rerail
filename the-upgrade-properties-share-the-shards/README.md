@@ -1,6 +1,6 @@
 # Tests: share rerail migrate's seeded properties between five files
 
-For the pull request of branch `JeanFrancoisGagne/the-upgrade-properties-share-the-shards`, not opened yet, head cb13e0f6762d. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/the-upgrade-properties-share-the-shards`, not opened yet, head 1154a5061592. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For the pull request of branch `JeanFrancoisGagne/the-upgrade-properties-share-t
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 1,772 lines in 16 files: 157 ship, 1,615 are tests and text | Tests only. No product source changes: test/ and scripts/generate/. | The merge queue's run. The table takes its rows from it afterwards. | 4 |
+| 1,793 lines in 16 files: 162 ship, 1,631 are tests and text | Tests only. No product source changes: test/ and scripts/generate/. | The merge queue's run. The table takes its rows from it afterwards. | 4 |
 
 ## 2. Intent, and the gap
 
@@ -32,7 +32,7 @@ The merge queue's runs of 22 December 2026: the slowest Windows unit job held on
 
 ## 3. Where to look
 
-<img src="map.png" width="544" alt="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, Share the seeds between files, low risk, 33 lines; B, Queue runs and kept rows, low risk, 124 lines. Read first: seed-shares.ts, unit-test-times.mjs. To skim: 1,613 lines of tests and 2 lines of which runs the generator reads.">
+<img src="map.png" width="544" alt="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, Share the seeds between files, low risk, 33 lines; B, Queue runs and kept rows, low risk, 129 lines. Read first: seed-shares.ts, unit-test-times.mjs. To skim: 1,629 lines of tests and 2 lines of which runs the generator reads.">
 
 1. **Read first**, 3 min: `seed-shares.ts`: `fileSeeds`. Does every seed fall to one file for any range RERAIL_UPGRADE_SEEDS names, and does each file's name give its share?
 2. **Read first**, 2 min: `unit-test-times.mjs`: `queueRunsOnMain`, `fileMedians`, `firstShardExtraMs`. Is a queue run's tree on main the sign its code landed, and is a kept row right?
