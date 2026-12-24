@@ -11,7 +11,6 @@ import * as compileChecks from "../../../src/engine/catalog/pack-compile-checks.
 import * as programs from "../../../src/engine/rr/programs/rr-pack-program.js";
 import * as childProcess from "../../../src/engine/rr/rr-child-process.js";
 import * as fileLock from "../../../src/engine/native/file-lock.js";
-import { watchPreparations } from "../../../src/engine/rr/programs/rr-preparation-requests.js";
 import { defaultRerailHome } from "../../../src/engine/storage/rerail-home.js";
 import { RrLocalPool, type RrLocalOutcome, type RrLocalRequest } from "../../../src/engine/rr/rr-local-pool.js";
 import { PoolMemory } from "../../../src/engine/rr/rr-run-slots.js";
@@ -178,13 +177,13 @@ describe("RerailLocalChecks", () => {
     try {
       await vi.waitFor(() => expect({ ran, ended }).toEqual({ ran: [files], ended: true }));
       release.resolve();
-      // A session's close waits for the builds it asked for: its own program is stored once the other build ends.
-      await local.close();
+      // Its own program stays in line and is stored once the other build ends: joined here as a later session joins it.
+      await programs.prepareLocalProgram(home, programs.groupProgram(root, rules));
       expect(readdirSync(join(home, "rr-programs"))).toEqual([programs.programKey(programs.groupProgram(root, rules))]);
     } finally {
       release.resolve();
       await Promise.all([acted, other]);
-      await local.close();
+      local.close();
       vi.unstubAllEnvs();
     }
   });
@@ -242,7 +241,7 @@ describe("RerailLocalChecks", () => {
     } finally {
       release.resolve();
       await Promise.all([acted, build]);
-      await local.close();
+      local.close();
       vi.unstubAllEnvs();
     }
   });
@@ -301,7 +300,7 @@ describe("RerailLocalChecks", () => {
     } finally {
       release.resolve();
       await Promise.allSettled([acted, build]);
-      await local.close();
+      local.close();
       vi.unstubAllEnvs();
     }
   });
@@ -374,13 +373,13 @@ describe("RerailLocalChecks", () => {
       expect({ quick, runs, builds }).toEqual({ quick: !gone, runs: expected(126, programs.programKey(programs.localProgram(rules))!), builds: 1 });
     } finally {
       release.resolve();
-      await local.close();
+      local.close();
       await pool.release();
       vi.unstubAllEnvs();
     }
   });
 
-  it("closes once the build its opening asked for has ended", async () => {
+  it("asks for a small program's build as its opening ends, a build that gives way to the sessions", async () => {
     vi.mocked(programs.prepareLocalProgram).mockRestore();
     const root = tempDir("rr-local-close-");
     const ruleDir = tempDir("rr-local-close-rules-");
@@ -388,10 +387,8 @@ describe("RerailLocalChecks", () => {
     writeFileSync(join(root, "a.ts"), "const x = 1;\n");
     vi.spyOn(compileChecks, "engineBuild").mockReturnValue("engine");
     const release = Promise.withResolvers<void>();
-    let built = false;
     vi.spyOn(childProcess, "runChild").mockImplementation(async () => {
       await release.promise;
-      built = true;
       return { status: "failed", message: "held" };
     });
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
@@ -408,11 +405,9 @@ describe("RerailLocalChecks", () => {
     try {
       // A small program's opening ends while its build still runs.
       await local.warm();
-      setImmediate(() => release.resolve());
-      await local.close();
       const givesWay = vi.mocked(childProcess.runChild).mock.calls.map(([, options]) => options.budgets.givesWay);
       // Nobody waits for a small program's build, so its child gives way to the sessions.
-      expect({ built, givesWay }).toEqual({ built: true, givesWay: [true] });
+      expect(givesWay).toEqual([true]);
     } finally {
       release.resolve();
       vi.unstubAllEnvs();
@@ -453,9 +448,8 @@ describe("RerailLocalChecks", () => {
     ["ends", async warmUp => warmUp.resolve()],
     ["fails", async warmUp => warmUp.reject(new Error("the worker ended"))],
     ["ends after its session closed", async (warmUp, local) => {
-      const closed = local.close();
+      local.close();
       warmUp.resolve();
-      await closed;
     }],
   ])("asks for a small program's build once its warm-up %s, and not before, its edits included", async (_name, end) => {
     const children = countedBuilds();
@@ -476,7 +470,7 @@ describe("RerailLocalChecks", () => {
       await warmed;
     } finally {
       warmUp.end.resolve();
-      await local.close();
+      local.close();
       vi.unstubAllEnvs();
     }
   });
@@ -524,52 +518,17 @@ describe("RerailLocalChecks", () => {
       await first.warm();
       await first.check([{ path: "a.ts", language: "typescript", generatedText: "const x = 1;\n", previousText: "" }], 1, "ai-output", "steer", "session");
       release.resolve();
-      // The close waits for the build the warm-up's end asked for, which stores the program.
-      await first.close();
+      // The build the warm-up's end asked for stores the program: joined here as the next session's opening joins it.
+      await programs.prepareLocalProgram(home, programs.groupProgram(root, [rule]));
+      first.close();
       await next.warm();
       // The key covers the libraries a rule reads, not only its documents.
       const stored = programs.programKey({ policies: [rule.documents[0]!.path], options: {}, files: rule.files, rules: [rule] });
       expect(keys).toEqual([undefined, undefined, stored]);
     } finally {
       release.resolve();
-      await first.close();
-      await next.close();
-      vi.unstubAllEnvs();
-    }
-  });
-
-  it("closes at once where the daemon closes while the build its opening asked for runs", async () => {
-    vi.mocked(programs.prepareLocalProgram).mockRestore();
-    const root = tempDir("rr-local-stop-");
-    const ruleDir = tempDir("rr-local-stop-rules-");
-    const home = tempDir("rr-local-stop-home-");
-    vi.stubEnv("RERAIL_HOME", home);
-    vi.spyOn(compileChecks, "engineBuild").mockReturnValue("engine");
-    const release = Promise.withResolvers<void>();
-    vi.spyOn(childProcess, "runChild").mockImplementation(async () => {
-      await release.promise;
-      return { status: "failed", message: "held" };
-    });
-    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    const rules = [makeRule(ruleDir, "no-bad-ts", ["**/*.ts"], "typescript")];
-    const local = new RerailLocalChecks({
-      sessionId: "s1", workspaceRoot: root, rules: () => rules, catalogRevision: () => "v1",
-      audits: { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
-      steerTarget: { sessionId: "s1", delivery: { requestSteer: async () => undefined }, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
-      nestedCheckouts: () => [], pool: { canDivide: false, holds: () => false, warm: async () => undefined } as unknown as RrLocalPool,
-    });
-    // The daemon's start watches for requests; the first thing its close does is stop that watch.
-    const stopPreparing = watchPreparations(defaultRerailHome(), async () => undefined, new Promise<void>(() => undefined));
-    let closed = false;
-    try {
-      await local.warm();
-      stopPreparing();
-      const closing = local.close().then(() => { closed = true; });
-      await vi.waitFor(() => expect(closed).toBe(true));
-      await closing;
-    } finally {
-      release.resolve();
-      stopPreparing();
+      first.close();
+      next.close();
       vi.unstubAllEnvs();
     }
   });

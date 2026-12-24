@@ -7,6 +7,7 @@ import type { RuleSteerDelivery } from "../../../src/engine/code-rule/code-rule.
 import type { CodeRuleDslCatalog, RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
 import * as childProcess from "../../../src/engine/rr/rr-child-process.js";
 import { CheckoutRerailRuns } from "../../../src/engine/rr/rr-checkout-runs.js";
+import { groupProgram, prepareLocalProgram } from "../../../src/engine/rr/programs/rr-pack-program.js";
 import { CheckoutRrSession, type ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
 import { type BudgetStop, ruleSetFingerprints } from "../../../src/engine/rr/rr-over-budget.js";
 import { RerailEditChecks } from "../../../src/engine/rr/rr-edit-checks.js";
@@ -289,11 +290,11 @@ describe("a session's .rerail runs of one checkout", () => {
       // What the hook's answer carries: the steers delivered by the end of the check it waited for.
       expect(await hook?.then(() => [...delivered])).toEqual([id]);
     } finally {
-      setImmediate(() => build.resolve());
       await runs.close();
+      build.resolve();
+      // The build of the pack's program its opening asked for goes on past the close: it ends here, before its home goes.
+      await prepareLocalProgram(home!, groupProgram(root!, [rule]));
     }
-    // The build of the pack's program its opening asked for, held past the close's start, ended before the close did.
-    expect(vi.mocked(childProcess.runChild).mock.settledResults.map(result => result.type)).toEqual(["fulfilled"]);
   });
 
   for (const limit of [1, 2]) {

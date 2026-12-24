@@ -16,7 +16,6 @@ import { asWritten, reportScope, type Gathered } from "./rr-edit-runs.js";
 import type { RrLocalOutcome, RrLocalPool } from "./rr-local-pool.js";
 import { defaultRerailHome } from "../storage/rerail-home.js";
 import { buildingOther, buildYields, checkGroups, groupProgram, largeProgram, localGroups, localProgram, prepareLocalProgram, useProgram, waitedFor, type CheckPart, type LocalProgram } from "./programs/rr-pack-program.js";
-import { preparationsEnded } from "./programs/rr-preparation-requests.js";
 import { checkoutRemoved, removedCheckoutResult } from "./rr-removed-checkout.js";
 import { unchangedRules } from "./rr-rule-files.js";
 import { insideAny, takes } from "./rr-rule-scope.js";
@@ -120,9 +119,6 @@ export class RerailLocalChecks {
   #closed = false;
   /** The stored programs the last warm-up asked for: each image stays while this checkout's session is open. */
   #programs: (() => void)[] = [];
-  /** The shared builds this session's opening and edits asked for and may not have waited for: its close waits for them. */
-  // not checkout-keyed: this checkout's own builds, each removed once it ends.
-  readonly #preparing = new Set<Promise<boolean>>();
 
   constructor(host: RerailLocalChecksHost) {
     this.#host = host;
@@ -195,7 +191,7 @@ export class RerailLocalChecks {
     const home = defaultRerailHome();
     this.#programs.push(useProgram(home, program));
     if (!largeProgram(group)) return this.#warmSmall(home, group, program);
-    const build = this.#prepare(home, program);
+    const build = prepareLocalProgram(home, program);
     // The opening waits for the program's build where an edit would (`#waits`): never behind another program's build.
     if (this.#waits(home, group, program)) await this.#waitFor(home, program, build);
     await this.#warmParts(home, group);
@@ -210,7 +206,7 @@ export class RerailLocalChecks {
     try {
       await this.#warmParts(home, group);
     } finally {
-      void this.#prepare(home, program);
+      void prepareLocalProgram(home, program);
     }
   }
 
@@ -228,11 +224,10 @@ export class RerailLocalChecks {
   }
 
   /**
-   * End all open checks as `interrupted` while the audit store is still open. Resolves once every shared build this
-   * session asked for has ended, so no preparation child it started outlives it; at once where the daemon closes
-   * (`preparationsEnded`), whose process's end ends them.
+   * Ends all open local checks immediately as `interrupted` while the audit store is still open. A shared build the
+   * session asked for goes on: it belongs to the home's line in this process (`prepareLocalProgram`), not to the session.
    */
-  async close(): Promise<void> {
+  close(): void {
     this.#closed = true;
     this.#releasePrograms();
     this.#bases.clear();
@@ -241,16 +236,6 @@ export class RerailLocalChecks {
       check.controller.abort();
       this.#finish(check, { status: "interrupted" });
     }
-    await preparationsEnded(defaultRerailHome(), this.#preparing);
-  }
-
-  /** `prepareLocalProgram`, kept until it ends for `close` to wait for. */
-  #prepare(home: string, program: LocalProgram): Promise<boolean> {
-    const build = prepareLocalProgram(home, program);
-    this.#preparing.add(build);
-    const ended = (): void => { this.#preparing.delete(build); };
-    void build.then(ended, ended);
-    return build;
   }
 
   async #runWritten(written: readonly Gathered[], owner: AuditOwner): Promise<void> {
@@ -300,7 +285,7 @@ export class RerailLocalChecks {
   #shared(home: string, group: readonly RerailRuleEntry[]): Promise<boolean> | undefined {
     if (!largeProgram(group)) return undefined;
     const program = groupProgram(this.#host.workspaceRoot, group);
-    const build = this.#prepare(home, program);
+    const build = prepareLocalProgram(home, program);
     return this.#waits(home, group, program) ? this.#waitFor(home, program, build) : undefined;
   }
 

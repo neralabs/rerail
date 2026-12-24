@@ -48,24 +48,6 @@ export async function prepareRequests(home: string, prepare: (folder: string) =>
   for (const file of files) await unlink(file);
 }
 
-// not checkout-keyed: per Rerail home, settled as its daemon closes (`watchPreparations`' stop), kept while the process lives.
-const closing = new Map<string, PromiseWithResolvers<void>>();
-
-function closingOf(home: string): PromiseWithResolvers<void> {
-  const known = closing.get(home) ?? Promise.withResolvers<void>();
-  closing.set(home, known);
-  return known;
-}
-
-/**
- * Once `builds` have ended, or the daemon's close has begun (`watchPreparations`' stop): a session's own close, with the
- * daemon staying up, waits for the builds it asked for, and the daemon's close for none. Each build is then left to the
- * process's end, which kills its child before it stores anything and lets the home's lock go.
- */
-export async function preparationsEnded(home: string, builds: Iterable<Promise<boolean>>): Promise<void> {
-  await Promise.race([Promise.allSettled(builds), closingOf(home).promise]);
-}
-
 /**
  * Watch before the first read. Collapse notifications while a build runs into one more read, without polling at idle.
  * The start's read (`run(true)`) waits for `answered`, the daemon's first answer; a command's request is read at once.
@@ -104,7 +86,5 @@ export function watchPreparations(home: string, run: (startup: boolean) => Promi
     stopped = true;
     watcher?.close();
     pending = false;
-    // The daemon's close then waits for no build, its sessions' closes included.
-    closingOf(home).resolve();
   };
 }

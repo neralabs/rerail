@@ -291,12 +291,14 @@ it("uses the program another process publishes as it releases the lock its warm-
   try {
     const children = await whileAnotherPrepares(async () => {
       const child = vi.spyOn(childProcess, "runChild");
+      const builds = vi.spyOn(programs, "prepareLocalProgram");
       // Nothing stored: the worker compiles this small program as main's does, and the build waits for the lock.
       await runs.open();
       expect(await edit("first.py", source)).toEqual(expected);
-      // The close waits for the build its warm-up asked for.
       await runs.close();
       closed = true;
+      // The build its warm-up asked for goes on past the close, and ends once the other process publishes.
+      await Promise.all(builds.mock.results.map(result => result.value));
       return child.mock.calls.filter(([request]) => request("out").kind === "prepare").length;
     }, asked => {
       waited = asked;

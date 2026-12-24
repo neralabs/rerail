@@ -1,0 +1,89 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { CheckoutCatalogs, SqliteAuditStore } from "../../../src/engine/index.js";
+import * as childProcess from "../../../src/engine/rr/rr-child-process.js";
+import { groupProgram, prepareLocalProgram } from "../../../src/engine/rr/programs/rr-pack-program.js";
+import { activeLocalGroups } from "../../../src/engine/rr/rr-local-checks.js";
+import { RerailRuntime, SqliteSessionReader } from "../../../src/runtime/index.js";
+import { testEmbedder } from "../../support/hook-events.js";
+import { effectOf } from "../../support/engine/tool-effects.js";
+import { removeFolder } from "../../support/platform/remove-folder.js";
+import { startTestRepository } from "../../support/started-repository.js";
+
+const folders: string[] = [];
+afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  while (folders.length > 0) await removeFolder(folders.pop()!);
+});
+
+/** The program builds the checkout's sessions ask for, each held until `release`, then stored as the engine's child stores one. */
+function heldBuilds(home: string) {
+  const release = Promise.withResolvers<void>();
+  const run = childProcess.runChild;
+  const asked = vi.spyOn(childProcess, "runChild").mockImplementation(async (requestOf, options, afterExit) => {
+    if (requestOf("out").kind !== "prepare") return await run(requestOf, options, afterExit);
+    await release.promise;
+    const directory = mkdtempSync(join(home, "child-"));
+    mkdirSync(join(directory, "image", "store"), { recursive: true });
+    writeFileSync(join(directory, "image", "store", "session.sqlite"), "prepared");
+    const outcome = { status: "completed", value: true, wallMs: 1, peakRssBytes: 0 } as const;
+    await afterExit?.(directory, outcome);
+    return outcome;
+  });
+  const builds = () => asked.mock.calls.filter(([requestOf]) => requestOf("out").kind === "prepare").length;
+  return { builds, release: () => release.resolve() };
+}
+
+it("ends a session, opens it again and checks its edit while the build its opening asked for runs, and the build then stores its program", async () => {
+  const [root, home] = ["rerail-end-building-", "rerail-end-building-home-"].map(prefix => realpathSync(mkdtempSync(join(tmpdir(), prefix))));
+  folders.push(root!, home!);
+  vi.stubEnv("RERAIL_HOME", home);
+  const databasePath = join(root!, "rerail.sqlite");
+  writeFileSync(join(root!, ".gitignore"), "sessions/\nrerail.sqlite*\n");
+  mkdirSync(join(root!, ".rerail", "rules"), { recursive: true });
+  writeFileSync(join(root!, ".rerail", "rules", "calls.rerail"), "#include \"core.rerail\"\n.policy \"calls\" revision 1\n.language python\n"
+    + ".violation C(at: node) \"call\"\nC(n) :- kind(n, \"call\").\n");
+  execFileSync("git", ["init", "--quiet"], { cwd: root });
+  startTestRepository(root!, databasePath);
+  const { builds, release } = heldBuilds(home!);
+  const runtime = new RerailRuntime({ storageRoot: join(root!, "sessions"), databasePath, workspaceRoot: root!, autostart: false, embedder: testEmbedder });
+  const [audits, sessions, catalogs] = [new SqliteAuditStore(databasePath), new SqliteSessionReader(databasePath), new CheckoutCatalogs(databasePath)];
+  const sessionId = "quit-and-resume";
+  const session = { host: "claude-code", sessionId, cwd: root! } as const;
+  const endedAt = () => sessions.sessionPage({ limit: 10 }).sessions.find(row => row.sessionId === sessionId)?.endedAt ?? null;
+  try {
+    await runtime.ingest({ kind: "session-start", eventId: "start", session });
+    await runtime.codeRulesOpened(sessionId);
+    // The worker compiled the checkout's one rule for the opening; its end asked for the program's build.
+    await vi.waitFor(() => expect(builds()).toBe(1), { timeout: 30_000 });
+    let answered = false;
+    const ending = runtime.ingest({ kind: "session-end", eventId: "end", sessionId, session }).then(() => { answered = true; });
+    await vi.waitFor(() => expect(answered).toBe(true), { timeout: 10_000 });
+    await ending;
+    expect(endedAt()).not.toBeNull();
+
+    // The person resumes it: the same session starts again.
+    await runtime.ingest({ kind: "session-start", eventId: "resume", session });
+    const input = { file_path: join(root!, "a.py"), content: "run()\n" };
+    await runtime.ingest({ kind: "call", eventId: "write-call", sessionId, toolCallId: "write", toolName: "Write", input, effect: effectOf("Write", input) });
+    writeFileSync(join(root!, "a.py"), "run()\n");
+    await runtime.ingest({ kind: "result", eventId: "write-result", sessionId, toolCallId: "write", toolName: "Write", output: "" });
+    await vi.waitFor(() => expect(audits.listViolationHistory({ since: 0, sessionId }).violations.map(entry => entry.violation.path)).toEqual(["a.py"]), { timeout: 30_000 });
+    expect(builds()).toBe(1);
+
+    release();
+    const [group] = activeLocalGroups(catalogs.catalog(root!).snapshot().rerailRules);
+    // Joins the build in the home's line, or reads the program it stored.
+    expect(await prepareLocalProgram(home!, groupProgram(root!, group!))).toBe(true);
+  } finally {
+    release();
+    await runtime.dispose();
+    audits.close();
+    sessions.close();
+    catalogs.close();
+  }
+}, 90_000);
