@@ -3,7 +3,8 @@
  * on the daemon's thread naming one of them or a path below it, each lstat, realpath and access through the thread pool,
  * each opening of one, and the most full lookups of their owners between two turns of the event loop, over one walk a
  * boundary of the session asks for. A session that lasts sees more files; a walk that asks nothing on the daemon's
- * thread of a file it does not read costs a hook no more for it. What the walk records of them stays as it was.
+ * thread of a file it does not read costs a hook no more for it. What the walk records of them stays as it was. The
+ * same of a pass of the session folder while a shell command of the session runs.
  */
 import { execFileSync } from "node:child_process";
 import type * as FileSystem from "node:fs";
@@ -272,6 +273,37 @@ function recordedChanges(): () => string[] {
   return () => audits.mock.calls.flatMap(([, batch]) => batch.edits.map(edit => `${edit.deleted === true ? "deleted" : "written"} ${edit.path}`));
 }
 
+/** An audit of the session: whose change it checked, and each change with its text before and after. */
+interface Check {
+  readonly attributed: unknown;
+  readonly edits: ReadonlyArray<{ readonly path: string; readonly previousText: string | undefined; readonly generatedText: string | undefined }>;
+}
+
+/** Records from now each audit of the session (`Check`). */
+function recordedChecks(): () => Check[] {
+  const audits = vi.spyOn(CheckoutCodeRuleRouter.prototype, "auditGeneratedEdits");
+  return () => audits.mock.calls.map(([, batch]) => ({
+    attributed: batch.attributed,
+    edits: batch.edits.map(({ path, previousText, generatedText }) => ({ path, previousText, generatedText })),
+  }));
+}
+
+/**
+ * Four sources in `folder`'s `src`, committed, and a branch `landed` that changes each, with `folder` at the commit
+ * before it: checking `landed` out moves all four.
+ */
+async function landedBranch(folder: string): Promise<string[]> {
+  const moved = [0, 1, 2, 3].map(index => join(folder, "src", `m${index}.py`));
+  for (const [index, path] of moved.entries()) await writeFile(path, `m = ${index}\n`);
+  git(folder, "add", "src");
+  git(folder, "commit", "--quiet", "-m", "base");
+  git(folder, "switch", "--quiet", "-c", "landed");
+  for (const [index, path] of moved.entries()) await writeFile(path, `m = ${index + 10}\n`);
+  git(folder, "commit", "--quiet", "-am", "landed");
+  git(folder, "checkout", "--quiet", "--detach", "HEAD~1");
+  return moved;
+}
+
 describe("a walk of the other worktrees, about the files a session saw there", () => {
   it("asks one lstat through the thread pool of each source the session wrote in a folder no walk enters, there or gone, and nothing on the daemon's thread", { timeout: 120_000 }, async () => {
     const session = await sessionBesideWorktree();
@@ -422,16 +454,9 @@ describe("a walk of the other worktrees, about the files a session saw there", (
   it("reads each file Git moved there once, after a shell command of the session that ran through its walks ends, and measures a later write from what Git wrote", { timeout: 120_000 }, async () => {
     const session = await sessionBesideWorktree();
     try {
-      const moved = [0, 1, 2, 3].map(index => join(session.w1, "src", `m${index}.py`));
-      for (const [index, path] of moved.entries()) await writeFile(path, `m = ${index}\n`);
-      git(session.w1, "add", "src");
-      git(session.w1, "commit", "--quiet", "-m", "base");
-      git(session.w1, "switch", "--quiet", "-c", "landed");
-      for (const [index, path] of moved.entries()) await writeFile(path, `m = ${index + 10}\n`);
-      git(session.w1, "commit", "--quiet", "-am", "landed");
-      git(session.w1, "checkout", "--quiet", "--detach", "HEAD~1");
+      const moved = await landedBranch(session.w1);
       await turn(session);
-      const audits = vi.spyOn(CheckoutCodeRuleRouter.prototype, "auditGeneratedEdits");
+      const checks = recordedChecks();
       await commandStarts(session, "long-command");
       git(session.w1, "checkout", "--quiet", "--detach", "landed");
 
@@ -449,14 +474,11 @@ describe("a walk of the other worktrees, about the files a session saw there", (
       await commandEnds(session, "write-m0");
       await session.bridge.settleWorktreeWalk();
 
-      const checks = audits.mock.calls.map(([, batch]) => ({
-        attributed: batch.attributed,
-        edits: batch.edits.map(({ path, previousText, generatedText }) => ({ path, previousText, generatedText })),
-      }));
-      expect({ opens: { first: first.opens, during: during.opens, ended: ended.opens }, checks }).toEqual({
+      expect({ opens: { first: first.opens, ended: ended.opens }, during, checks: checks() }).toEqual({
         // The walk after the move read each file and left it to a later walk, as the command may be writing it. Each of
-        // the next two walks read each one again, though it left it again whatever the read found: during, 8.
-        opens: { first: 4, during: 0, ended: 4 },
+        // the next two walks read each one again, though it left it again whatever the read found: during, 8 opens.
+        opens: { first: 4, ended: 4 },
+        during: NOTHING,
         // Git's writes are no one's edit to check; the next write, a call's that ran elsewhere, is checked as no one's,
         // from what Git wrote.
         checks: [{
@@ -509,6 +531,43 @@ describe("a walk of the other worktrees, about the files a session saw there", (
         // Git's ignore rules there (`GitIgnoreAnswers`). None of its `.git` entry: its listing named none, so its
         // checkout is its parent's (`WalkFolderOwners.listed`).
         walked: { ...NOTHING, lstat: 4, promised: 8 },
+      });
+    } finally {
+      await session.runtime.dispose();
+    }
+  });
+});
+
+describe("a pass of the session folder, about the files a session saw there", () => {
+  it("reads each file Git moved there once, after a shell command of the session that ran through its passes ends, and measures a later write from what Git wrote", { timeout: 120_000 }, async () => {
+    const session = await sessionBesideWorktree();
+    try {
+      const moved = await landedBranch(session.main);
+      await turn(session);
+      const checks = recordedChecks();
+      await commandStarts(session, "long-command");
+      git(session.main, "checkout", "--quiet", "--detach", "landed");
+
+      const during = await askedAbout(session, moved, async () => {
+        await shellCall(session);
+        await shellCall(session);
+      });
+      const ended = await askedAbout(session, moved, async () => await commandEnds(session, "long-command"));
+      await commandStarts(session, "write-m0");
+      await writeFile(moved[0]!, "m = 10\nprint(m)\n");
+      await commandEnds(session, "write-m0");
+
+      expect({ during, ended: ended.opens, checks: checks() }).toEqual({
+        // Each pass at a call's result while the command ran read each file and left it to the pass after, as the
+        // command may be writing it, whatever the read found: opens, 8.
+        during: { ...NOTHING, promised: 8 },
+        ended: 4,
+        // Git's writes are no one's edit to check; the next write, the session's command's, is checked as the session's,
+        // from what Git wrote.
+        checks: [{
+          attributed: { attribution: "writer", claimants: [{ sessionId: SESSION }] },
+          edits: [{ path: named(session, moved[0]!), previousText: "m = 10\n", generatedText: "m = 10\nprint(m)\n" }],
+        }],
       });
     } finally {
       await session.runtime.dispose();
