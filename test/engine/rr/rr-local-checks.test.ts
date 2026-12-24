@@ -381,16 +381,12 @@ describe("RerailLocalChecks", () => {
 
   it("asks for a small program's build as its opening ends, a build that gives way to the sessions", async () => {
     vi.mocked(programs.prepareLocalProgram).mockRestore();
-    const root = tempDir("rr-local-close-");
-    const ruleDir = tempDir("rr-local-close-rules-");
-    vi.stubEnv("RERAIL_HOME", tempDir("rr-local-close-home-"));
+    const root = tempDir("rr-local-small-");
+    const ruleDir = tempDir("rr-local-small-rules-");
+    vi.stubEnv("RERAIL_HOME", tempDir("rr-local-small-home-"));
     writeFileSync(join(root, "a.ts"), "const x = 1;\n");
     vi.spyOn(compileChecks, "engineBuild").mockReturnValue("engine");
-    const release = Promise.withResolvers<void>();
-    vi.spyOn(childProcess, "runChild").mockImplementation(async () => {
-      await release.promise;
-      return { status: "failed", message: "held" };
-    });
+    vi.spyOn(childProcess, "runChild").mockResolvedValue({ status: "failed", message: "held" });
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const rules = [makeRule(ruleDir, "no-bad-ts", ["**/*.ts"], "typescript")];
     const local = new RerailLocalChecks({
@@ -403,13 +399,14 @@ describe("RerailLocalChecks", () => {
       } as unknown as RrLocalPool,
     });
     try {
-      // A small program's opening ends while its build still runs.
       await local.warm();
+      // The build the opening's end asked for, joined here as a later session joins it.
+      await programs.prepareLocalProgram(defaultRerailHome(), programs.groupProgram(root, rules));
       const givesWay = vi.mocked(childProcess.runChild).mock.calls.map(([, options]) => options.budgets.givesWay);
       // Nobody waits for a small program's build, so its child gives way to the sessions.
       expect(givesWay).toEqual([true]);
     } finally {
-      release.resolve();
+      local.close();
       vi.unstubAllEnvs();
     }
   });
