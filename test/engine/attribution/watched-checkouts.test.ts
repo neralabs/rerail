@@ -30,7 +30,8 @@ function listedUnder(root: string): string[] {
 
 /**
  * Runs `during` while the read that `reading` begins is held at its first listing at or under `root`: past the span in
- * which a boundary's ask shares that read (`wholePreparing`). The read goes on once `during` has settled.
+ * which a boundary's ask shares that read (`wholePreparing`). Every listing at or under `root` is held until `during`
+ * has settled. A read that lists nothing there leaves the case waiting until its time limit.
  */
 async function whileListing<T>(root: string, reading: () => Promise<unknown>, during: () => Promise<T>): Promise<T> {
   const listing = Promise.withResolvers<void>();
