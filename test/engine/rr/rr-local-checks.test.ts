@@ -818,6 +818,45 @@ describe("RerailLocalChecks", () => {
     expect([results, steered]).toEqual([[removedCheckoutResult(root)], []]);
   });
 
+  it("drops the preimage a stopped part reports from with the file's own once its checkout was removed", async () => {
+    const root = tempDir("rr-local-owed-gone-");
+    const ruleDir = tempDir("rr-local-owed-gone-rules-");
+    const own = makeRule(ruleDir, "own-ts", ["**/*.ts"], "typescript");
+    const other = makeRule(ruleDir, "small-ts", ["**/*.ts"], "typescript");
+    const small: RerailRuleEntry = { ...other, provenance: { ...other.provenance, source: { kind: "pack", id: "small", packId: "small" } } };
+    const span = { startByte: 0, endByte: 14, startLine: 0, startColumn: 0, endLine: 0, endColumn: 14 };
+    let smallRuns = 0;
+    const pool = {
+      run: async ({ policies }: RrLocalRequest): Promise<RrLocalOutcome> => {
+        const policy = policies.includes(small.documents[0]!.path) ? "small-ts" : "own-ts";
+        // The small part stops at the first check, and at the second while that check's checkout is removed.
+        if (policy === "small-ts" && ++smallRuns < 3) {
+          if (smallRuns === 2) await removeFolder(root);
+          return { status: "killed", reason: "deadline", wallMs: 9_000, peakRssBytes: 1, budgets: localWorkerBudgets() };
+        }
+        const findings = [{ policy, clause: "Bad", code: policy, message: "avoid bad", path: "a.ts", line: 1, tag: null, parameters: {}, span, fix: null }];
+        return { status: "completed", files: 1, wallMs: 10, peakRssBytes: 1, failures: [], findings };
+      },
+    } as unknown as RrLocalPool;
+    const steered: (readonly string[] | undefined)[] = [];
+    const checks = new RerailLocalChecks({
+      sessionId: "s1", workspaceRoot: root, rules: () => [own, small], catalogRevision: () => "v1",
+      audits: { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined },
+      steerTarget: { sessionId: "s1", delivery: { requestSteer: async (_s, _d, _c, metadata) => { steered.push(metadata?.ruleIds); } }, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
+      nestedCheckouts: () => [], pool,
+    });
+    const edit = async (revision: number, previousText: string, generatedText: string): Promise<void> => {
+      mkdirSync(root, { recursive: true });
+      writeFileSync(join(root, "a.ts"), generatedText);
+      await checks.check([{ path: "a.ts", language: "typescript", generatedText, previousText }], revision, "ai-output", "steer", "session");
+    };
+    await edit(1, "", "const bad = 1;\n");
+    await edit(2, "const bad = 1;\n", "const bad = 1;\nconst ok = 2;\n");
+    // The checkout made again holds the first line already: the edit there writes only the second.
+    await edit(3, "const bad = 1;\n", "const bad = 1;\nconst ok = 3;\n");
+    expect(steered).toEqual([["own-ts"]]);
+  });
+
   it("isolates session preimages from repository edits and retries deferred !asWritten session edits at turn end", async () => {
     const root = tempDir("rr-local-owner-");
     const ruleDir = tempDir("rr-local-owner-rules-");

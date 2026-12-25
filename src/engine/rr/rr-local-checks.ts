@@ -308,9 +308,14 @@ export class RerailLocalChecks {
     await this.#settle(check, combined(check, ready.map(part => part.rules), outcomes));
   }
 
+  /**
+   * Drops each file's preimages: its own and those its stopped rules report from (`#owed`), which start from the same
+   * edits. A check that reported the file sets the stopped rules' again (`#owe`); a removed checkout leaves none.
+   */
   #forget(files: readonly Gathered[]): void {
     for (const file of files) {
       this.#bases.delete(file.edit.path);
+      this.#owed.delete(file.edit.path);
       this.#deferred.delete(file.edit.path);
     }
   }
