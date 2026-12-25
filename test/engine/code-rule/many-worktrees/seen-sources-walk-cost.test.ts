@@ -454,8 +454,8 @@ describe("a walk of the other worktrees, about the files a session saw there", (
         edits: batch.edits.map(({ path, previousText, generatedText }) => ({ path, previousText, generatedText })),
       }));
       expect({ opens: { first: first.opens, during: during.opens, ended: ended.opens }, checks }).toEqual({
-        // The walk after the move read each file and left it to a later walk, as the command may be writing it. Each of
-        // the next two walks read each one again, though it left it again whatever the read found: during, 8.
+        // The command may be writing each file, so the walk after the move reads it and leaves it to a later walk, and
+        // the next two walks leave it unread: during, 0. The walk after the command ends reads each once.
         opens: { first: 4, during: 0, ended: 4 },
         // Git's writes are no one's edit to check; the next write, a call's that ran elsewhere, is checked as no one's,
         // from what Git wrote.
