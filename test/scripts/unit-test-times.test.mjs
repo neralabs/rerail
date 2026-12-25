@@ -1,5 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
-import { jobLog, latestUnitRuns, main, parseUnitLog, runJobs, unitJob, unitTestTimes } from "../../scripts/generate/tests/unit-test-times.mjs";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { jobLog, latestUnitRuns, main, parseUnitLog, readTimes, runJobs, unitJob, unitTestTimes } from "../../scripts/generate/tests/unit-test-times.mjs";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 /** A unit test job's log as the Actions API returns it: a timestamp before each line, vitest's colours kept. */
 function actionsLog(lines) {
@@ -44,6 +48,27 @@ const JOB_LOG = "repos/{owner}/{repo}/actions/jobs/7/logs";
 function jobsListing(...jobs) {
   return `${jobs.map((job) => JSON.stringify(job)).join("\n")}\n`;
 }
+
+/** A first shard's log of a run that select-tests gave some files: the suite ran `file` alone, then the coverage gate. */
+function selectionLog(file, ms) {
+  return actionsLog([
+    '##[group]Run read -ra tests <<< "$TESTS"',
+    'npm test -- "${some[@]}" --shard=1/1 "${tests[@]}"',
+    "env:",
+    `  TESTS: ${file}`,
+    "  UNIT: some",
+    "##[endgroup]",
+    ` \u001b[32m✓\u001b[39m ${file} \u001b[2m(2 tests)\u001b[22m ${ms}ms`,
+    "\u001b[2m   Duration \u001b[22m 1.00s",
+    "##[group]Run npm run test:coverage:lint-config",
+    "\u001b[2m   Duration \u001b[22m 9.00s",
+  ]);
+}
+
+/** A times file as the generator writes it. */
+const timesFile = (times) => `export const UNIT_TEST_TIMES: TestTimes = ${JSON.stringify(times, null, 2)};\n`;
+
+const QUEUE_RUNS = "repos/{owner}/{repo}/actions/workflows/ci.yml/runs?event=pull_request&actor=mergify%5Bbot%5D&per_page=12&status=success";
 
 describe("unit-test-times", () => {
   it("allows escape sequences when reading a job log", () => {
@@ -124,6 +149,7 @@ describe("unit-test-times", () => {
           ],
         });
       }
+      if (path.includes("event=pull_request")) return JSON.stringify({ workflow_runs: [] });
       if (path.endsWith("/101/jobs")) return jobsListing({ id: 1, name: "Unit tests (1/8)", conclusion: "success" });
       if (path.endsWith("/202/jobs")) return jobsListing({ id: 2, name: "Build", conclusion: "success" });
       if (path.endsWith("/201/jobs")) return jobsListing({ id: 3, name: "Unit tests (Windows, 1/16)", conclusion: "success" });
@@ -137,6 +163,51 @@ describe("unit-test-times", () => {
 
     const emptyGh = vi.fn((args) => (args[0].includes("/runs?") ? JSON.stringify({ workflow_runs: [] }) : ""));
     expect(() => main([], emptyGh)).toThrow(/gh workflow run ci\.yml --ref main/u);
+  });
+
+  it("reads the merge queue's runs whose tree reached main, beside main's own", () => {
+    const gh = vi.fn((args) => {
+      const path = args[0] === "--paginate" ? args[1] : args[0];
+      if (path === QUEUE_RUNS) {
+        return JSON.stringify({
+          workflow_runs: [
+            { id: 303, created_at: "2026-12-22T03:00:00Z", head_branch: "mergify/merge-queue/a", head_commit: { tree_id: "landed" } },
+            { id: 302, created_at: "2026-12-22T02:00:00Z", head_branch: "mergify/merge-queue/b", head_commit: { tree_id: "dropped" } },
+            { id: 301, created_at: "2026-12-22T01:00:00Z", head_branch: "a-pull-request", head_commit: { tree_id: "landed" } },
+          ],
+        });
+      }
+      if (path.includes("/runs?")) return JSON.stringify({ workflow_runs: [{ id: 101, created_at: "2026-12-20T01:00:00Z" }] });
+      if (path.startsWith("repos/{owner}/{repo}/commits?sha=main")) return JSON.stringify([{ commit: { tree: { sha: "landed" } } }]);
+      return jobsListing({ id: 1, name: "Unit tests (1/8)", conclusion: "success" });
+    });
+
+    expect(latestUnitRuns(3, gh).map(({ run }) => run)).toEqual(["303", "101"]);
+  });
+
+  it("keeps the table's row for a file the named runs did not run, and its first shard's step unless a run of every file times it", () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const ran = "test/scripts/unit-test-times.test.mjs";
+    const alsoRan = "test/support/shards/time-balanced-sequencer.test.ts";
+    const notRun = "test/scripts/check/test-selection.test.mjs";
+    const answers = new Map([
+      ["--paginate repos/{owner}/{repo}/actions/runs/11/jobs --jq .jobs[] | tojson", jobsListing({ id: 1, name: "Unit tests (1/1)", conclusion: "success" })],
+      ["--paginate repos/{owner}/{repo}/actions/runs/12/jobs --jq .jobs[] | tojson", jobsListing({ id: 2, name: "Unit tests (1/1)", conclusion: "success" })],
+      ["repos/{owner}/{repo}/actions/jobs/1/logs --allow-escape-sequences", selectionLog(ran, 12)],
+      ["repos/{owner}/{repo}/actions/jobs/2/logs --allow-escape-sequences", selectionLog(alsoRan, 24)],
+    ]);
+    const previous = {
+      linux: { firstShardExtraMs: 50, files: { [ran]: 10, [alsoRan]: 20, [notRun]: 30, "test/gone.test.ts": 5 } },
+      win32: { firstShardExtraMs: 70, files: { [notRun]: 40 } },
+    };
+    const written = [];
+
+    main(["11", "12"], (args) => answers.get(args.join(" ")), { read: () => timesFile(previous), write: (text) => written.push(text) });
+
+    expect(written.map(readTimes)).toEqual([{
+      linux: { firstShardExtraMs: 50, files: { [ran]: 12, [alsoRan]: 24, [notRun]: 30 } },
+      win32: { firstShardExtraMs: 70, files: { [notRun]: 40 } },
+    }]);
   });
 
   it("knows the unit test jobs by name, and each one's platform and shard", () => {
@@ -166,6 +237,12 @@ describe("unit-test-times", () => {
       { platform: "win32", shard: 1, log: { files: new Map(), suiteMs: 0, extraMs: 0 } },
     ];
     expect(() => unitTestTimes(jobs, () => true)).toThrow(/win32/u);
+    const previous = { win32: { firstShardExtraMs: 0, files: { "test/a.test.ts": 5 } } };
+    expect(() => unitTestTimes(jobs, () => true, previous)).toThrow(/win32/u);
+  });
+
+  it("names the times file when it holds no table", () => {
+    expect(() => readTimes("export const TIMES = {};\n")).toThrow("test/support/shards/unit-test-times.generated.ts holds no `export const UNIT_TEST_TIMES: TestTimes = {...};`");
   });
 
   it("keeps each file's median per platform, the files the checkout has, and the extra step as test-file time", () => {
