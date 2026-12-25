@@ -193,17 +193,22 @@ describe("an open that needs a step while another process upgrades the file (#13
   it("fails once its 5 s wait for the lock is over, naming the process and how long it has upgraded", async () => {
     const path = await currentFile();
     holdWriteLock(path);
+    const recorded = Date.now();
     recordUpgradeOf(path, upgrader, 60_000);
     const runs = { count: 0 };
 
     const began = performance.now();
     const error = thrown(() => opened(path, [...RERAIL_MIGRATIONS, noteStep(runs)]));
+    const waited = Math.ceil((Date.now() - recorded) / 1_000);
 
     expect(performance.now() - began).toBeGreaterThanOrEqual(4_500);
     expect(error).toBeInstanceOf(DatabaseUpgradeWaitError);
-    // The record is read after the wait, 65 s and the open's own time after it began; a slow runner rounds that up.
-    expect((error as Error).message.replace(/, 1 min [56] s so far\)/, ", 1 min 5 s so far)")).toBe(
-      `The database is being upgraded by another process (pid ${upgrader}, 1 min 5 s so far). Try again once it's done.`,
+    // The record is read after the wait: the minute it had, the 5 s, and however long a busy runner's open took.
+    const seconds = Number(/, 1 min (\d+) s so far\)/u.exec((error as Error).message)?.[1]);
+    expect(seconds).toBeGreaterThanOrEqual(5);
+    expect(seconds).toBeLessThanOrEqual(waited);
+    expect((error as Error).message).toBe(
+      `The database is being upgraded by another process (pid ${upgrader}, 1 min ${seconds} s so far). Try again once it's done.`,
     );
     expect(runs.count).toBe(0);
   }, 30_000);
