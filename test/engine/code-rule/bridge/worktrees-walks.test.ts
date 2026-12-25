@@ -711,19 +711,18 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     expect(editPaths(auditGeneratedEdits)).toContain(named("src/a.py"));
   });
 
-  // The walk reads a worktree's files before its Git lists them. A file the session's command changed there, that the
-  // walk read and something then put back to HEAD's text before the listing (`git checkout -- <file>`), is one Git names
-  // as holding that text, though the walk read the command's.
-  it("records a file the session's command changed in a worktree before its first walk, put back to HEAD's text before the walk's listing", async () => {
+  // A file the session's command changed in a worktree, that the walk read and something then put back to HEAD's text
+  // before the session takes the walk (`git checkout -- <file>`), is judged as the walk read it: the command's.
+  it("records a file the session's command changed in a worktree before its first walk, put back to HEAD's text between the walk's read and its take", async () => {
     const { bridge, auditGeneratedEdits, worktree, named } = await worktreeAddedLater();
     const file = join(worktree, "src", "a.py");
     asyncGitCalls.before = args => {
-      if (!args.includes(worktree) || !args.includes("--modified")) return;
+      if (!args.includes(worktree) || !args.includes("cat-file")) return;
       asyncGitCalls.before = undefined;
       writeFileSync(file, "old\nviolation\n");
     };
     await shellInWorktree(bridge, () => writeFile(file, "old\nviolation\nmine\n"), worktree);
-    expect(editPaths(auditGeneratedEdits)).toContain(named("src/a.py"));
+    expect({ putBack: asyncGitCalls.before === undefined, edits: editPaths(auditGeneratedEdits) }).toEqual({ putBack: true, edits: expect.arrayContaining([named("src/a.py")]) });
   });
 
   // Only a newest move of `HEAD` known to be no commit lets a first sight take the listings for Git's verdicts: a commit

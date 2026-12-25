@@ -7,7 +7,7 @@ import { CodeRuleBridge, type SourceObservationCache } from "../../../../src/eng
 import { WorktreeWalks, type ReadTurn, type WatcherWalk, type WorktreeWatcher } from "../../../../src/engine/code-rule/worktree-walks.js";
 import { counted } from "./support/worktree-walks-mocks.js";
 import { effectOf } from "../../../support/engine/tool-effects.js";
-import { attributed, audited, audits, awaitClockAfter, daemonOf, daemons, declaring, edits, git, holdListing, holdOpening, listings, opened, reads, registerWorktreeWalksCleanup, releases, repository, session, shell, turn, within, type Rules, type Session } from "./support/worktree-walks-harness.js";
+import { attributed, audited, audits, awaitClockAfter, daemonOf, daemons, declaring, edits, git, holdListing, holdOpening, listings, opened, reads, registerWorktreeWalksCleanup, releases, repository, session, shell, texts, turn, within, type Rules, type Session } from "./support/worktree-walks-harness.js";
 
 vi.mock("../../../../src/engine/code-rule/walk-read-buffers.js", async importOriginal => (await import("./support/worktree-walks-mocks.js")).mockWalkReadBuffers(await importOriginal()));
 vi.mock("node:fs/promises", async importOriginal => (await import("./support/worktree-walks-mocks.js")).mockFsPromises(await importOriginal()));
@@ -164,6 +164,61 @@ describe("WorktreeWalks", () => {
     // in the worktree, so the write is its own: it alone audits it, once.
     expect(reads.get(path)).toBe(2);
     expect([attributed(first), attributed(second)]).toEqual([[[["../w/src/a.py"], undefined, "writer"]], []]);
+  });
+
+  // Every file of a worktree a command adds is stamped since the session opened. Git's listing, asked before the walk
+  // reads the first of them, names each as holding HEAD's text, which the session's first sight leaves to its snapshot:
+  // the walk keeps the text of none, but of a `.gitignore` whose rules the session keeps, which its first sight takes
+  // whatever Git says, and of a file written after the walk began, which Git cannot have judged as the walk read it.
+  // The walk reads each other file once; a later walk reads that one again, as it does any file written as it read.
+  it.each<{ held: string; keepsIgnoreRules: boolean; written: string[]; kept: number }>([
+    { held: "no file", keepsIgnoreRules: false, written: [], kept: 0 },
+    { held: "the .gitignore whose rules the session keeps", keepsIgnoreRules: true, written: [], kept: 6 },
+    { held: "a file written after the walk began", keepsIgnoreRules: false, written: ["src/f0.py"], kept: 23 },
+  ])("holds the text of $held of a worktree a command adds, each file read once", async ({ keepsIgnoreRules, written, kept }) => {
+    const { main, checkouts } = await repository([]);
+    const contents = new Map([[".gitignore", "dist/\n"], ...Array.from({ length: 8 }, (_, index): [string, string] => [`src/f${index}.py`, `def f${index}():\n    return 1\n`])]);
+    for (const [name, content] of contents) await writeFile(join(main, name), content);
+    git(main, "add", ".");
+    git(main, "commit", "--quiet", "-m", "files");
+    const seer = await session(main, checkouts, new WorktreeWalks({ gapMs: 0 }), { keepsIgnoreRules });
+    const worktree = join(dirname(main), "w");
+    git(main, "worktree", "add", "--quiet", "-b", "w", worktree);
+    checkouts.push(worktree);
+    const names = [...contents.keys(), "src/a.py"];
+    const files = names.map(name => join(worktree, name));
+    // The walk begins once the filesystem clock has passed the files' stamps, so each holds what it read.
+    for (const file of files) await awaitClockAfter(file);
+    const hold = holdListing(join(worktree, "src"));
+    const walked = shell(seer.bridge, "shell-1", () => undefined, worktree).then(async () => await turn(seer));
+    await hold.entered;
+    for (const name of written) await writeFile(join(worktree, name), contents.get(name)!);
+    hold.release();
+    await walked;
+    const unwritten = names.filter(name => !written.includes(name)).map(name => join(worktree, name));
+    expect({ reads: unwritten.map(file => reads.get(file)), kept: files.reduce((bytes, file) => bytes + (texts.get(file) ?? 0), 0) })
+      .toEqual({ reads: unwritten.map(() => 1), kept });
+  });
+
+  // The evaluator still holds the text a session's edit left of a file in a worktree Git removed and added again at its
+  // path: its first sight of the new worktree takes the file whatever Git's listing says, so the walk keeps its text.
+  it("holds the text of a file the session edited in a worktree Git removed and added again at its path, read once", async () => {
+    const { main, worktrees, checkouts } = await repository(["w"]);
+    const seer = await session(main, checkouts, new WorktreeWalks({ gapMs: 0 }));
+    const file = join(worktrees[0]!, "src", "a.py");
+    await seer.bridge.begin("edit-1", effectOf("write", { path: file }), { path: file });
+    await writeFile(file, "old\nmine\n");
+    await seer.bridge.finish("edit-1");
+    await turn(seer);
+    git(main, "worktree", "remove", "--force", worktrees[0]!);
+    await turn(seer);
+    git(main, "worktree", "add", "--quiet", "--detach", worktrees[0]!);
+    await awaitClockAfter(file);
+    reads.clear();
+    texts.clear();
+    await shell(seer.bridge, "shell-1", () => undefined, worktrees[0]!);
+    await turn(seer);
+    expect({ reads: reads.get(file), kept: texts.get(file) }).toEqual({ reads: 1, kept: 4 });
   });
 
   it("reads through another session once the one it read through closes, and drops what no session watches", async () => {
