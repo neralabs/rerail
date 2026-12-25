@@ -4,14 +4,16 @@
 // file's time (` ✓ test/… (12 tests) 3456ms`), and keeps each file's median over the runs. The first shard also runs a
 // step after the suite (the coverage gate, the hook integration test); its time is kept as `firstShardExtraMs`, scaled
 // to test-file time by how many files that shard's suite ran side by side. A file the runs did not run keeps the row
-// the table has, and the first shard's step keeps its time unless a run of every file gives it; files no longer in the
-// checkout are left out. Needs the GitHub CLI, signed in. With no run ids it reads main's latest successful CI runs that ran unit tests
-// (combining `workflow_dispatch` and `push` on main and the merge queue's runs whose tree reached main, newest first).
+// the table has, and the first shard's step keeps its time unless a run of every file gives it; files no unit run
+// collects (gone from the checkout, or excluded by vitest.config.ts) are left out. Needs the GitHub CLI, signed in.
+// With no run ids it reads main's latest successful CI runs that ran unit tests (combining `workflow_dispatch` and
+// `push` on main and the merge queue's runs whose tree reached main, newest first).
 //   node scripts/generate/tests/unit-test-times.mjs [<run id>...]
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { testFiles } from "../../check/ci/test-selection.mjs";
 
 const ROOT = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
 const OUTPUT = "test/support/shards/unit-test-times.generated.ts";
@@ -107,7 +109,7 @@ function median(values) {
 
 /**
  * Each file's median milliseconds over the jobs, or the row `before` has for a file they did not run, for the files
- * `exists` says the checkout still has.
+ * `exists` says a unit run collects.
  */
 function fileMedians(jobs, exists, before) {
   const samples = new Map();
@@ -133,7 +135,7 @@ function firstShardExtraMs(jobs, before) {
 
 /**
  * The times file from parsed unit test jobs (`{ platform, shard, log }` with `log` from parseUnitLog) over the times it
- * replaces (`previous`, as readTimes gives them), keeping only the files `exists` says the checkout still has. Throws
+ * replaces (`previous`, as readTimes gives them), keeping only the files `exists` says a unit run collects. Throws
  * when a platform's jobs give no such file's time, whatever `previous` holds: their logs were not understood, and the
  * old times would be written again under the new runs' ids.
  */
@@ -250,10 +252,13 @@ function writeTimes(times, runs, jobCount, file) {
   console.log(`wrote ${OUTPUT} from ${jobCount} jobs of runs ${runs.join(", ")}: ${counts.join(", ")}`);
 }
 
-/** Whether the checkout has the file at `path`, from the repository root. */
-const inCheckout = (path) => existsSync(join(ROOT, path));
+/**
+ * The test files a unit run collects: vitest's, as `npm test` lists them. A row of any other file goes, whether the
+ * checkout lost the file or vitest.config.ts excludes it, since no run times it again.
+ */
+const collectedFiles = () => testFiles(ROOT);
 
-export function main(ids, gh = callGh, file = TIMES_FILE, exists = inCheckout) {
+export function main(ids, gh = callGh, file = TIMES_FILE, listed = collectedFiles) {
   if (ids.some((id) => !/^\d+$/u.test(id))) throw new Error("expected numeric CI run IDs");
   let runs;
   let jobs;
@@ -269,7 +274,8 @@ export function main(ids, gh = callGh, file = TIMES_FILE, exists = inCheckout) {
     jobs = runs.flatMap((run) => unitJobs(run, gh));
     if (jobs.length === 0) throw new Error(`no successful unit test jobs in runs ${runs.join(", ")}`);
   }
-  const times = unitTestTimes(jobs, exists, readTimes(file.read()));
+  const collected = new Set(listed());
+  const times = unitTestTimes(jobs, (path) => collected.has(path), readTimes(file.read()));
   writeTimes(times, runs, jobs.length, file);
 }
 

@@ -205,18 +205,35 @@ describe("unit-test-times", () => {
       ["repos/{owner}/{repo}/actions/jobs/2/logs --allow-escape-sequences", selectionLog(alsoRan, 24)],
     ]);
     const previous = {
-      linux: { firstShardExtraMs: 50, files: { [ran]: 10, [alsoRan]: 20, [notRun]: 30, "test/gone.test.ts": 5 } },
+      linux: { firstShardExtraMs: 50, files: { [ran]: 10, [alsoRan]: 20, [notRun]: 30 } },
       win32: { firstShardExtraMs: 70, files: { [notRun]: 40 } },
     };
     const written = [];
 
     const file = { read: () => timesFile(previous), write: (text) => written.push(text) };
-    main(["11", "12"], (args) => answers.get(args.join(" ")), file, (path) => path !== "test/gone.test.ts");
+    main(["11", "12"], (args) => answers.get(args.join(" ")), file, () => [ran, alsoRan, notRun]);
 
     expect(written.map(readTimes)).toEqual([{
       linux: { firstShardExtraMs: 50, files: { [ran]: 12, [alsoRan]: 24, [notRun]: 30 } },
       win32: { firstShardExtraMs: 70, files: { [notRun]: 40 } },
     }]);
+  });
+
+  // The checkout has test/scripts/ensure-sqlite.test.mjs, and vitest.config.ts excludes it, so no run times it again.
+  it("drops the row of a file the checkout has but no unit run collects", () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const ran = "test/scripts/unit-test-times.test.mjs";
+    const excluded = "test/scripts/ensure-sqlite.test.mjs";
+    const answers = new Map([
+      ["--paginate repos/{owner}/{repo}/actions/runs/11/jobs --jq .jobs[] | tojson", jobsListing({ id: 1, name: "Unit tests (1/1)", conclusion: "success" })],
+      ["repos/{owner}/{repo}/actions/jobs/1/logs --allow-escape-sequences", selectionLog(ran, 12)],
+    ]);
+    const written = [];
+    const file = { read: () => timesFile({ linux: { firstShardExtraMs: 50, files: { [ran]: 10, [excluded]: 30 } } }), write: (text) => written.push(text) };
+
+    main(["11"], (args) => answers.get(args.join(" ")), file, () => [ran]);
+
+    expect(written.map(readTimes)).toEqual([{ linux: { firstShardExtraMs: 50, files: { [ran]: 12 } } }]);
   });
 
   it("knows the unit test jobs by name, and each one's platform and shard", () => {
