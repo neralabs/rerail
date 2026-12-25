@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Pull request 1940 report</title>
+<title>Pull request report</title>
 <style>
 /* Base: the team page's tokens, type, layout, figures and tables. */
 /* Layout: a contents rail beside one reading column; every idea is a figure with a caption that says what to notice. */
@@ -320,16 +320,16 @@ td .src { display: block; font-size: 13px; color: var(--muted); margin-top: 3px;
 </nav>
 <main>
 <header class="hero" id="decision">
-  <div class="eyebrow">Decision report &middot; Rerail pull request #1940</div>
+  <div class="eyebrow">Decision report &middot; Rerail pull request, not opened yet</div>
   <h1>Daemon: restored files among many branches cost less memory and time</h1>
   <div class="q"><div class="ql">1. The one question</div>
   <p>Should the branch check read each branch tree once, whole, instead of asking Git about each file at each tip?</p>
   </div>
   <p class="rec"><b>We recommend:</b> yes, with every answer kept; whether a new worktree&#x27;s files are checked stays with the maintainers.</p>
   <div class="big">
-    <div><b class="w">561 lines</b><span>in 8 files. 323 ship, 238 are tests and text.</span></div><div><b class="w">Bug fix review</b><span>No high-risk path; performance with no visible change.</span></div><div><b class="w">Waits on Review</b><span>CI and 30 rounds passed on Linux and Windows.</span></div><div><b class="w">3 not verified</b><span><a href="#gaps">Part 8</a> lists each.</span></div>
+    <div><b class="w">597 lines</b><span>in 8 files. 330 ship, 267 are tests and text.</span></div><div><b class="w">Bug fix review</b><span>No high-risk path; performance with no visible change.</span></div><div><b class="w">Waits on Review</b><span>CI and 30 rounds passed on Linux and Windows.</span></div><div><b class="w">3 not verified</b><span><a href="#gaps">Part 8</a> lists each.</span></div>
   </div>
-  <p class="state">Read from <a href="https://github.com/neralabs/rerail/pull/1940">GitHub</a> on 23 December 2026, at head 9fa69ec0a5be.</p>
+  <p class="state">Read from <a href="https://github.com/neralabs/rerail/tree/JeanFrancoisGagne/the-branch-check-asks-in-parts">GitHub</a> on 23 December 2026, at head 93ff2a7fe3b7.</p>
 </header>
 <section id="intent"><h2>2. Intent, and the gap</h2>
 <figure class="fg flat"><table class="tc it"><colgroup><col style="width:15%"><col style="width:25%"><col style="width:29%"><col style="width:31%"></colgroup><thead><tr><th>Change</th><th>Intended</th><th>Found</th><th>Now</th></tr></thead><tbody><tr><td class="k"><b>Branch check</b></td><td class="in" data-l="Intended">Only text the repository already holds is looked for in the branches, so most edits cost one batch check and no branch is read. <span class="tagx">code comment</span></td><td class="fo" data-l="Found">A restore of 500 files with 3,800 tips held 1.9 million questions and answers at once; a new worktree of 11,000 files ran the daemon out of heap. <span class="tagx">Linux probe</span></td><td class="now" data-l="Now"><b>Closes the gap</b> by reading each distinct branch tree on the files&#x27; paths once, whole, through one Git, a part at a time, and no more once every file is held.</td></tr></tbody></table>

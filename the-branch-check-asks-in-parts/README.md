@@ -1,6 +1,6 @@
 # Daemon: restored files among many branches cost less memory and time
 
-For [pull request #1940](https://github.com/neralabs/rerail/pull/1940), head 9fa69ec0a5be. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/the-branch-check-asks-in-parts`, not opened yet, head 93ff2a7fe3b7. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For [pull request #1940](https://github.com/neralabs/rerail/pull/1940), head 9fa
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 561 lines in 8 files: 323 ship, 238 are tests and text | Bug fix. No high-risk path; performance with no visible change. | Review. CI and 30 rounds passed on Linux and Windows. | 3 |
+| 597 lines in 8 files: 330 ship, 267 are tests and text | Bug fix. No high-risk path; performance with no visible change. | Review. CI and 30 rounds passed on Linux and Windows. | 3 |
 
 ## 2. Intent, and the gap
 
