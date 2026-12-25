@@ -120,6 +120,12 @@ describe("CodeRuleBridge and Git's own writes under core.autocrlf", () => {
   });
 });
 
+/** Each blob a reading of Git's verdicts asked for so far, sorted: every `--batch` question but the branch check's trees. */
+function blobsAsked(): string[] {
+  const asked = batchWrites().filter(({ form, writes }) => form === "--batch" && writes[0]?.[0]?.endsWith(":./") !== true);
+  return asked.flatMap(({ writes }) => writes.flat()).sort();
+}
+
 describe("CodeRuleBridge and Git's own writes", () => {
   it.each([
     ["checkout", ["checkout", "--quiet", "other"]],
@@ -819,10 +825,16 @@ describe("CodeRuleBridge and Git's own writes", () => {
       checkouts.register(worktree);
     });
     await bridge.settleWorktreeWalk();
-    const asked = batchWrites().filter(({ form }) => form === "--batch").flatMap(({ writes }) => writes.flat());
-    expect(asked.filter(revision => /^(?:HEAD)?:/u.test(revision)).sort()).toEqual([
+    expect(blobsAsked()).toEqual([
       ":2:./src/a.py", ":2:./src/new.py", ":2:./src/own.py", ":3:./src/a.py", ":3:./src/new.py", ":3:./src/own.py",
     ]);
+  });
+
+  it("asks Git for no index blob of a file a shell command wrote where Git lists no unmerged entry", async () => {
+    const root = await twoBranches();
+    const { bridge } = await opened(root);
+    await shell(bridge, () => writeFile(join(root, "src", "a.py"), "old\nmine\n"));
+    expect(blobsAsked()).toEqual([":2:./src/a.py", ":3:./src/a.py", "HEAD:./src/a.py"]);
   });
 
   // Claude Code's layout: the session adds a worktree under its folder for a subagent. Git cannot vouch for a committed

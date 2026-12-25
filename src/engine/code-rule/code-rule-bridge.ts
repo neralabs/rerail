@@ -373,6 +373,8 @@ async function readGitView(discovery: SourceDiscovery, checkout: string, named: 
   const view = { ...state, blobs, crlf };
   const stopped = known ?? stoppedByConflicts(view, named);
   if (known !== undefined || !stopped) return { ...view, stopped };
+  // The first read's blobs go before the second's arrive, so a reading never holds two sets of them.
+  blobs.clear();
   const again = { ...view, blobs: await askedBlobs(discovery, checkout, paths, { ...state, index: true }) };
   return { ...again, stopped: stoppedByConflicts(again, named) };
 }
