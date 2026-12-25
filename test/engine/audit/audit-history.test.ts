@@ -63,7 +63,7 @@ function saidByFailedOpen(path: string, step: string): string[] {
 
 /**
  * The limit of each damaged-row case, which upgrades a file and compares it with the oracle: 2 to 3.5 s on a Linux lab
- * host, and 5.8 s on one whose load reached 16, past vitest's 5 s default. Windows gives every case this limit.
+ * host, and 5.8 s on one whose load reached 16. A case that states no limit gets the same one (vitest.config.ts).
  */
 const UPGRADE_CASE_MS = 30_000;
 
