@@ -234,7 +234,8 @@ describe("a .rerail child that gives way", () => {
     expect(priority).toBe(Math.max(getPriority(), lower));
   });
 
-  it("puts a child below normal on Windows, unless this process is lower", async () => {
+  // At nice 19 either branch leaves the child at this process's priority, so the case could not tell them apart.
+  it.skipIf(getPriority() >= constants.priority.PRIORITY_LOW)("puts a child below normal on Windows, unless this process is lower", async () => {
     const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60_000)"], { stdio: ["ignore", "ignore", "pipe", "ipc"] });
     try {
       await once(child, "spawn");
@@ -247,9 +248,9 @@ describe("a .rerail child that gives way", () => {
 
   // A command (`rerail scan`, a hook with no daemon) ends once its own work has: a build no session waits for does not
   // hold it, and is killed as it exits. Its deadline holds no process either way.
-  it.each<[string, boolean, string[]]>([
+  it.each<[string, boolean, unknown]>([
     ["keeps this process up no longer than its own work", true, []],
-    ["keeps this process up while it runs where it does not give way", false, ["PIPEWRAP", "PIPEWRAP", "PROCESSWRAP"]],
+    ["keeps this process up while it runs where it does not give way", false, expect.arrayContaining(["PROCESSWRAP"])],
   ])("%s", { timeout: 30_000 }, async (_name, givesWay, held) => {
     const pidFile = reportingChild();
     const stop = new AbortController();

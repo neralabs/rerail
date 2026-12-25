@@ -179,7 +179,8 @@ describe("RerailLocalChecks", () => {
     try {
       await vi.waitFor(() => expect({ ran, ended }).toEqual({ ran: [files], ended: true }));
       release.resolve();
-      // Its own program stays in line and is stored once the other build ends: joined here as a later session joins it.
+      // Its own program stays in line: its build starts once the other ends, and is joined here as a later session joins it.
+      await vi.waitFor(() => expect(builds).toBe(2));
       await programs.prepareLocalProgram(home, programs.groupProgram(root, rules));
       expect(readdirSync(join(home, "rr-programs"))).toEqual([programs.programKey(programs.groupProgram(root, rules))]);
     } finally {
@@ -303,8 +304,8 @@ describe("RerailLocalChecks", () => {
     });
     const acted = act(local);
     try {
-      // A run that does not wait for the build starts before the event loop's next turn.
-      await new Promise(resolve => setImmediate(resolve));
+      // A run that does not wait for the build starts before the build's child does.
+      await vi.waitFor(() => expect(childProcess.runChild).toHaveBeenCalled());
       const waiting = [...ran];
       release.resolve();
       await acted;
