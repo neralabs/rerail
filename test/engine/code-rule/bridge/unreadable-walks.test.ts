@@ -144,6 +144,27 @@ describe("CodeRuleBridge", () => {
       await expect(bridge.checkpoint("turn")).resolves.toEqual(expect.objectContaining({ failures: [] }));
     });
 
+    it("says nothing of a file whose folder lists again, at each look while a command that writes the file runs", async () => {
+      const root = await workspace();
+      const locked = join(root, "src", "locked");
+      await mkdir(locked);
+      const path = join(locked, "a.py");
+      await writeFile(path, "x = 1\n");
+      const bridge = gapBridge(root, auditor(vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch))));
+      await bridge.openWorkspace("session-1");
+      await expect(bridge.checkpoint("turn")).resolves.toEqual(expect.objectContaining({ failures: [] }));
+      const denial = denyFolder(locked);
+      await expect(bridge.checkpoint("turn")).resolves.toEqual(failedWith(`src/locked: ${denial}`));
+      discovery.directories.delete(locked);
+
+      const command = "python3 generate.py";
+      await bridge.begin("shell-1", { kind: "command", command, shell: "posix", background: true }, { command });
+      await writeFile(path, "x = 2\n");
+      await expect(bridge.checkpoint("turn")).resolves.toEqual(expect.objectContaining({ failures: [] }));
+      await expect(bridge.checkpoint("turn")).resolves.toEqual(expect.objectContaining({ failures: [] }));
+      await bridge.backgroundEnded("shell-1");
+    });
+
     it("says an unlisted file past the byte limit again at each stamp a running command gives it, until it fits", async () => {
       const root = await workspace();
       const path = join(root, "dump.raw");

@@ -122,6 +122,8 @@ export interface Source {
   readonly text?: string;
   readonly deleted?: boolean;
   readonly readError?: string;
+  /** Its read error is that of a folder above it, which the walk could not list (`failFolder`), not its own. */
+  readonly errorOfFolder?: true;
   readonly stamp?: string;
   readonly digest?: string;
   readonly modifiedAt?: number;
@@ -538,10 +540,11 @@ async function unreadFile(location: SourceLocation, info: FoundEntry): Promise<P
  * error the session last saw, so a place no walk could read stays one while the command runs. A listed file too large
  * to be a source has that error by its size alone, and a session hears of it at once (`recordReadError`). An unlisted
  * one has it only if it had it before: its first bytes say whether it is a source at all (`unreadFile`), and the pass
- * after the command reads them. A file no longer too large loses it.
+ * after the command reads them. A file no longer too large loses it, and so does one whose error was its folder's
+ * (`Source.errorOfFolder`): the walk that found the file listed that folder.
  */
 function leftUnread(location: SourceLocation, info: FoundEntry, previous: ObservedSource | undefined): Pick<Source, "digest" | "readError"> {
-  const known = previous?.readError;
+  const known = previous?.errorOfFolder === true ? undefined : previous?.readError;
   if (info.size > MAX_SOURCE_BYTES && (!location.unlisted || known === OVERSIZE_ERROR)) return { readError: OVERSIZE_ERROR };
   return known === undefined || known === OVERSIZE_ERROR ? knownDigest(previous) : { ...knownDigest(previous), readError: known };
 }
@@ -638,7 +641,7 @@ function failFolder(walk: SourceWalk, path: string, readError: string): void {
   gaveUpOn(scan);
   const failed = new Set([path]);
   for (const [sourcePath, source] of previousSources)
-    if (underBaselineRoot(failed, sourcePath)) scan.sources.set(sourcePath, { path: sourcePath, language: source.language, readError });
+    if (underBaselineRoot(failed, sourcePath)) scan.sources.set(sourcePath, { path: sourcePath, language: source.language, readError, errorOfFolder: true });
 }
 /** Whether the tool call left the source as its preimage: the same text, or a secret-like file's same digest. */
 function unchangedSince(source: Source, preimage: Preimage | undefined): boolean {
