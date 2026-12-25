@@ -1632,12 +1632,17 @@ export interface BranchTip {
   readonly tree?: string;
 }
 
+/** The most bytes the tips' listing reads: 82 a branch, or 130 with SHA-256, so some 200,000 branches, or 129,000. */
+const BRANCH_TIPS_MAX_BYTES = 16 * 1024 * 1024;
+
 /**
  * The distinct commits `cwd`'s branches and remote-tracking branches point at, each with the root tree the same
- * `for-each-ref` names for a commit (none for a ref to another object); empty without Git or outside a repository.
+ * `for-each-ref` names for a commit (none for a ref to another object); empty without Git, outside a repository, or
+ * past {@link BRANCH_TIPS_MAX_BYTES}.
  */
 export async function gitBranchTips(cwd: string, options: GitReadOptions = {}): Promise<BranchTip[]> {
-  const listed = await gitOutput(cwd, ["for-each-ref", "--format=%(objectname) %(tree)", "refs/heads", "refs/remotes"], options.signal, "read-history");
+  const format = ["for-each-ref", "--format=%(objectname) %(tree)", "refs/heads", "refs/remotes"];
+  const listed = (await gitStdout(cwd, format, options.signal, BRANCH_TIPS_MAX_BYTES, "read-history"))?.trim();
   if (listed === undefined || listed === "") return [];
   const tips = new Map(listed.split("\n").map(line => line.split(" ")).map(([commit = "", tree = ""]): [string, string] => [commit, tree]));
   return [...tips].map(([commit, tree]) => (tree === "" ? { commit } : { commit, tree }));
@@ -1946,7 +1951,8 @@ export interface FileAtTips {
  * distinct root tree of the tips and then each distinct tree of a folder that leads to a file not held yet, once each,
  * and their entries are compared with the files here ({@link heldInTrees}). Git's work is the distinct trees on the
  * files' paths, however many files a folder holds and however many tips share a tree. A file no tree read held is
- * not held: past the read's time limit, without Git, and once `options.signal` is aborted.
+ * not held: past the read's time limit, without Git, and once `options.signal` is aborted. `options.treesAtOnce` is
+ * for tests, which read a tree at a time; it is {@link TREES_AT_ONCE} otherwise, and below 1 it reads as 1.
  */
 export async function gitHeldAtTips<T extends FileAtTips>(
   cwd: string,
@@ -2125,7 +2131,8 @@ interface AnswerHeader {
 
 /**
  * The header `line` names: `<id> <type> <size>`, or `<question> missing` (or `ambiguous`), which has no object after
- * it. Undefined while the line has not come.
+ * it. The type is a tree's: Git answers `<tree>:./` with missing where a branch holds a file at the checkout's folder.
+ * Undefined while the line has not come.
  */
 function headerOf(line: string | undefined): AnswerHeader | undefined {
   if (line === undefined) return undefined;
