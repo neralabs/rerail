@@ -52,7 +52,7 @@ export function registerBridgeCleanup(): void {
   });
 }
 
-export function holdDiscovery(kind: "reads" | "directories" | "opens", path: string): DiscoveryGate {
+export function holdDiscovery(kind: "reads" | "directories" | "opens" | "looks", path: string): DiscoveryGate {
   const entered = Promise.withResolvers<void>();
   const released = Promise.withResolvers<void>();
   const gate = { entered: entered.promise, release: released.resolve, started: false };
