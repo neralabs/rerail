@@ -101,6 +101,24 @@ describe("CodeRuleBridge", () => {
       expect(gaps).toEqual([toldGap("src/openapi.py", OVERSIZE, OVERSIZE)]);
     });
 
+    // Its size alone says that no rule can check it, so the session hears at the pass that finds it, not once the command
+    // that may still be writing it ends.
+    it("says a source the session saw, once a command still running writes it past the byte limit", async () => {
+      const root = await workspace();
+      await writeFile(join(root, "src", "openapi.py"), "x = 1\n");
+      const gaps: unknown[] = [];
+      const audited = auditor(vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch)));
+      const bridge = gapBridge(root, audited, { onDiscoveryGaps: told => { gaps.push(...told); } });
+      await bridge.openWorkspace("session-1");
+      await expect(bridge.checkpoint("turn")).resolves.toEqual(expect.objectContaining({ failures: [] }));
+
+      await bridge.begin("shell-1", effectOf("Bash", { command: "python3 generate.py" }), { command: "python3 generate.py" });
+      await writeFile(join(root, "src", "openapi.py"), "x = 1\n".repeat(200_000));
+      await expect(bridge.checkpoint("turn")).resolves.toEqual(failedWith(`src/openapi.py: ${OVERSIZE}`));
+      expect(gaps).toEqual([toldGap("src/openapi.py", OVERSIZE, OVERSIZE)]);
+      await bridge.finish("shell-1");
+    });
+
     it("tells nothing new when later walks meet the same places in other orders, and says them the same way", async () => {
       const root = await workspace();
       const folders = ["a", "b", "c"].map(name => join(root, "src", name));

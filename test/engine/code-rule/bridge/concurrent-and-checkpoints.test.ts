@@ -218,9 +218,9 @@ describe("CodeRuleBridge", () => {
     expect(test.edits()).toEqual([{ generatedText: "x = OTHER\ny = 2\n", previousText: "x = OTHER\n", previousReadError: undefined }]);
   });
 
-  // The walk at one command's result read the file the other was writing, and that command ended before the walk was
+  // The walk at one command's result looked at the file the other was writing, and that command ended before the walk was
   // audited: the walk began while it ran, so the file is still left to the walk after.
-  it("leaves a file to the walk after a command ends, though the command ends after a walk read the file and before the walk is audited", async () => {
+  it("leaves a file to the walk after a command ends, though the command ends after a walk looked at the file and before the walk is audited", async () => {
     const root = await workspace();
     const path = join(root, "src", "a.py");
     await writeFile(path, "x = 1\n");
@@ -230,7 +230,7 @@ describe("CodeRuleBridge", () => {
     await bridge.begin("write-1", effectOf("write", { path: ["src/a.py"] }), { path: ["src/a.py"] });
     await writeFile(path, "x = 2\n");
     await bridge.finish("write-1");
-    // Every walk so far has run, so the read held below is the one of the walk at shell-2's result.
+    // Every walk so far has run, so the look held below is the one of the walk at shell-2's result.
     await bridge.checkpoint("turn");
     await awaitClockAfter(path);
 
@@ -239,14 +239,14 @@ describe("CodeRuleBridge", () => {
       await bridge.begin("shell-1", effectOf("Bash", { command: "python3 generate.py" }), { command: "python3 generate.py" });
       await bridge.begin("shell-2", effectOf("Bash", { command: "ls" }), { command: "ls" });
       await writeFile(path, "x = 2\ny");
-      const read = holdDiscovery("reads", path);
+      const look = holdDiscovery("looks", path);
       const walked = bridge.finish("shell-2");
-      await read.entered;
+      await look.entered;
       await writeFile(path, "x = 2\ny = 3\n");
       const ended = bridge.finish("shell-1");
       // The bridge names each call in the windows with its session's prefix.
       await vi.waitFor(() => expect(finished).toHaveBeenCalledWith(expect.stringMatching(/shell-1$/u), expect.any(Number)));
-      read.release();
+      look.release();
       await Promise.all([walked, ended]);
     } finally {
       finished.mockRestore();
@@ -850,14 +850,14 @@ describe("CodeRuleBridge", () => {
     directories.push(now);
     await awaitClockAfter(now);
     // The walk at the second command's result begins while the first still runs, and reads the clock after its end.
-    const reading = holdDiscovery("reads", path);
+    const looking = holdDiscovery("looks", path);
     await bridge.begin("shell-2", effectOf("Bash", { command: "ls" }), { command: "ls" });
     const secondResult = bridge.finish("shell-2");
-    await reading.entered;
+    await looking.entered;
     counted.resolve();
     // The bridge names each call in the windows with its session's prefix.
     await vi.waitFor(() => expect(finished).toHaveBeenCalledWith(expect.stringMatching(/shell-1$/u), expect.any(Number)));
-    reading.release();
+    looking.release();
     await Promise.all([firstResult, secondResult]);
     expect(auditGeneratedEdits.mock.calls.flatMap(([, batch]) => batch.edits).map(({ generatedText, previousText }) => ({ generatedText, previousText }))).toEqual([
       { generatedText: "x = 2\n", previousText: "x = 1\n" },
