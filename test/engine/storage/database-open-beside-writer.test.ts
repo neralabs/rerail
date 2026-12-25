@@ -217,13 +217,19 @@ describe("an open that needs a step while another process upgrades the file (#13
   it("fails the read-only open that would run the steps first the same way", async () => {
     const path = await currentFile();
     holdWriteLock(path);
+    const recorded = Date.now();
     recordUpgradeOf(path, upgrader, 3_000);
     const runs = { count: 0 };
 
     const error = thrown(() => openRerailDatabase(path, { readonly: true, migrations: [...RERAIL_MIGRATIONS, noteStep(runs)] }));
+    const waited = Math.ceil((Date.now() - recorded) / 1_000);
 
     expect(error).toBeInstanceOf(DatabaseUpgradeWaitError);
-    expect(error).toMatchObject({ underway: { pid: upgrader }, message: expect.stringMatching(/, [89] s so far\)/) });
+    expect(error).toMatchObject({ underway: { pid: upgrader } });
+    // The 3 s it had, the 5 s wait, and however long a busy runner's open took.
+    const seconds = Number(/, (\d+) s so far\)/u.exec((error as Error).message)?.[1]);
+    expect(seconds).toBeGreaterThanOrEqual(8);
+    expect(seconds).toBeLessThanOrEqual(3 + waited);
   }, 30_000);
 
   // A killed upgrader leaves its record behind, but the lock is free.
