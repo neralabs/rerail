@@ -18,7 +18,7 @@ import { join, sep } from "node:path";
 import { FolderPlaces } from "../catalog/checkouts/folder-places.js";
 import { watchRuleFiles } from "../catalog/watch/rule-file-reads.js";
 import { fileStamp } from "../file-stamp.js";
-import { gitFirstSightListing, GitReads, type HeadListing } from "../git.js";
+import { gitFirstSightListing, GitReads, type FirstSightListing, type HeadListing } from "../git.js";
 import { readGitHead } from "../git-head-reader.js";
 import { CheckoutReaders } from "./attribution/checkout-reader.js";
 import { RepositoryClaims } from "./attribution/claims.js";
@@ -207,6 +207,25 @@ export interface WorktreeScan {
    * reads the same whichever sessions take part.
    */
   readonly skip: ReadonlySet<string>;
+  /** For a read of a worktree the walks never read, that shows sessions the worktree first: Git's listing of it (`FirstListing`). */
+  readonly firstListing?: FirstListing | undefined;
+}
+
+/**
+ * Git's listing of a worktree's own checkout for the sessions a read shows the worktree first, asked before the read
+ * takes the bytes of a file that may be a session's write, so the read keeps the text only of a file a session takes.
+ */
+export interface FirstListing {
+  /** When the earliest session seeing the worktree first opened: a file stamped since may be its write (`stampedSince`). */
+  readonly since: number;
+  /** Asks Git for the listing (`gitFirstSightListing`) at the first call, and waits for it. */
+  ask(): Promise<void>;
+  /**
+   * Whether every session the read is for leaves the file at `path` (relative to the worktree) to its snapshot where the
+   * read saw what Git judged: once asked, the listing names it as holding `HEAD`'s text (`HeadListing.atHead`), and no
+   * session's first sight takes it whatever Git says (`WatcherWalk.firstSightTakes`).
+   */
+  leaves(path: string): boolean;
 }
 
 /** A read of one worktree: what it found, and what it walked into and left out, which notices are weighed against. */
@@ -246,6 +265,11 @@ export interface WatcherWalk {
    * `.` for it): a look spared there adds no place to the session's record.
    */
   holdsRefusal(root: string, path: string): boolean;
+  /**
+   * The files of the worktree at `root` (physical; each named relative to it) that the session's first sight of it takes
+   * whatever Git's listing says of them; absent, every file. A read keeps the text of each (`FirstListing.leaves`).
+   */
+  firstSightTakes?(root: string): (path: string) => boolean;
   /**
    * Takes what the walk found. Never rejects: the session records its own failures. What it reads of the walk off its
    * own lane it reads through `inTurn`, so the sessions taking a walk read one after another.
@@ -461,14 +485,14 @@ function retried(scan: SourceScan): boolean {
 type FirstSightListings = Pick<WorktreeFindings, "listed" | "byHead">;
 
 /**
- * What Git lists as modified or untracked in each of `checkouts`, and in the worktree's own at `root` which files hold
+ * What Git lists as modified or untracked in each of `checkouts`, and in the worktree's own (`own`) which files hold
  * what `head` holds (`gitFirstSightListing`): `HEAD` is read for that checkout only.
  */
-async function listChanged(git: GitReads, root: string, checkouts: ReadonlySet<string>, head: string | undefined): Promise<FirstSightListings> {
+async function listChanged(own: OwnListing, checkouts: ReadonlySet<string>, head: string | undefined): Promise<FirstSightListings> {
   const listed = new Map<string, readonly string[] | undefined>();
   const byHead = new Map<string, HeadListing>();
   for (const checkout of checkouts) {
-    const listing = await git.run(signal => gitFirstSightListing(checkout, checkout === root ? head : undefined, { signal }));
+    const listing = await own.listingOf(checkout, head);
     listed.set(checkout, listing.changed);
     if (listing.byHead !== undefined) byHead.set(checkout, listing.byHead);
   }
@@ -511,7 +535,12 @@ export function stampedSince(source: Pick<ObservedSource, "modifiedAt">, since: 
  */
 async function readStill(absolute: string, source: ObservedSource): Promise<boolean> {
   const stamp = await lstat(absolute).then(fileStamp, () => undefined);
-  return stamp === source.stamp && (source.modifiedAt ?? Infinity) < (source.observedAt ?? -Infinity);
+  return stamp === source.stamp && unwrittenSinceWalk(source);
+}
+
+/** Whether the walk read a stamp of `source` older than its own start (`ObservedSource.observedAt`): no write since it began. */
+export function unwrittenSinceWalk(source: Pick<ObservedSource, "modifiedAt" | "observedAt">): boolean {
+  return (source.modifiedAt ?? Infinity) < (source.observedAt ?? -Infinity);
 }
 
 /**
@@ -535,20 +564,87 @@ async function heldSinceRead(root: string, listed: HeadListing, stamped: Readonl
  * since. A session that opens beside worktrees Git added before it takes none of their files, and the index's three
  * listings cost each of them, one worktree after another: on Windows 11, beside 104 worktrees, the walk that first
  * showed a new session the worktrees took 26 to 78 s. Of the files stamped since, `byHead` names as holding `HEAD`'s
- * text only those that still hold what the walk read (`heldSinceRead`); only the worktree's own checkout has one.
+ * text only those that still hold what the walk read (`OwnListing.held`); only the worktree's own checkout has one.
  */
 async function listedFor(
-  git: GitReads,
-  { root, head, sources }: { readonly root: string; readonly head: string | undefined; readonly sources: ReadonlyMap<string, ObservedSource> },
+  { own, head, sources }: { readonly own: OwnListing; readonly head: string | undefined; readonly sources: ReadonlyMap<string, ObservedSource> },
   firstSeen: ReadonlyMap<string, number>,
   checkouts: ReadonlySet<string>,
 ): Promise<FirstSightListings> {
-  const since = firstSeen.get(root);
+  const since = firstSeen.get(own.root);
   if (since === undefined) return { listed: new Map(), byHead: new Map() };
   const stamped = [...sources].filter(([, source]) => stampedSince(source, since));
-  const { listed, byHead } = await listChanged(git, root, checkouts, stamped.length > 0 ? head : undefined);
-  const own = byHead.get(root);
-  return { listed, byHead: own === undefined ? byHead : new Map([[root, await heldSinceRead(root, own, stamped)]]) };
+  const { listed, byHead } = await listChanged(own, checkouts, stamped.length > 0 ? head : undefined);
+  const ownByHead = byHead.get(own.root);
+  return { listed, byHead: ownByHead === undefined ? byHead : new Map([[own.root, await own.held(ownByHead, stamped)]]) };
+}
+
+/**
+ * `listed` without those of the files `stamped` the walk read with a write since it began (`unwrittenSinceWalk`). Git
+ * listed the checkout before the walk read any of them (`OwnListing.ask`), so a file with no write since the walk began
+ * held then what the walk read, and Git judged that text.
+ */
+function unwrittenBeforeListing(listed: HeadListing, stamped: ReadonlyArray<readonly [string, ObservedSource]>): HeadListing {
+  const atHead = new Set(listed.atHead);
+  for (const [path, source] of stamped) if (!unwrittenSinceWalk(source)) atHead.delete(path);
+  return { notAtHead: listed.notAtHead, atHead };
+}
+
+/**
+ * The listings of the checkouts of the worktree at `root` (`gitFirstSightListing`), its own asked once: before the read
+ * takes the bytes of its first file stamped since a session seeing it first opened, where the read may leave texts
+ * (`firstListing`), else after the read, as `listedFor` asks it.
+ */
+class OwnListing {
+  readonly root: string;
+  readonly #git: GitReads;
+  #asked: Promise<FirstSightListing> | undefined;
+
+  constructor(git: GitReads, root: string) {
+    this.#git = git;
+    this.root = root;
+  }
+
+  /** The listing of `checkout`: of the worktree's own against `head`, unless the read asked it, else against none. */
+  async listingOf(checkout: string, head: string | undefined): Promise<FirstSightListing> {
+    if (checkout !== this.root) return await this.#list(checkout, undefined);
+    return await (this.#asked ?? this.#list(checkout, head));
+  }
+
+  /** Asks the worktree's own listing against `head` as the read goes, once. */
+  async ask(head: string): Promise<FirstSightListing> {
+    return await (this.#asked ??= this.#list(this.root, head));
+  }
+
+  /**
+   * `listed` without the files `stamped` whose text Git may not have judged as the walk read it: once the read asked the
+   * listing, those it read with a write since the walk began (`unwrittenBeforeListing`); else those that no longer hold
+   * what it read (`heldSinceRead`).
+   */
+  async held(listed: HeadListing, stamped: ReadonlyArray<readonly [string, ObservedSource]>): Promise<HeadListing> {
+    return this.#asked === undefined ? await heldSinceRead(this.root, listed, stamped) : unwrittenBeforeListing(listed, stamped);
+  }
+
+  #list(checkout: string, head: string | undefined): Promise<FirstSightListing> {
+    return this.#git.run(signal => gitFirstSightListing(checkout, head, { signal }));
+  }
+}
+
+/**
+ * The listing a read of the worktree of `own` asks for the first sights of `watchers` (`WorktreeScan.firstListing`), as
+ * Git answers it against `head`: of the files it names as holding `HEAD`'s text, the read leaves the text of each that
+ * no watcher's first sight takes whatever Git says (`WatcherWalk.firstSightTakes`), asked once Git answered.
+ */
+function firstListing(own: OwnListing, { head, since, watchers }: { readonly head: string; readonly since: number; readonly watchers: readonly WatcherWalk[] }): FirstListing {
+  let atHead: ReadonlySet<string> | undefined;
+  let takes: ReadonlyArray<(path: string) => boolean> = [];
+  let asked: Promise<void> | undefined;
+  const ask = async (): Promise<void> => {
+    const { byHead } = await own.ask(head);
+    takes = watchers.map(walk => walk.firstSightTakes?.(own.root) ?? (() => true));
+    atHead = byHead?.atHead;
+  };
+  return { since, ask: async () => await (asked ??= ask()), leaves: path => atHead?.has(path) === true && !takes.some(taken => taken(path)) };
 }
 
 /**
@@ -1034,7 +1130,7 @@ export class WorktreeWalks {
   /** What a walk hands on of a worktree it did not read: what was kept, no text, and Git's listing for a session's first sight. */
   async #keptFindings(root: string, kept: Kept, firstSeen: ReadonlyMap<string, number>): Promise<Omit<WorktreeFindings, "inner">> {
     const { head, snapshot, checkouts } = kept.findings;
-    const listings = await listedFor(this.#git, { root, head, sources: snapshot.sources }, firstSeen, checkouts);
+    const listings = await listedFor({ own: new OwnListing(this.#git, root), head, sources: snapshot.sources }, firstSeen, checkouts);
     return { ...kept.findings, texts: new Map(), ...listings };
   }
 
@@ -1066,6 +1162,7 @@ export class WorktreeWalks {
     read: Pick<WorktreeFindings, "head" | "unmerged"> & { readonly observedAt: number },
   ): Promise<{ readonly listings: FirstSightListings; readonly scan: WorktreeScanned } | undefined> {
     const watchers = [...begun.walking.values()].filter(walk => walk.worktrees.has(root));
+    const own = new OwnListing(this.#git, root);
     const request: WorktreeScan = {
       root,
       ...this.#lastRead(root),
@@ -1074,15 +1171,28 @@ export class WorktreeWalks {
       startedAt: Math.min(...watchers.map(walk => walk.startedAt)),
       observedAt: read.observedAt,
       skip: begun.skip,
+      firstListing: this.#firstListing(own, begun, read.head, watchers),
     };
     for (const walk of watchers) {
       const scan = await walk.scan(request);
       if (scan === undefined) continue;
       this.#notices.read(root, scan.seen);
-      const listings = await listedFor(this.#git, { root, head: read.head, sources: scan.sources }, begun.firstSeen, scan.checkouts);
+      const listings = await listedFor({ own, head: read.head, sources: scan.sources }, begun.firstSeen, scan.checkouts);
       return { listings, scan };
     }
     return undefined;
+  }
+
+  /**
+   * The listing a read of the worktree of `own` asks for the sessions it shows the worktree first (`firstListing`): only
+   * where the walk shows some the worktree first (`WalkBegun.firstSeen`), knows its `HEAD`, and never read it, so every
+   * session watching it takes it by its first sight. Every file of a worktree Git added since a session opened is stamped
+   * since: a read that kept each text until a listing made after it would hold the whole worktree's text at once.
+   */
+  #firstListing(own: OwnListing, begun: WalkBegun, head: string | undefined, watchers: readonly WatcherWalk[]): FirstListing | undefined {
+    const since = begun.firstSeen.get(own.root);
+    if (since === undefined || head === undefined || this.#kept.has(own.root)) return undefined;
+    return firstListing(own, { head, since, watchers });
   }
 
   /** The refusals the reads of `root` withdrew (`WorktreeScan.withdrawn`): an empty set before its first read. */
