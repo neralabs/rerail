@@ -49,9 +49,12 @@ export default defineConfig({
     // The setup file mutates process.env to give every test file its own catalog home. Forked
     // workers prevent that environment from racing with concurrently executing test files.
     pool: "forks",
-    // Windows starts a process and opens a file several times slower than Linux and macOS: a test that starts git, a
-    // session runtime and a daemon takes 2 to 9 s there in a whole run, past the 5 s default, so the limits are wider.
-    ...(process.platform === "win32" ? { testTimeout: 30_000, hookTimeout: 60_000 } : {}),
+    // A limit says how long a stuck asynchronous case or hook may hold its worker before vitest names it and goes on,
+    // not how fast one should be. A case that starts git, the built CLI, a native child or npm can take about 1 s alone
+    // on Linux and past 5 s beside its shard's other files, and 2 to 9 s on Windows in a whole run, so every system gets
+    // the same limits, well above those times. A case or a file that states its own limit keeps it.
+    testTimeout: 30_000,
+    hookTimeout: 60_000,
     setupFiles: ["./test/support/setup-rerail-home.ts"],
     // CI's shards split the files by how long each takes on CI (test/support/shards/time-balanced-sequencer.ts), and
     // every run starts the longest files first.
