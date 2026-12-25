@@ -1,6 +1,6 @@
 # Prepare each pack's program once, and let edits wait for it
 
-For [pull request #1717](https://github.com/neralabs/rerail/pull/1717), head 152c3c1c320d. [report.html](report.html) is the same report as one page: download it and open it.
+For [pull request #1717](https://github.com/neralabs/rerail/pull/1717), head 0faf27139e69. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For [pull request #1717](https://github.com/neralabs/rerail/pull/1717), head 152
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 4,223 lines in 51 files: 1,774 ship, 44 run in every test run, 2,405 are tests and text | High risk. Review the CLI and pack installation. | Review. Main 843fafcc3942 merged; check #1718's pool changes. | 4 |
+| 4,512 lines in 50 files: 1,931 ship, 3 run in every test run, 2,578 are tests and text | High risk. Review the CLI and pack installation. | Review. Main 843fafcc3942 merged; check #1718's pool changes. | 4 |
 
 ## 2. Intent, and the gap
 
@@ -32,14 +32,14 @@ Linux tests and first-edit measurements in December 2026.
 
 ## 3. Where to look
 
-<img src="map.png" width="544" alt="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, Prepare packs off the edit, high risk, 1,024 lines; B, Check edits in prepared groups, high risk, 794 lines. Read first: rule-pack-store.ts, rr-pack-program.ts, rr-local-checks.ts. To skim: 2,397 lines of tests and 8 lines of privacy page, threat model and release note.">
+<img src="map.png" width="544" alt="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, Prepare packs off the edit, high risk, 1,043 lines; B, Check edits in prepared groups, high risk, 891 lines. Read first: rule-pack-store.ts, rr-pack-program.ts, rr-local-checks.ts. To skim: 2,568 lines of tests and 10 lines of privacy page, threat model and release note.">
 
 1. **Read first**, 5 min: `rule-pack-store.ts`: `installChecked`. Does a validated installation return without waiting for preparation?
 2. **Read first**, 5 min: `rr-pack-program.ts`: `prepareLocalProgram`, `buildingOther` and the refusals. Do the daemon, an opening and an edit share one build, and does a refusal stay with its group?
 3. **Read first**, 5 min: `rr-local-checks.ts`: `#checkPrepared`. Does an edit wait only for its own running build, and run only rules that take the file?
 4. 25 min: `rr-session.ts`, `rr-child.ts`, `rr-local-pool.ts`, `rr-child-process.ts`, `rr-messages.ts`, `rr-rule-scope.ts`, `rr-budgets.ts` and `rr-checkout-runs.ts`.
-5. 20 min: `rr-program-image.ts`, `rr-program-pins.ts`, `rr-checkout-programs.ts`, `rr-preparation-requests.ts`, `daemon.ts`, `index.ts`, `check-owned-builtins.mjs` and `pack-compile-checks.ts`.
-6. 15 min: `packs-cli.ts`, `project-cli.ts`, `repository-setup.ts`, `rule-draft.ts`, `repository-operations.ts`, `claude-hook.ts`, `rr-violations.ts` and `daemon-harness.ts`.
+5. 20 min: `rr-program-image.ts`, `rr-program-pins.ts`, `rr-checkout-programs.ts`, `rr-preparation-requests.ts`, `daemon.ts`, `check-owned-builtins.mjs` and `pack-compile-checks.ts`.
+6. 15 min: `packs-cli.ts`, `packs-calibrate.ts`, `project-cli.ts`, `repository-setup.ts`, `rule-draft.ts`, `repository-operations.ts`, `claude-hook.ts` and `rr-violations.ts`.
 
 **Then skim**, 25 min: Read the first edit, worker reuse and kept-program cases. Test helpers count with tests.
 
@@ -56,14 +56,14 @@ Check first Write delivery separately from the audit. CI passed whole on Linux a
 | A. Preparation | fails without the fix | Medians of 5 at 38c321a412ef against main 843fafcc3942: a first Python edit 19.1 against 37.3 s with the pack prepared, and 30.8 against 30.8 s while it is prepared; no Python finding by Stop on either side. |
 | A. Preparation | independent review | A person must review `src/cli/` and `src/setup/rule-pack-store.ts` under REVIEW.md:65,67. |
 | A. Preparation | users lose nothing | By the engine's own trace a first Python edit that opened the stored program prepared 0 programs, against 8 with nothing stored; the case fails for an empty store or a copy of another program. |
-| A. Preparation | rules scan: nothing new | At 152c3c1c320d, Rerail built from main ran 93 rules: 0 new Steer, Log and complexity findings. |
-| A. Preparation | Windows 11: no new failure | CI at this head, run 51647955983, ran and passed the cases on Windows Server 2025, the first Python edit, the preparation lock and the store's moves among them; the times are Linux only. |
+| A. Preparation | rules scan: nothing new | The rules review at this head: Rerail built from main ran 93 rules: 0 new Steer, Log and complexity findings. |
+| A. Preparation | Windows 11: no new failure | CI at this head, run 51694590106, ran and passed the cases on Windows Server 2025, the first Python edit, the preparation lock and the store's moves among them; the times are Linux only. |
 | B. Edit groups | fails without the fix | A next Python session's edit is 7.4 against 6.8 s with the pack prepared and 4.9 against 6.4 s after a first edit made during preparation, at 38c321a412ef; a next JavaScript session's edit 1.4 against 2.4 s. |
 | B. Edit groups | independent review | A person must review `src/cli/` and `src/setup/rule-pack-store.ts` under REVIEW.md:65,67. |
 | B. Edit groups | users lose nothing | A home's first tool call at 38c321a412ef, medians of 12 homes: with the complexity pack 1,230 against 1,308 ms; with one Python rule, 403 against 372 ms, while the start reads the checkout's rules. |
-| B. Edit groups | rules scan: nothing new | At 152c3c1c320d, Rerail built from main ran 93 rules: 0 new Steer, Log and complexity findings. |
+| B. Edit groups | rules scan: nothing new | The rules review at this head: Rerail built from main ran 93 rules: 0 new Steer, Log and complexity findings. |
 | B. Edit groups | Windows 11: no new failure | Putting back rr-child.ts's static import of the image module fails rr-child-bundle.test.ts:20. A describing child still starts within 4 ms of main. |
-| A and B | CI at this head | Our fork's CI passed whole at this head on Linux and Windows; not macOS. |
+| A and B | CI at this head | Our fork's CI at this head passed whole on Linux and Windows; not macOS. |
 
 </details>
 
@@ -139,7 +139,7 @@ We ask no ruling.
 
 <details><summary><b>10. Evidence</b></summary>
 
-At 152c3c1c320d, Rerail built from main ran 93 rules: 0 new Steer, Log and complexity findings.
+The rules review at this head: Rerail built from main ran 93 rules: 0 new Steer, Log and complexity findings.
 
 | Where | What ran | Result |
 |---|---|---|
