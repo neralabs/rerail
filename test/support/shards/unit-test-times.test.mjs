@@ -21,7 +21,11 @@ const ROOT = new URL("../../../", import.meta.url);
  */
 const MOST_SHARES = 2;
 
-/** Files over the line that wait for a change already open, each with why. */
+/**
+ * Files over the line that wait for a change already open, each with why. The table changes only when someone
+ * regenerates it, so a change that meets a file over the line seldom made it slow: it holds the file here, naming what
+ * splits it, rather than split another's file.
+ */
 const HELD = { "test/cli/headless-scan.test.ts": "an open pull request (#1744) changes it; its split follows that change" };
 
 /** Each unit job of ci.yml by its key in SHARDS, and the platform its times are recorded under. */
@@ -57,11 +61,11 @@ describe("the unit test times", () => {
   it("name no file over twice a shard's share but those held for an open change", () => {
     const over = heavyFiles().filter(({ path }) => !Object.hasOwn(HELD, path));
     const named = over.map(({ path, platform, shares }) => `${path} (${shares} shares on ${platform})`).join(", ");
-    expect(over, `split ${named} into files that each weigh at most twice a shard's share`).toEqual([]);
+    expect(over, `split ${named} into files that each weigh at most twice a shard's share, or hold each file this change did not make slow in HELD, naming what splits it`).toEqual([]);
   });
 
   it("hold a file only while it is over the line", () => {
     const over = new Set(heavyFiles().map(({ path }) => path));
-    expect(Object.keys(HELD).filter((path) => !over.has(path)), "remove each from HELD: it is under the line").toEqual([]);
+    expect(Object.keys(HELD).filter((path) => !over.has(path)), "remove each from HELD: no unit job's times put it over the line").toEqual([]);
   });
 });
