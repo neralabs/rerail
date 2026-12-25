@@ -144,6 +144,22 @@ it.each<[string, (store: string, worker: string) => StoreFileCopy | undefined, n
   }
 });
 
+// An eviction removes a store's files under its own lock, which a worker does not hold: the copy meets a file gone, and
+// the image is no damaged one for a build to replace.
+it("marks nothing where an eviction took a store's file as a worker copied it", async () => {
+  const home = mkdtempSync(join(tmpdir(), "rr-evicted-"));
+  const key = "a".repeat(64);
+  const held = () => readdirSync(join(home, "rr-programs", key)).sort();
+  try {
+    await publish(home, key, { used: new Set() });
+    const before = held();
+    const copy = await restoreImage(home, key, join(home, "worker"), failing("ENOENT", path => rmSync(path)));
+    expect([copy, held()]).toEqual([undefined, before]);
+  } finally {
+    await removeFolder(home);
+  }
+});
+
 it("stores nothing under a program's key when one of its rule files changes while its build runs", async () => {
   const home = mkdtempSync(join(tmpdir(), "rr-changed-"));
   vi.spyOn(checks, "engineBuild").mockReturnValue("engine");
