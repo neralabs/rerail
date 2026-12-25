@@ -218,9 +218,10 @@ describe("CodeRuleBridge", () => {
     expect(test.edits()).toEqual([{ generatedText: "x = OTHER\ny = 2\n", previousText: "x = OTHER\n", previousReadError: undefined }]);
   });
 
-  // The walk at one command's result looked at the file the other was writing, and that command ended before the walk was
-  // audited: the walk began while it ran, so the file is still left to the walk after.
-  it("leaves a file to the walk after a command ends, though the command ends after a walk looked at the file and before the walk is audited", async () => {
+  // The walk at one command's result looks at the file while no command runs, so it reads it. The other command begins
+  // before that read, which meets its text half written, and ends before the walk is audited: the file is still left to
+  // the walk after.
+  it("leaves a file to the walk after a command ends, though the command begins after a walk looked at the file and ends before the walk is audited", async () => {
     const root = await workspace();
     const path = join(root, "src", "a.py");
     await writeFile(path, "x = 1\n");
@@ -230,23 +231,28 @@ describe("CodeRuleBridge", () => {
     await bridge.begin("write-1", effectOf("write", { path: ["src/a.py"] }), { path: ["src/a.py"] });
     await writeFile(path, "x = 2\n");
     await bridge.finish("write-1");
-    // Every walk so far has run, so the look held below is the one of the walk at shell-2's result.
+    // Every walk so far has run, so the look and the read held below are those of the walk at shell-2's result.
     await bridge.checkpoint("turn");
     await awaitClockAfter(path);
 
     const finished = vi.spyOn(ToolCallWindows.prototype, "finish");
     try {
-      await bridge.begin("shell-1", effectOf("Bash", { command: "python3 generate.py" }), { command: "python3 generate.py" });
-      await bridge.begin("shell-2", effectOf("Bash", { command: "ls" }), { command: "ls" });
-      await writeFile(path, "x = 2\ny");
+      // The same text at new times, so the walk at this command's result reads the file.
+      await bridge.begin("shell-2", effectOf("Bash", { command: "touch src/a.py" }), { command: "touch src/a.py" });
+      await writeFile(path, "x = 2\n");
       const look = holdDiscovery("looks", path);
+      const read = holdDiscovery("reads", path);
       const walked = bridge.finish("shell-2");
       await look.entered;
+      await bridge.begin("shell-1", effectOf("Bash", { command: "python3 generate.py" }), { command: "python3 generate.py" });
+      await writeFile(path, "x = 2\ny");
+      look.release();
+      await read.entered;
       await writeFile(path, "x = 2\ny = 3\n");
       const ended = bridge.finish("shell-1");
       // The bridge names each call in the windows with its session's prefix.
       await vi.waitFor(() => expect(finished).toHaveBeenCalledWith(expect.stringMatching(/shell-1$/u), expect.any(Number)));
-      look.release();
+      read.release();
       await Promise.all([walked, ended]);
     } finally {
       finished.mockRestore();
