@@ -1,0 +1,421 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pull request 1942 report</title>
+<style>
+/* Base: the team page's tokens, type, layout, figures and tables. */
+/* Layout: a contents rail beside one reading column; every idea is a figure with a caption that says what to notice. */
+:root { --bg: #f7f7f5; --surface: #ffffff; --surface2: #f0f0ec; --text: #1c1c1a; --muted: #5d5d57; --border: #dcdcd5; --line: #b9b9b0; --accent: #3f4fd8; --accentsoft: #e6e8fb; --good: #1e7a46; --goodsoft: #e1f2e8; --warn: #9a5b00; --warnsoft: #fbf0dc; --bad: #b3261e; --badsoft: #fbe4e2; --info: #20639b; --infosoft: #e1eef8; --before: #a9a9a1; --shadow: 0 1px 2px rgba(0,0,0,.05), 0 2px 8px rgba(0,0,0,.04); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg: #141413; --surface: #1d1d1b; --surface2: #262623; --text: #ecece8; --muted: #a6a69e; --border: #3a3a36; --line: #5a5a54; --accent: #9aa6ff; --accentsoft: #252a4d; --good: #6fcf97; --goodsoft: #17301f; --warn: #f0b45a; --warnsoft: #36290f; --bad: #f28b82; --badsoft: #3a1a18; --info: #7cb8e8; --infosoft: #14283a; --before: #6f6f68; --shadow: none; color-scheme: dark; } }
+:root[data-theme="dark"] { --bg: #141413; --surface: #1d1d1b; --surface2: #262623; --text: #ecece8; --muted: #a6a69e; --border: #3a3a36; --line: #5a5a54; --accent: #9aa6ff; --accentsoft: #252a4d; --good: #6fcf97; --goodsoft: #17301f; --warn: #f0b45a; --warnsoft: #36290f; --bad: #f28b82; --badsoft: #3a1a18; --info: #7cb8e8; --infosoft: #14283a; --before: #6f6f68; --shadow: none; color-scheme: dark; }
+@media print { :root, :root[data-theme="dark"], :root:not([data-theme="light"]) { --bg: #f7f7f5; --surface: #ffffff; --surface2: #f0f0ec; --text: #1c1c1a; --muted: #5d5d57; --border: #dcdcd5; --line: #b9b9b0; --accent: #3f4fd8; --accentsoft: #e6e8fb; --good: #1e7a46; --goodsoft: #e1f2e8; --warn: #9a5b00; --warnsoft: #fbf0dc; --bad: #b3261e; --badsoft: #fbe4e2; --info: #20639b; --infosoft: #e1eef8; --before: #a9a9a1; --shadow: none; color-scheme: light; } }
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--bg); color: var(--text);
+  font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; }
+a { color: var(--accent); }
+a:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.layout { display: grid; grid-template-columns: 236px minmax(0, 1fr); gap: 40px; max-width: 1200px; margin: 0 auto;
+  padding-block: 32px 80px; padding-left: max(24px, env(safe-area-inset-left, 0px)); padding-right: max(24px, env(safe-area-inset-right, 0px)); }
+nav.toc { position: sticky; top: 24px; align-self: start; font-size: 14px; max-height: calc(100vh - 48px); overflow-y: auto; }
+nav.toc .brand { font-weight: 700; font-size: 15px; margin-bottom: 12px; }
+nav.toc ol { list-style: none; margin: 0; padding: 0; counter-reset: s; }
+nav.toc li { counter-increment: s; }
+nav.toc a { display: block; padding: 5px 10px; border-radius: 6px; color: var(--muted); text-decoration: none; }
+nav.toc a::before { content: counter(s) ". "; opacity: .7; }
+nav.toc a:hover { background: var(--surface2); color: var(--text); }
+nav.toc .theme { margin-top: 16px; }
+nav.toc button { font: inherit; font-size: 13px; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--surface); color: var(--text); cursor: pointer; }
+main { min-width: 0; }
+header.hero { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 28px 32px; box-shadow: var(--shadow); }
+.eyebrow { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+h1 { font-size: 34px; line-height: 1.2; margin: 6px 0 10px; text-wrap: balance; }
+h2 { font-size: 26px; line-height: 1.25; margin: 0 0 6px; text-wrap: balance; }
+h3 { font-size: 19px; margin: 34px 0 8px; text-wrap: balance; }
+h4 { font-size: 17px; margin: 0 0 6px; line-height: 1.35; text-wrap: balance; }
+.lede { font-size: 18px; color: var(--muted); margin: 0; max-width: 64ch; }
+section { margin-top: 52px; scroll-margin-top: 20px; }
+.sub { color: var(--muted); margin: 0 0 18px; max-width: 72ch; }
+p { max-width: 72ch; margin: 10px 0; }
+.muted { color: var(--muted); } .small { font-size: 14px; }
+.state { font-size: 14px; color: var(--muted); margin: 10px 0 0; max-width: none; }
+.callout { border-left: 4px solid var(--accent); background: var(--accentsoft); padding: 14px 18px; border-radius: 0 10px 10px 0; margin: 16px 0; max-width: 78ch; }
+.callout strong:first-child { display: block; margin-bottom: 2px; }
+table { width: 100%; border-collapse: collapse; font-size: 15px; }
+th, td { text-align: left; vertical-align: top; padding: 9px 12px; border-bottom: 1px solid var(--border); }
+th { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; background: var(--surface2); }
+.table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow); margin: 14px 0; }
+.table-wrap table tr:last-child td { border-bottom: 0; }
+.numc { font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.k { font-weight: 700; min-width: 8.5em; }
+td.n { white-space: nowrap; }
+.tag { margin-left: 6px; font-weight: 600; font-size: 12px; padding: 1px 7px; border-radius: 6px; background: var(--surface2); border: 1px solid var(--border); white-space: nowrap; vertical-align: 1px; }
+.tag.new { background: var(--accentsoft); border-color: var(--accent); color: var(--accent); }
+
+/* The words a section needs, defined once */
+.words { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 16px 0; }
+.word { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: var(--surface); }
+.word b { display: block; } .word span { font-size: 14.5px; color: var(--muted); }
+
+/* Figures */
+figure.fg { margin: 16px 0 0; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+figure.fg figcaption { font-size: 14px; color: var(--muted); margin-top: 10px; max-width: 86ch; }
+.pns { display: grid; gap: 12px; } .pns.c2 { grid-template-columns: repeat(2, minmax(0, 1fr)); } .pns.c3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.pn { border: 1px solid var(--border); border-radius: 10px; padding: 10px; background: var(--bg); min-width: 0; }
+.pt { font-size: 12px; text-transform: uppercase; letter-spacing: .06em; font-weight: 700; color: var(--muted); margin-bottom: 6px; }
+.pn.before .pt { color: var(--bad); } .pn.after .pt { color: var(--good); } .pn.mid .pt { color: var(--accent); }
+svg.dg { display: block; width: 100%; height: auto; max-width: 440px; margin: 0 auto; }
+svg.dg.wide { max-width: 840px; }
+svg.dg.narrow { display: none; max-width: 380px; }
+svg.dg.mock { max-width: 420px; margin: 0; }
+svg.defs { position: absolute; }
+.t { font: 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, Helvetica, Arial, sans-serif; fill: var(--text); }
+.t.b { font-weight: 700; } .t.s { font-size: 11px; fill: var(--muted); }
+.t.inv { fill: var(--surface); } .t.acc { fill: var(--accent); }
+.bx { fill: var(--surface); stroke: var(--line); stroke-width: 1.2; }
+.bx.good { fill: var(--goodsoft); stroke: var(--good); } .bx.warn { fill: var(--warnsoft); stroke: var(--warn); }
+.bx.acc { fill: var(--accentsoft); stroke: var(--accent); } .bx.info { fill: var(--infosoft); stroke: var(--info); }
+.bx.ghost { fill: none; stroke: var(--muted); stroke-dasharray: 5 4; } .bx.mono { fill: var(--surface2); }
+.bx.accf { fill: var(--accent); stroke: none; }
+.bx.zone { fill: var(--surface2); stroke: none; } .bx.zoneacc { fill: var(--accentsoft); stroke: none; }
+.sq { fill: var(--surface2); stroke: var(--line); stroke-width: .8; }
+.sq.acc { fill: var(--accent); stroke: var(--accent); } .sq.good { fill: var(--good); stroke: var(--good); }
+.sq.draft { fill: none; stroke: var(--muted); stroke-dasharray: 3 2; } .sq.hollow { fill: var(--surface); stroke: var(--line); stroke-width: 1; }
+.ar { stroke: var(--muted); stroke-width: 1.5; fill: none; }
+.ar.good { stroke: var(--good); } .ar.acc { stroke: var(--accent); }
+.ar.thin { stroke-width: .7; } .ar.dash { stroke-dasharray: 5 4; }
+line.ar.thin:not(.acc) { stroke: var(--border); stroke-width: 1; }
+.mk { fill: var(--muted); } .mk.bad { fill: var(--bad); } .mk.good { fill: var(--good); } .mk.acc { fill: var(--accent); }
+.nc { fill: var(--accent); }
+.cm { stroke: var(--muted); stroke-width: 1.5; fill: var(--surface); }
+.cm.on { fill: var(--accent); stroke: var(--accent); } .cm.off { stroke-dasharray: 3 2; }
+.bar { fill: var(--accent); } .barrm { fill: var(--before); }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 13.5px; color: var(--muted); margin: 10px 0 0; align-items: center; }
+.legend .key { display: inline-flex; align-items: center; gap: 6px; }
+.legend .sw { width: 16px; height: 10px; border-radius: 3px; display: inline-block; border: 1px solid var(--line); background: var(--surface); }
+.legend .sw.f { background: var(--good); border-color: var(--good); } .legend .sw.a { background: var(--accent); border-color: var(--accent); }
+.legend .sw.r { background: var(--before); border-color: var(--before); } .legend .sw.d { border: 1px dashed var(--muted); background: none; }
+.legend .sw.l { width: 0; height: 12px; border: 0; border-left: 1.5px dashed var(--accent); border-radius: 0; background: none; }
+
+/* Numbers, lists, rules, questions */
+.big { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 18px 0 0; }
+.big div { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: var(--bg); }
+.big b { display: block; font-size: 28px; line-height: 1.15; font-variant-numeric: tabular-nums; } .big span { font-size: 14px; color: var(--muted); }
+.three { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 14px 0; }
+.lesson { border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; background: var(--surface); }
+.lesson b { display: block; margin-bottom: 4px; } .lesson span { font-size: 14.5px; color: var(--muted); }
+.facts { margin: 12px 0; padding-left: 20px; } .facts li { margin: 5px 0; max-width: 76ch; }
+.rules { counter-reset: r; list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 8px; }
+.rules li { counter-increment: r; display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; align-items: start; max-width: 80ch; }
+.rules li::before { content: counter(r); width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: var(--surface); font-weight: 700; font-size: 13px; display: grid; place-items: center; margin-top: 1px; }
+.rl { list-style: none; padding: 0; margin: 16px 0; display: grid; gap: 8px; }
+.rl li { display: grid; grid-template-columns: 62px minmax(0, 1fr); gap: 12px; align-items: start; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 11px 14px; }
+.rl .rn { font-size: 12px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--accent); padding-top: 4px; white-space: nowrap; }
+.rl .x { display: block; color: var(--muted); font-size: 15px; max-width: 78ch; }
+.asks { list-style: none; padding: 0; margin: 16px 0; display: grid; gap: 12px; counter-reset: q; }
+.asks li { counter-increment: q; display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 12px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; box-shadow: var(--shadow); }
+.asks li::before { content: counter(q); width: 28px; height: 28px; border-radius: 50%; background: var(--accent); color: var(--surface); font-weight: 700; font-size: 14px; display: grid; place-items: center; }
+.asks h4 { margin: 2px 0 4px; } .asks p { margin: 4px 0; }
+.asks .now { font-size: 14.5px; color: var(--muted); }
+.anat { display: grid; grid-template-columns: minmax(0, 420px) minmax(0, 1fr); gap: 22px; align-items: start; }
+.anat .rules { margin: 0; font-size: 15px; }
+.dec { display: grid; gap: 18px; }
+.dp { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 10px; align-items: start; }
+.dp > .dn { width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: var(--surface); font-size: 13px; display: grid; place-items: center; margin-top: 1px; }
+.dp h4 { margin: 2px 0 4px; } .dp p { margin: 4px 0; }
+.dp ul { margin: 4px 0; padding-left: 20px; } .dp li { margin: 5px 0; max-width: 76ch; }
+.dp .table-wrap { margin: 8px 0 2px; box-shadow: none; }
+.t.n { font-size: 11px; font-weight: 600; }
+.opn { fill: none; stroke: var(--accent); stroke-width: 2; }
+.legend .sw.gs { background: var(--goodsoft); border-color: var(--good); } .legend .sw.ws { background: var(--warnsoft); border-color: var(--warn); }
+.legend .sw.o { border: 2px solid var(--accent); }
+.legend .sw.as { background: var(--accentsoft); border-color: var(--accent); }
+/* The mock-up is drawn narrow, so its small lines are one unit larger than elsewhere. */
+svg.dg.anat .t.s { font-size: 12px; }
+.big a { color: inherit; }
+.ord { display: inline-block; min-width: 26px; padding: 0 6px; margin-right: 7px; border-radius: 6px; background: var(--surface2); border: 1px solid var(--border); font-size: 13px; font-variant-numeric: tabular-nums; text-align: center; }
+.sm { display: block; font-size: 13px; color: var(--muted); font-weight: 400; overflow-wrap: anywhere; }
+table.tight { font-size: 14px; } table.tight th, table.tight td { padding: 8px 10px; } table.tight td.k { min-width: 0; }
+dl.gloss { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 8px 16px; margin: 0; }
+dl.gloss dt { font-weight: 600; } dl.gloss dd { margin: 0; color: var(--muted); }
+footer { margin-top: 56px; font-size: 14px; color: var(--muted); }
+footer p { max-width: 86ch; }
+
+@media (max-width: 980px) {
+  .layout { grid-template-columns: 1fr; gap: 16px; padding-block: 16px 60px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+  nav.toc { position: static; max-height: none; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+  nav.toc ol { columns: 2; }
+  .layout { display: flex; flex-direction: column; } main { display: contents; }
+  main > header.hero { order: 0; } nav.toc { order: 1; } main > section, main > footer { order: 2; }
+  .pns.c3 { grid-template-columns: 1fr; }
+  .anat { grid-template-columns: 1fr; } svg.dg.mock { margin: 0 auto; }
+}
+@media (max-width: 760px) {
+  svg.dg.wide { display: none; }
+  svg.dg.narrow { display: block; }
+}
+@media (max-width: 680px) {
+  h1 { font-size: 27px; } h2 { font-size: 22px; }
+  header.hero { padding: 20px; }
+  nav.toc ol { columns: 1; }
+  .pns.c2, .three, .words { grid-template-columns: 1fr; }
+  dl.gloss { grid-template-columns: 1fr; gap: 2px; } dl.gloss dd { margin-bottom: 8px; }
+  .rl li { grid-template-columns: 1fr; gap: 2px; }
+  .dp { grid-template-columns: 1fr; gap: 4px; }
+  figure.fg { padding: 10px; }
+  /* Tables become one card per row, each cell named by its column */
+  table.tc, table.tc tbody, table.tc tr, table.tc td { display: block; }
+  table.tc thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  table.tc tr { padding: 10px 12px; border-bottom: 1px solid var(--border); }
+  table.tc tr:last-child { border-bottom: 0; }
+  table.tc td { padding: 2px 0; border-bottom: 0; white-space: normal; }
+  table.tc td[data-l]::before { content: attr(data-l) ": "; font-size: 13px; font-weight: 600; color: var(--muted); }
+  table.tc td:first-child { font-weight: 700; font-size: 16px; }
+  table.tc td:first-child::before { content: none; }
+}
+@media print {
+  * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  nav.toc { display: none; } .layout { grid-template-columns: 1fr; max-width: none; padding: 0; }
+  @page { size: Letter; margin: 12mm; }
+  /* A drawing, a card or a table row never splits across two pages; a long table may, between rows. */
+  figure.fg, .lesson, .callout, .rl li, .asks li, svg, .pn, .dp, .word, .big > div, tr, .rules li, .facts li { break-inside: avoid; }
+  .table-wrap { overflow: visible; } thead { display: table-header-group; }
+  /* Print keeps the wide drawings, and the mock-up at a width whose height fits one page. */
+  svg.dg.wide { display: block; } svg.dg.narrow { display: none; }
+  .anat { grid-template-columns: 1fr; } svg.dg.anat { max-width: 400px; margin: 0 auto; }
+  /* Print is denser than the screen: the whole page at 82%, full-width text, no page tint. */
+  body { zoom: 0.82; background: #fff; }
+  p, .sub, .lede, figure.fg figcaption, .facts li, .rules li, .callout, footer p, .rl .x { max-width: none; }
+  .big { grid-template-columns: repeat(4, minmax(0, 1fr)); } .pns.c3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  h2, h3, h4, .sub { break-after: avoid; } .sub { break-inside: avoid; }
+  section { margin-top: 26px; }
+  header.hero, .asks li { box-shadow: none; }
+  a { color: inherit; text-decoration: none; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+
+/* The report's own parts. Risk is an ordered scale, so it is one hue from light to dark, and every use carries its word. */
+:root { --r-low: #f6d5d1; --r-med: #d9695f; --r-high: #8a1c16; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --r-low: #55302d; --r-med: #c45a51; --r-high: #ffb9b1; } }
+:root[data-theme="dark"] { --r-low: #55302d; --r-med: #c45a51; --r-high: #ffb9b1; }
+@media print { :root, :root[data-theme="dark"], :root:not([data-theme="light"]) { --r-low: #f6d5d1; --r-med: #d9695f; --r-high: #8a1c16; } }
+.rk { stroke: none; } .rk.high { fill: var(--r-high); } .rk.med { fill: var(--r-med); }
+.rk.low { fill: var(--r-low); stroke: var(--r-med); stroke-width: 1; } .rk.skim, .rk.was { fill: var(--before); } .rk.now { fill: var(--accent); } .rk.tick { fill: var(--text); }
+.bx.hib { fill: var(--surface2); stroke: var(--r-high); stroke-width: 1.5; }
+.lt { fill: var(--surface); stroke: var(--text); stroke-width: 1.3; }
+.mh { fill: var(--good); } .mt { fill: none; stroke: var(--surface); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.ml { fill: var(--surface); stroke: var(--warn); stroke-width: 1.6; } .mlf { fill: var(--warn); }
+/* A check that does not hold yet: an empty dashed ring. */
+.mo { fill: var(--surface); stroke: var(--muted); stroke-width: 1.6; stroke-dasharray: 3 2; }
+.rule { stroke: var(--line); stroke-width: 1; }
+svg.dg.grid { max-width: 470px; } svg.dg.pic { max-width: 380px; margin: 0; }
+/* The flag of an answer changed on purpose: filled for the change of intent, hollow for the others. */
+svg.fl { width: 13px; height: 15px; flex: none; vertical-align: -2px; margin-right: 5px; fill: var(--surface); stroke: var(--warn); stroke-width: 1.7; stroke-linejoin: round; }
+svg.fl.full { fill: var(--warn); }
+.q { border-left: 4px solid var(--accent); background: var(--accentsoft); padding: 12px 18px; border-radius: 0 10px 10px 0; margin: 12px 0 10px; }
+.q .ql { font-size: 13px; letter-spacing: .06em; text-transform: uppercase; font-weight: 700; color: var(--accent); }
+.q p { font-size: 18px; line-height: 1.4; margin: 3px 0 6px; max-width: 80ch; }
+.q ol { margin: 0; padding-left: 22px; font-size: 15px; } .q li { margin: 1px 0; }
+.rec { margin: 10px 0 0; max-width: 100ch; font-size: 16px; }
+.hero .big { margin-top: 12px; } .hero .big div { padding: 10px 14px; }
+.big b.w { font-size: 21px; } .hero .big span { font-size: 13.5px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface2); white-space: nowrap; }
+.chip i { width: 13px; height: 9px; border-radius: 2px; display: inline-block; }
+.chip svg.fl { margin-right: 0; }
+.chip.high i { background: var(--r-high); } .chip.medium i { background: var(--r-med); } .chip.low i { background: var(--r-low); outline: 1px solid var(--r-med); }
+.chip.intent { border-color: var(--warn); background: var(--warnsoft); } .chip.answer { border-color: var(--warn); }
+.lb { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 6px; border: 1.5px solid var(--text); font-weight: 700; font-size: 13.5px; background: var(--surface); flex: none; }
+/* Part 2: a row per change, three cells joined by arrows. A table, so a screen reader reads it by row and a phone stacks it. */
+table.it { border-collapse: separate; border-spacing: 14px 9px; font-size: 14.5px; line-height: 1.45; }
+table.it th { background: none; padding: 0 2px; border: 0; }
+table.it td { border: 1.2px solid var(--line); border-radius: 9px; padding: 9px 11px; position: relative; }
+table.it td.k { border: 0; padding: 9px 0 0; min-width: 0; font-weight: 400; }
+table.it td.k b { display: block; margin: 5px 0 4px; }
+table.it td.in { background: var(--surface2); }
+table.it td.now { background: var(--goodsoft); border-color: var(--good); }
+table.it tr.intent td.now { background: var(--warnsoft); border-color: var(--warn); }
+table.it tr.intent td:not(.k) { border-width: 2.4px; border-color: var(--warn); }
+table.it td.fo::after, table.it td.now::after { content: ""; position: absolute; left: -12px; top: 50%; margin-top: -5px; border: 5px solid transparent; border-left: 7px solid var(--muted); border-right: 0; }
+.tagx { display: inline-block; font-size: 12px; color: var(--muted); border: 1px solid var(--border); border-radius: 6px; padding: 0 6px; background: var(--surface); white-space: nowrap; }
+figure.fg.flat { padding: 4px; } figure.fg.flat figcaption { margin: 6px 12px 10px; }
+/* A drawing beside its text: side by side on a desktop and on paper, stacked on a phone. */
+.duo { display: grid; grid-template-columns: minmax(0, 430px) minmax(0, 1fr); gap: 22px; align-items: start; margin-top: 14px; }
+.duo figure.fg { margin: 0; } .duo > div > :first-child { margin-top: 0; }
+.steps { counter-reset: st; list-style: none; padding: 0; margin: 0 0 8px; display: grid; gap: 7px; }
+.steps li, .skim { display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 10px; align-items: start; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px; font-size: 14.5px; line-height: 1.45; }
+.steps li { counter-increment: st; }
+.steps li::before { content: counter(st); width: 24px; height: 24px; border-radius: 50%; background: var(--surface2); border: 1px solid var(--line); font-weight: 700; font-size: 13px; display: grid; place-items: center; }
+.steps li.first::before { background: var(--accent); border-color: var(--accent); color: var(--surface); }
+.steps .min, .skim .min { font-variant-numeric: tabular-nums; font-size: 13px; color: var(--muted); white-space: nowrap; margin-left: 6px; }
+.steps .x, .skim .x { display: block; color: var(--muted); } .steps b { overflow-wrap: anywhere; } .steps b code { white-space: normal; }
+#grid figure.fg { max-width: 560px; }
+.steps .rf, .skim .rf { font-size: 11.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--accent); margin-right: 6px; }
+/* What can be skimmed is set apart from the steps: a dashed frame, a grey bar where a step has its number. */
+.skim { border-style: dashed; background: var(--surface2); } .skim .rf { color: var(--muted); }
+.skim i { width: 22px; height: 10px; border-radius: 3px; background: var(--before); margin-top: 7px; }
+.dblock { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 18px; box-shadow: var(--shadow); margin: 12px 0; }
+.dblock h3 { margin: 0 0 4px; font-size: 17.5px; } .dblock p { margin: 4px 0; max-width: none; }
+.dblock .table-wrap { box-shadow: none; } .dblock .pns { margin: 12px 0; }
+.lines { list-style: none; padding: 0; margin: 12px 0; display: grid; gap: 7px; }
+.lines > li { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 8px 14px; }
+ol.lines { counter-reset: q; } ol.lines > li { counter-increment: q; display: grid; grid-template-columns: 26px minmax(0, 1fr); gap: 10px; }
+ol.lines > li::before { content: counter(q); width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: var(--surface); font-weight: 700; font-size: 13px; display: grid; place-items: center; margin-top: 1px; }
+/* Folded parts. A card's summary is its one line in view. */
+details.ev, details.card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; margin: 8px 0; }
+details.ev { padding: 2px 14px; } details.ev > summary { cursor: pointer; font-weight: 600; font-size: 14.5px; padding: 7px 0; color: var(--muted); }
+details.ev[open] > summary { border-bottom: 1px solid var(--border); margin-bottom: 8px; color: var(--text); }
+details.ev .table-wrap { box-shadow: none; }
+details.card > summary { list-style: none; cursor: pointer; display: flex; flex-wrap: wrap; gap: 5px 9px; align-items: center; padding: 9px 14px; }
+details.card > summary::-webkit-details-marker { display: none; }
+details.card > summary .sx { flex: 1 1 320px; font-size: 15px; }
+details.card > summary::after { content: "+"; font-weight: 700; font-size: 18px; line-height: 1; color: var(--accent); }
+details.card[open] > summary { border-bottom: 1px solid var(--border); } details.card[open] > summary::after { content: "\2212"; }
+.card .two { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 360px); gap: 20px; align-items: start; padding: 12px 14px 14px; }
+.kv { display: grid; grid-template-columns: 104px minmax(0, 1fr); gap: 6px 12px; margin: 0; }
+.kv dt { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); font-weight: 600; padding-top: 3px; }
+.kv dd { margin: 0; font-size: 14.5px; }
+.card figure { margin: 0; } .card figcaption { font-size: 13px; color: var(--muted); margin-top: 6px; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .9em; background: var(--surface2); padding: 1px 4px; border-radius: 4px; overflow-wrap: anywhere; }
+td .src { display: block; font-size: 13px; color: var(--muted); margin-top: 3px; overflow-wrap: anywhere; }
+@media (max-width: 840px) { .duo { grid-template-columns: 1fr; } .card .two { grid-template-columns: 1fr; } }
+@media (max-width: 680px) {
+  .kv { grid-template-columns: 1fr; gap: 2px; } .kv dd { margin-bottom: 8px; }
+  .dblock { padding: 12px 14px; } .q p { font-size: 17px; }
+  figure.fg.flat { padding: 0; }
+  table.it { border-spacing: 0; } table.it tr { padding: 12px; }
+  table.it td:not(.k) { padding: 8px 10px; margin-top: 6px; }
+  table.it td.k { padding: 0; } table.it td.k b { display: inline; margin: 0 6px; }
+  table.it td.fo::after, table.it td.now::after { content: none; }
+}
+
+/* At phone width nothing may force a sideways scroll: the cells and tags kept on one line elsewhere may wrap. */
+@media (max-width: 480px) {
+  td.n, .numc, .tag, .tagx, .chip, .rl .rn, .steps .min, .skim .min { white-space: normal; overflow-wrap: anywhere; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  /* A token longer than the line (a commit id, a path, an address) breaks where it must, in any prose. */
+  p, li, dd, summary { overflow-wrap: anywhere; }
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" class="defs" aria-hidden="true"><defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk "/></marker><marker id="ah-bad" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk bad"/></marker><marker id="ah-good" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk good"/></marker><marker id="ah-acc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="mk acc"/></marker></defs></svg>
+<div class="layout">
+<nav class="toc" aria-label="Contents">
+  <div class="brand">Decision report</div>
+  <ol><li><a href="#decision">The decision</a></li>
+<li><a href="#intent">Intent and the gap</a></li>
+<li><a href="#look">Where to look</a></li>
+<li><a href="#grid">Risk and verification</a></li>
+<li><a href="#changes">The changes</a></li>
+<li><a href="#decisions">The decisions</a></li>
+<li><a href="#fits">How it fits</a></li>
+<li><a href="#gaps">Not covered</a></li>
+<li><a href="#asks">Our asks</a></li>
+<li><a href="#evidence">Evidence</a></li>
+</ol>
+  <div class="theme"><button type="button" id="theme-toggle">Light or dark</button></div>
+</nav>
+<main>
+<header class="hero" id="decision">
+  <div class="eyebrow">Decision report &middot; Rerail pull request #1942</div>
+  <h1>Tests: fail when one unit test file is twice its share</h1>
+  <div class="q"><div class="ql">1. The one question</div>
+  <p>Should a test fail when one unit test file weighs more than twice its shard&#x27;s share by the times table?</p>
+  </div>
+  <p class="rec"><b>We recommend:</b> approve: in each of 54 recorded jobs such a file ended its job after every job of its run without one, and the last month&#x27;s table runs put no file that high by noise.</p>
+  <div class="big">
+    <div><b class="w">269 lines</b><span>in 23 files. 154 ship, 115 are tests and text.</span></div><div><b class="w">Tests only review</b><span>No product source changes: test/ and scripts/generate/.</span></div><div><b class="w">Waits on Nothing</b><span>The property tests&#x27; split it built on landed as #1928.</span></div><div><b class="w">3 not verified</b><span><a href="#gaps">Part 8</a> lists each.</span></div>
+  </div>
+  <p class="state">Read from <a href="https://github.com/neralabs/rerail/pull/1942">GitHub</a> on 25 December 2026, at head e7d12dda5413.</p>
+</header>
+<section id="intent"><h2>2. Intent, and the gap</h2>
+<figure class="fg flat"><table class="tc it"><colgroup><col style="width:15%"><col style="width:25%"><col style="width:29%"><col style="width:31%"></colgroup><thead><tr><th>Change</th><th>Intended</th><th>Found</th><th>Now</th></tr></thead><tbody><tr><td class="k"><span class="lb">A</span><b>Even unit shards</b></td><td class="in" data-l="Intended">The shards split the files by time so they end together. <span class="tagx">time-balanced-sequencer.ts</span></td><td class="fo" data-l="Found">A file of eight shares ran alone on a shard and ended last, and no check named it. <span class="tagx">issue #1888</span></td><td class="now" data-l="Now"><b>Closes the gap</b> and fails naming such a file; the headless scan&#x27;s tests are held while #1744 changes them.</td></tr><tr><td class="k"><span class="lb">B</span><b>One share per file</b></td><td class="in" data-l="Intended">Each split file runs its own share once. <span class="tagx">pack-suite.ts</span></td><td class="fo" data-l="Found">A copied share file ran another file&#x27;s share with every check green. <span class="tagx">review</span></td><td class="now" data-l="Now"><b>Closes the gap</b> and takes each file&#x27;s share from its name.</td></tr><tr><td class="k"><span class="lb">C</span><b>The table&#x27;s rows</b></td><td class="in" data-l="Intended">The table holds the files CI&#x27;s unit jobs run. <span class="tagx">generator README</span></td><td class="fo" data-l="Found">A file the config excludes kept its row at every table run. <span class="tagx">review</span></td><td class="now" data-l="Now"><b>Closes the gap</b> and keeps only the rows of files npm test collects.</td></tr><tr><td class="k"><span class="lb">D</span><b>The install case&#x27;s seconds</b></td><td class="in" data-l="Intended">The case holds the figure the message prints. <span class="tagx">setup-cli.test.ts</span></td><td class="fo" data-l="Found">It accepted any figure from 10 to 19 s. <span class="tagx">review</span></td><td class="now" data-l="Now"><b>Closes the gap</b> and holds it from the time since its record.</td></tr></tbody></table>
+<figcaption>The merge queue&#x27;s runs of 22 December 2026: the slowest Windows unit job held one test file.</figcaption></figure>
+<details class="ev"><summary>Sources at main, and causes</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:16%"><col style="width:42%"><col style="width:42%"></colgroup><thead><tr><th>Change</th><th>Where main states the intent</th><th>The cause, and what was measured</th></tr></thead><tbody><tr><td class="k">A. Even unit shards</td><td data-l="Where main states the intent">time-balanced-sequencer.ts: &quot;Stale times only make the split less even&quot;.</td><td data-l="The cause, and what was measured">Vitest runs one file&#x27;s cases in turn on one worker, and the split places whole files.</td></tr><tr><td class="k">B. One share per file</td><td data-l="Where main states the intent">pack-suite.ts: &quot;each a share balanced by their count of .rerail rules&quot;.</td><td data-l="The cause, and what was measured">Each file passed a typed share number.</td></tr><tr><td class="k">C. The table&#x27;s rows</td><td data-l="Where main states the intent">scripts/generate/README.md: &quot;each unit test file&#x27;s median time in CI&#x27;s unit test jobs&quot;.</td><td data-l="The cause, and what was measured">The generator asked whether the checkout has the file, not whether a run collects it.</td></tr><tr><td class="k">D. The install case&#x27;s seconds</td><td data-l="Where main states the intent">setup-cli.test.ts: &quot;says the new daemon is upgrading the database, and for how long&quot;.</td><td data-l="The cause, and what was measured">A fixed range stood for the time the case took.</td></tr></tbody></table></div></details>
+</section><section id="look"><h2>3. Where to look</h2>
+<p class="sub">Minutes are our estimate.</p>
+<div class="duo"><figure class="fg"><svg viewBox="0 0 340 343" role="img" aria-label="The changed files as bars sized by changed lines, grouped by change and coloured by risk. Code to read: A, Fail on a file too heavy, low risk, 72 lines; B, Split files share by name, low risk, 43 lines; C, Rows of files no run collects, low risk, 25 lines; D, Upgrade seconds from the record, low risk, 14 lines. Read first: unit-test-times.test.mjs, file-share.ts, unit-test-times.mjs. To skim: 113 lines of tests and 2 lines of which rows a table run drops." class="dg map"><text x="4" y="14" class="t b">Code to read</text><text x="336" y="14" text-anchor="end" class="t s">bar: changed lines</text><rect x="4.5" y="24.5" width="19" height="19" rx="5" class="lt"/><text x="14" y="38" text-anchor="middle" class="t b">A</text><rect x="30" y="29" width="14" height="10" rx="2" class="rk low"/><text x="49" y="38" class="t s">Low risk, 72 lines</text><text x="128" y="59" text-anchor="end" class="t s">table check</text><g><title>table check: 72 changed lines, low risk</title><path d="M134 50h17.6a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-17.6z" class="rk low"/></g><text x="160.6" y="59" class="t n">72</text><text x="336" y="59" text-anchor="end" class="t b acc">read first</text><circle cx="254" cy="55" r="8.5" class="nc"/><text x="254" y="59" text-anchor="middle" class="t b inv">1</text><rect x="4.5" y="73.5" width="19" height="19" rx="5" class="lt"/><text x="14" y="87" text-anchor="middle" class="t b">B</text><rect x="30" y="78" width="14" height="10" rx="2" class="rk low"/><text x="49" y="87" class="t s">Low risk, 43 lines</text><text x="128" y="108" text-anchor="end" class="t s">file-share.ts</text><g><title>file-share.ts: 14 changed lines, low risk</title><path d="M134 99h0.2a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-0.2z" class="rk low"/></g><text x="143.2" y="108" class="t n">14</text><text x="336" y="108" text-anchor="end" class="t b acc">read first</text><circle cx="254" cy="104" r="8.5" class="nc"/><text x="254" y="108" text-anchor="middle" class="t b inv">2</text><text x="128" y="125" text-anchor="end" class="t s">3 other files</text><g><title>3 other files: 29 changed lines, low risk</title><path d="M134 116h4.7a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-4.7z" class="rk low"/></g><text x="147.7" y="125" class="t n">29</text><rect x="4.5" y="139.5" width="19" height="19" rx="5" class="lt"/><text x="14" y="153" text-anchor="middle" class="t b">C</text><rect x="30" y="144" width="14" height="10" rx="2" class="rk low"/><text x="49" y="153" class="t s">Low risk, 25 lines</text><text x="128" y="174" text-anchor="end" class="t s">unit-test-times.mjs</text><g><title>unit-test-times.mjs: 25 changed lines, low risk</title><path d="M134 165h3.5a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-3.5z" class="rk low"/></g><text x="146.5" y="174" class="t n">25</text><text x="336" y="174" text-anchor="end" class="t b acc">read first</text><circle cx="254" cy="170" r="8.5" class="nc"/><text x="254" y="174" text-anchor="middle" class="t b inv">3</text><rect x="4.5" y="188.5" width="19" height="19" rx="5" class="lt"/><text x="14" y="202" text-anchor="middle" class="t b">D</text><rect x="30" y="193" width="14" height="10" rx="2" class="rk low"/><text x="49" y="202" class="t s">Low risk, 14 lines</text><text x="128" y="223" text-anchor="end" class="t s">setup-cli.test.ts</text><g><title>setup-cli.test.ts: 14 changed lines, low risk</title><path d="M134 214h0.2a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-0.2z" class="rk low"/></g><text x="143.2" y="223" class="t n">14</text><line x1="4" y1="237" x2="336" y2="237" class="ar thin"/><text x="4" y="257" class="t b">Skim: tests and text</text><text x="128" y="277" text-anchor="end" class="t s">tests of B</text><g><title>Tests of change B: 66 changed lines, skim</title><path d="M134 268h15.8a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-15.8z" class="rk skim"/></g><text x="158.8" y="277" class="t n">66</text><text x="128" y="294" text-anchor="end" class="t s">tests of C</text><g><title>Tests of change C: 47 changed lines, skim</title><path d="M134 285h10.1a4 4 0 0 1 4 4v3a4 4 0 0 1 -4 4h-10.1z" class="rk skim"/></g><text x="153.1" y="294" class="t n">47</text><text x="128" y="311" text-anchor="end" class="t s">Generator README</text><g><title>Which rows a table run drops: 2 lines</title><path d="M134 302h0a2 2 0 0 1 2 2v7a2 2 0 0 1 -2 2h0z" class="rk skim"/></g><text x="139.6" y="311" class="t n">2</text><rect x="4" y="327" width="14" height="10" rx="2" class="rk high"/><text x="22" y="336" class="t s">High</text><rect x="62.8" y="327" width="14" height="10" rx="2" class="rk med"/><text x="80.8" y="336" class="t s">Medium</text><rect x="133" y="327" width="14" height="10" rx="2" class="rk low"/><text x="151" y="336" class="t s">Low risk</text><rect x="214.6" y="327" width="14" height="10" rx="2" class="rk skim"/><text x="232.6" y="336" class="t s">Skim</text></svg>
+<figcaption>One test over the table, one share helper, the generator&#x27;s rows, one install case.</figcaption></figure>
+<div><ol class="steps"><li class="first"><div><span class="rf">Read first</span><b><code>unit-test-times.test.mjs</code>: <code>MOST_SHARES</code>, <code>HELD</code>, <code>shardWorkers</code>, <code>heavyFiles</code></b><span class="min">3 min</span><span class="x">Is the share the split&#x27;s own, are shards and workers read where CI sets them, and is the hold right?</span></div></li><li class="first"><div><span class="rf">Read first</span><b><code>file-share.ts</code>: <code>fileShare</code></b><span class="min">2 min</span><span class="x">Does a name outside the shares fail to load, and do the partition checks read the files&#x27; names?</span></div></li><li class="first"><div><span class="rf">Read first</span><b><code>unit-test-times.mjs</code>: <code>main</code></b><span class="min">2 min</span><span class="x">Is npm test&#x27;s list the right one for the rows a table keeps?</span></div></li><li><div><b><code>setup-cli.test.ts</code>, <code>seed-shares.ts</code>, <code>pack-suite.ts</code>, <code>rerail-pack-share.ts</code></b><span class="min">2 min</span></div></li></ol>
+<div class="skim"><i></i><div><span class="rf">Then skim</span><b>Tests and text</b><span class="min">3 min</span><span class="x">The twelve share files change one line each.</span></div></div>
+</div></div>
+</section><section id="grid"><h2>4. Risk against verification</h2>
+<figure class="fg"><svg viewBox="0 0 340 255" role="img" aria-label="The changes by risk, high on top, against six checks. A, Table check, low risk: rules scan: nothing new holds with a limit, Windows 11: no new failure does not hold yet. B, Share by name, low risk: the first five checks hold. C, Table rows, low risk: Windows 11: no new failure holds with a limit. D, Upgrade time, low risk: Windows 11: no new failure holds with a limit. CI at this head holds for every change." class="dg grid"><text x="150" y="13" text-anchor="middle" class="t b">1</text><text x="184" y="13" text-anchor="middle" class="t b">2</text><text x="218" y="13" text-anchor="middle" class="t b">3</text><text x="252" y="13" text-anchor="middle" class="t b">4</text><text x="286" y="13" text-anchor="middle" class="t b">5</text><text x="320" y="13" text-anchor="middle" class="t b">6</text><rect x="1" y="20" width="338" height="146" rx="8" class="bx zone"/><rect x="9" y="25" width="14" height="10" rx="2" class="rk low"/><text x="28" y="34" class="t s b">Low risk</text><rect x="8.5" y="42.5" width="19" height="19" rx="5" class="lt"/><text x="18" y="56" text-anchor="middle" class="t b">A</text><text x="34" y="56" class="t b">Table check</text><g><title>Table check, fails without the fix: With the hold removed the case fails naming test/cli/headless-scan.test.ts at 2.79 shares on Linux, and no file on Windows.</title><circle cx="150" cy="52" r="8" class="mh"/><path d="M146 52l3 3l5 -6" class="mt"/></g><g><title>Table check, independent review: With a file under the line held, the second case fails, asking for its line in HELD to go.</title><circle cx="184" cy="52" r="8" class="mh"/><path d="M180 52l3 3l5 -6" class="mt"/></g><g><title>Table check, users lose nothing: The shard counts come from SHARDS in test-selection.mjs and the workers from ci.yml: 8 shards of 7 workers on Linux, 16 of 3 on Windows.</title><circle cx="218" cy="52" r="8" class="mh"/><path d="M214 52l3 3l5 -6" class="mt"/></g><g><title>Table check, rules scan: nothing new: A file between 1.1 and 2 shares still ends its own shard; the line leaves it, since table runs move files across a lower line by noise alone.</title><circle cx="252" cy="52" r="7.4" class="ml"/><path d="M252 44.6A7.4 7.4 0 0 0 252 59.4Z" class="mlf"/></g><g><title>Table check, Windows 11: no new failure: headless-scan.test.ts stays held until it is split; no other file is over 1.6 shares by main&#x27;s table.</title><circle cx="286" cy="52" r="7.4" class="mo"/></g><g><title>Table check, CI at this head: The whole CI passed in our fork at this head.</title><circle cx="320" cy="52" r="8" class="mh"/><path d="M316 52l3 3l5 -6" class="mt"/></g><line x1="8" y1="68" x2="332" y2="68" class="ar thin"/><rect x="8.5" y="74.5" width="19" height="19" rx="5" class="lt"/><text x="18" y="88" text-anchor="middle" class="t b">B</text><text x="34" y="88" class="t b">Share by name</text><g><title>Share by name, fails without the fix: packs-rerail/share-2.test.ts and rerail-pack/share-2.test.ts copied over share-3: at main&#x27;s wiring each copy validated share 2 again; with fileShare each validated share 3.</title><circle cx="150" cy="84" r="8" class="mh"/><path d="M146 84l3 3l5 -6" class="mt"/></g><g><title>Share by name, independent review: The twelve share files collected the same cases before and after the change.</title><circle cx="184" cy="84" r="8" class="mh"/><path d="M180 84l3 3l5 -6" class="mt"/></g><g><title>Share by name, users lose nothing: At 4470f149e516, whose wiring this head keeps, each reversal of fileShare, rerailPackFile and rerailPackCaseFile failed a partition or seed shares case.</title><circle cx="218" cy="84" r="8" class="mh"/><path d="M214 84l3 3l5 -6" class="mt"/></g><g><title>Share by name, rules scan: nothing new: The four rerail-pack share files passed whole, 87 of 87, with the same wiring as this head.</title><circle cx="252" cy="84" r="8" class="mh"/><path d="M248 84l3 3l5 -6" class="mt"/></g><g><title>Share by name, Windows 11: no new failure: The eight packs-rerail share files ran whole in our fork&#x27;s CI, on Linux and Windows.</title><circle cx="286" cy="84" r="8" class="mh"/><path d="M282 84l3 3l5 -6" class="mt"/></g><g><title>Share by name, CI at this head: The whole CI passed in our fork at this head.</title><circle cx="320" cy="84" r="8" class="mh"/><path d="M316 84l3 3l5 -6" class="mt"/></g><line x1="8" y1="100" x2="332" y2="100" class="ar thin"/><rect x="8.5" y="106.5" width="19" height="19" rx="5" class="lt"/><text x="18" y="120" text-anchor="middle" class="t b">C</text><text x="34" y="120" class="t b">Table rows</text><g><title>Table rows, fails without the fix: A row for test/scripts/ensure-sqlite.test.mjs, which the checkout has and vitest.config.ts excludes, goes; main&#x27;s generator kept it.</title><circle cx="150" cy="116" r="8" class="mh"/><path d="M146 116l3 3l5 -6" class="mt"/></g><g><title>Table rows, independent review: With the checkout&#x27;s file check put back, the same case fails.</title><circle cx="184" cy="116" r="8" class="mh"/><path d="M180 116l3 3l5 -6" class="mt"/></g><g><title>Table rows, users lose nothing: A parse case reads UNIT: all as a run of every file, and the queue fake checks the query&#x27;s event, actor and status.</title><circle cx="218" cy="116" r="8" class="mh"/><path d="M214 116l3 3l5 -6" class="mt"/></g><g><title>Table rows, rules scan: nothing new: The kept-rows case uses paths of its own and passes the list of collected files.</title><circle cx="252" cy="116" r="8" class="mh"/><path d="M248 116l3 3l5 -6" class="mt"/></g><g><title>Table rows, Windows 11: no new failure: A table run starts vitest list once to read which files the unit runs collect.</title><circle cx="286" cy="116" r="7.4" class="ml"/><path d="M286 108.6A7.4 7.4 0 0 0 286 123.4Z" class="mlf"/></g><g><title>Table rows, CI at this head: The whole CI passed in our fork at this head.</title><circle cx="320" cy="116" r="8" class="mh"/><path d="M316 116l3 3l5 -6" class="mt"/></g><line x1="8" y1="132" x2="332" y2="132" class="ar thin"/><rect x="8.5" y="138.5" width="19" height="19" rx="5" class="lt"/><text x="18" y="152" text-anchor="middle" class="t b">D</text><text x="34" y="152" class="t b">Upgrade time</text><g><title>Upgrade time, fails without the fix: A message 10 s too long fails both upgrade-wait cases of database-open-beside-writer.test.ts, which hold their seconds this way since #1928.</title><circle cx="150" cy="148" r="8" class="mh"/><path d="M146 148l3 3l5 -6" class="mt"/></g><g><title>Upgrade time, independent review: The install case passed twice at this head, with the 107 other cases of setup-cli.test.ts.</title><circle cx="184" cy="148" r="8" class="mh"/><path d="M180 148l3 3l5 -6" class="mt"/></g><g><title>Upgrade time, users lose nothing: Its figure must reach the record&#x27;s 15 s and stay within those 15 s plus the whole seconds since the case wrote the record.</title><circle cx="218" cy="148" r="8" class="mh"/><path d="M214 148l3 3l5 -6" class="mt"/></g><g><title>Upgrade time, rules scan: nothing new: A figure 10 s too long and one 10 s short, each alone, fail the install case.</title><circle cx="252" cy="148" r="8" class="mh"/><path d="M248 148l3 3l5 -6" class="mt"/></g><g><title>Upgrade time, Windows 11: no new failure: A runner busy for 10 s or more between the record and the read would let a message 10 s too long pass.</title><circle cx="286" cy="148" r="7.4" class="ml"/><path d="M286 140.6A7.4 7.4 0 0 0 286 155.4Z" class="mlf"/></g><g><title>Upgrade time, CI at this head: The whole CI passed in our fork at this head.</title><circle cx="320" cy="148" r="8" class="mh"/><path d="M316 148l3 3l5 -6" class="mt"/></g><text x="8" y="185" class="t s">1  fails without the fix</text><text x="168" y="185" class="t s">2  independent review</text><text x="8" y="201" class="t s">3  users lose nothing</text><text x="168" y="201" class="t s">4  rules scan: nothing new</text><text x="8" y="217" class="t s">5  Windows 11: no new failure</text><text x="168" y="217" class="t s">6  CI at this head</text><g><title>holds</title><circle cx="14" cy="241" r="8" class="mh"/><path d="M10 241l3 3l5 -6" class="mt"/></g><text x="28" y="245" class="t s">holds</text><g><title>holds with a limit</title><circle cx="92" cy="241" r="7.4" class="ml"/><path d="M92 233.6A7.4 7.4 0 0 0 92 248.4Z" class="mlf"/></g><text x="106" y="245" class="t s">holds with a limit</text><g><title>does not hold yet</title><circle cx="244.1" cy="241" r="7.4" class="mo"/></g><text x="258.1" y="245" class="t s">not yet</text></svg>
+<figcaption>The table check names one held file by main&#x27;s table, and each reversal fails its case.</figcaption></figure>
+<details class="ev"><summary>Each limit, and each check that does not hold yet</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:18%"><col style="width:22%"><col style="width:60%"></colgroup><thead><tr><th>Change</th><th>Check</th><th>Its limit, or why it does not hold yet</th></tr></thead><tbody><tr><td class="k">A. Table check</td><td data-l="Check">rules scan: nothing new</td><td data-l="Its limit, or why it does not hold yet">A file between 1.1 and 2 shares still ends its own shard; the line leaves it, since table runs move files across a lower line by noise alone.</td></tr><tr><td class="k">A. Table check</td><td data-l="Check">Windows 11: no new failure</td><td data-l="Its limit, or why it does not hold yet">headless-scan.test.ts stays held until it is split; no other file is over 1.6 shares by main&#x27;s table.</td></tr><tr><td class="k">C. Table rows</td><td data-l="Check">Windows 11: no new failure</td><td data-l="Its limit, or why it does not hold yet">A table run starts vitest list once to read which files the unit runs collect.</td></tr><tr><td class="k">D. Upgrade time</td><td data-l="Check">Windows 11: no new failure</td><td data-l="Its limit, or why it does not hold yet">A runner busy for 10 s or more between the record and the read would let a message 10 s too long pass.</td></tr></tbody></table></div></details>
+</section><section id="changes"><h2>5. The changes</h2>
+<p class="sub">Each line opens its card.</p>
+<details class="card"><summary><span class="lb">A</span><b>Fail on a file too heavy</b><span class="chip low"><i></i>Low risk</span><span class="sx">A test names each unit test file that would end its shard alone.</span></summary>
+<div class="two"><dl class="kv">
+<dt>Problem</dt><dd>A shard ends no sooner than its longest file, and nothing named a file heavy enough to end its shard alone, so a slow merge queue was found by reading logs.</dd>
+<dt>Who meets it</dt><dd>Everyone whose pull request waits in the merge queue for the slowest unit job.</dd>
+<dt>What it does</dt><dd>Reads the times table, the shard counts and each job&#x27;s workers, and fails naming each file over twice its job&#x27;s share; a change that did not make the file slow holds it by name.</dd>
+<dt>Risk</dt><dd>Low: a table run can put a file near the line over it, and the test then asks for a split or a hold.</dd>
+<dt>Check</dt><dd>Is twice the share the right line, given how far table runs move a file by noise?</dd>
+</dl><figure><svg viewBox="0 0 340 70" role="img" aria-label="Before, no check named a file over twice its share; by main&#x27;s table the new case names headless-scan.test.ts on Linux, held by name." class="dg pic"><text x="4" y="17" class="t b">Files over the line, main&#x27;s table</text><text x="74" y="34" text-anchor="end" class="t s">main</text><g><title>Files over the line, main&#x27;s table, main: none named</title><path d="M80 24h0a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h0z" class="rk was"/></g><text x="88" y="34" class="t n">none named</text><text x="74" y="51" text-anchor="end" class="t s">this change</text><g><title>Files over the line, main&#x27;s table, this change: 1, held</title><path d="M80 41h183a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-183z" class="rk now"/></g><text x="273" y="51" class="t n">1, held</text></svg><figcaption>Method: Reversals of its hold, the line tried on every table run of the last month, and main&#x27;s table.</figcaption></figure></div></details><details class="card"><summary><span class="lb">B</span><b>Split files share by name</b><span class="chip low"><i></i>Low risk</span><span class="sx">The pack suites&#x27; split files take their share from their names, as the property files do.</span></summary>
+<div class="two"><dl class="kv">
+<dt>Problem</dt><dd>Each pack share file passed a share number, so a file copied under another&#x27;s name ran the other&#x27;s share with every check green.</dd>
+<dt>Who meets it</dt><dd>A maintainer who adds a share file.</dd>
+<dt>What it does</dt><dd>One helper gives a split file its share from its own name; a name that is none of the shares fails to load.</dd>
+<dt>Risk</dt><dd>Low: a file renamed outside the share names fails to load, which is the point.</dd>
+<dt>Check</dt><dd>Do the partition checks now read what each file runs?</dd>
+</dl><figure><svg viewBox="0 0 340 70" role="img" aria-label="A copy of share 2 over share 3 validated share 2 again before, and validates share 3 now." class="dg pic"><text x="4" y="17" class="t b">A copy over share 3</text><text x="74" y="34" text-anchor="end" class="t s">main</text><g><title>A copy over share 3, main: share 2 again</title><path d="M80 24h0a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h0z" class="rk was"/></g><text x="88" y="34" class="t n">share 2 again</text><text x="74" y="51" text-anchor="end" class="t s">this change</text><g><title>A copy over share 3, this change: share 3</title><path d="M80 41h164.1a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-164.1z" class="rk now"/></g><text x="254.1" y="51" class="t n">share 3</text></svg><figcaption>Method: Copies of a share file under another&#x27;s name, collected at main&#x27;s wiring and with the helper, and reversals.</figcaption></figure></div></details><details class="card"><summary><span class="lb">C</span><b>Rows of files no run collects</b><span class="chip low"><i></i>Low risk</span><span class="sx">A table run drops the row of a test file no unit run collects.</span></summary>
+<div class="two"><dl class="kv">
+<dt>Problem</dt><dd>The generator kept the row of every file the checkout had, so a file the config excludes kept its old time for good.</dd>
+<dt>Who meets it</dt><dd>A maintainer who refreshes the times table.</dd>
+<dt>What it does</dt><dd>Keeps a row only for a file npm test collects, as select-tests lists them.</dd>
+<dt>Risk</dt><dd>Low: a table run lists the test files once, a few seconds.</dd>
+<dt>Check</dt><dd>Is the select-tests list the right one for the unit jobs&#x27; files?</dd>
+</dl><figure><svg viewBox="0 0 340 70" role="img" aria-label="Before, a table run kept the row of a file vitest.config.ts excludes; now it drops it." class="dg pic"><text x="4" y="17" class="t b">Row of an excluded file</text><text x="74" y="34" text-anchor="end" class="t s">main</text><g><title>Row of an excluded file, main: kept</title><path d="M80 24h186a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-186z" class="rk was"/></g><text x="276" y="34" class="t n">kept</text><text x="74" y="51" text-anchor="end" class="t s">this change</text><g><title>Row of an excluded file, this change: dropped</title><path d="M80 41h0a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h0z" class="rk now"/></g><text x="88" y="51" class="t n">dropped</text></svg><figcaption>Method: A case red with main&#x27;s generator, and a reversal to the checkout&#x27;s file check.</figcaption></figure></div></details><details class="card"><summary><span class="lb">D</span><b>Upgrade seconds from the record</b><span class="chip low"><i></i>Low risk</span><span class="sx">The install case holds its upgrade seconds from the time since its record.</span></summary>
+<div class="two"><dl class="kv">
+<dt>Problem</dt><dd>The case accepted 10 to 19 s for a record of 15 s, so a message 4 s short passed and a runner busy for 5 s failed it.</dd>
+<dt>Who meets it</dt><dd>A maintainer whose CI runs the install cases on a busy runner.</dd>
+<dt>What it does</dt><dd>Takes the time when it writes the record and holds the figure between 15 s and 15 s plus the seconds since.</dd>
+<dt>Risk</dt><dd>Low: the case reads one more clock.</dd>
+<dt>Check</dt><dd>Does any fixed figure remain in the three upgrade-wait cases?</dd>
+</dl><figure><svg viewBox="0 0 340 70" role="img" aria-label="Before, the case took any figure from 10 to 19 s; now it takes 15 s up to 15 s plus the seconds since its record." class="dg pic"><text x="4" y="17" class="t b">Figures accepted</text><text x="74" y="34" text-anchor="end" class="t s">main</text><g><title>Figures accepted, main: 10 to 19 s</title><path d="M80 24h183a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-183z" class="rk was"/></g><text x="273" y="34" class="t n">10 to 19 s</text><text x="74" y="51" text-anchor="end" class="t s">this change</text><g><title>Figures accepted, this change: 15 s and since</title><path d="M80 41h33.4a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-33.4z" class="rk now"/></g><text x="123.4" y="51" class="t n">15 s and since</text></svg><figcaption>Method: A message 10 s too long through the duration formatter, failing the upgrade-wait cases.</figcaption></figure></div></details>
+</section><section id="decisions"><h2>6. The decisions</h2>
+<p>We made no choice here that a maintainer could have made differently.</p>
+</section><section id="fits"><h2>7. How it fits</h2>
+<div class="duo"><figure class="fg"><svg viewBox="0 0 340 292" role="img" aria-label="It builds on #1928&#x27;s split of the property tests and merges cleanly with main. #1744 changes the headless scan&#x27;s tests, held by name here; #1673 changes the generator README, and Git merges both cleanly." class="dg fit"><rect x="4" y="4" width="332" height="50" rx="8" class="bx good"/><text x="14" y="23" class="t b">#1928</text><text x="14" y="38" class="t s">five property files</text><line x1="170" y1="55" x2="170" y2="79" class="ar " marker-end="url(#ah)"/><text x="176" y="71" class="t s">builds on</text><rect x="4" y="80" width="332" height="46" rx="8" class="bx acc"/><text x="170" y="100" text-anchor="middle" class="t b">Table check</text><text x="170" y="116" text-anchor="middle" class="t s">no file over twice its share</text><line x1="84" y1="127" x2="84" y2="151" class="ar " marker-end="url(#ah)"/><line x1="256" y1="127" x2="256" y2="151" class="ar " marker-end="url(#ah)"/><text x="90" y="143" class="t s">then splits</text><text x="250" y="143" text-anchor="end" class="t s">lands with</text><rect x="4" y="152" width="160" height="50" rx="8" class="bx good"/><text x="14" y="171" class="t b">#1744</text><text x="14" y="186" class="t s">the headless scan&#x27;s tests</text><rect x="176" y="152" width="160" height="50" rx="8" class="bx good"/><text x="186" y="171" class="t b">#1673</text><text x="186" y="186" class="t s">the generator README</text><text x="4" y="222" class="t b">Trial merges with open work</text><rect x="4" y="230" width="108" height="58" rx="8" class="bx good"/><text x="12" y="247" class="t b">Trial merges</text><text x="12" y="263" class="t s">main clean</text><text x="12" y="277" class="t s">#1673 clean</text></svg></figure>
+<div><p>Git merges it with main baab0155fc23 cleanly.</p>
+<p>#1673, a draft, changes scripts/generate/README.md; Git merges its lines cleanly. #1744 changes headless-scan.test.ts, held here.</p>
+</div></div>
+</section><section id="gaps"><h2>8. What is not covered</h2>
+<ul class="lines">
+<li><b>Headless scan</b> its test file stays over the line on Linux until it is split; an open pull request changes it.</li>
+<li><b>New files</b> a new file, or one that grew, is weighed only from the next table run.</li>
+<li><b>macOS</b> never ran.</li>
+</ul>
+<details class="ev"><summary>Two limits that stay</summary>
+<p><b>Limits that stay.</b></p>
+<ul class="facts">
+<li>A file between 1.1 and 2 shares still ends its own shard; the line catches it only past 2.</li>
+<li>The workers of a runner without a core count in its name are not known; the test then fails saying so.</li>
+</ul></details>
+</section><section id="asks"><h2>9. What we ask of you</h2>
+<p>We ask no ruling.</p>
+</section><section id="evidence"><h2>10. Evidence</h2>
+<p>The description is the record: &quot;How you tested it&quot; holds the runs and the line&#x27;s figures.</p>
+<details class="ev"><summary>Runs at this head</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:16%"><col style="width:40%"><col style="width:44%"></colgroup><thead><tr><th>Where</th><th>What ran</th><th>Result</th></tr></thead><tbody><tr><td class="k">Linux x64</td><td data-l="What ran">The table check with its hold removed</td><td data-l="Result">Fails naming headless-scan.test.ts at 2.79 shares on Linux.</td></tr><tr><td class="k">Linux x64</td><td data-l="What ran">The generator&#x27;s case with main&#x27;s generator</td><td data-l="Result">Fails: the excluded file&#x27;s row is kept.</td></tr><tr><td class="k">Linux x64, reversals</td><td data-l="What ran">Each new rule, and a message 10 s too long</td><td data-l="Result">Each fails its case.</td></tr><tr><td class="k">Fork CI records</td><td data-l="What ran">688 Windows unit jobs of 43 whole runs, 16 x 3</td><td data-l="Result">A file of 2 shares or more ended after every job without one, 54 of 54.</td></tr></tbody></table></div></details>
+<details class="ev"><summary>Sources</summary><p>Issue #1888, the branch at 5e67b8ac1b3a on main baab0155fc23, a fork&#x27;s whole CI runs, the times table&#x27;s history, runs on one 16-core Linux machine, and a Git trial merge.</p></details>
+</section>
+<footer><p>A figure we could not source is left out.</p></footer>
+</main>
+</div>
+<script>
+(function () {
+  var root = document.documentElement, key = "pr-report-theme";
+  try { var saved = localStorage.getItem(key); if (saved) root.setAttribute("data-theme", saved); } catch (e) {}
+  document.getElementById("theme-toggle").addEventListener("click", function () {
+    var dark = root.getAttribute("data-theme") === "dark" || (!root.getAttribute("data-theme") && window.matchMedia("(prefers-color-scheme: dark)").matches);
+    var next = dark ? "light" : "dark"; root.setAttribute("data-theme", next);
+    try { localStorage.setItem(key, next); } catch (e) {}
+  });
+})();
+</script>
+</body>
+</html>
