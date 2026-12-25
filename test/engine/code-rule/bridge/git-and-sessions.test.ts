@@ -120,10 +120,10 @@ describe("CodeRuleBridge and Git's own writes under core.autocrlf", () => {
   });
 });
 
-/** Each blob a reading of Git's verdicts asked for so far, sorted: every `--batch` question but the branch check's trees. */
-function blobsAsked(): string[] {
+/** The blobs each `cat-file --batch` asked for so far, sorted, one list a process: the branch check's reads of trees left out. */
+function blobsAsked(): string[][] {
   const asked = batchWrites().filter(({ form, writes }) => form === "--batch" && writes[0]?.[0]?.endsWith(":./") !== true);
-  return asked.flatMap(({ writes }) => writes.flat()).sort();
+  return asked.map(({ writes }) => writes.flat().sort());
 }
 
 describe("CodeRuleBridge and Git's own writes", () => {
@@ -825,16 +825,20 @@ describe("CodeRuleBridge and Git's own writes", () => {
       checkouts.register(worktree);
     });
     await bridge.settleWorktreeWalk();
-    expect(blobsAsked()).toEqual([
+    expect(blobsAsked().flat().sort()).toEqual([
       ":2:./src/a.py", ":2:./src/new.py", ":2:./src/own.py", ":3:./src/a.py", ":3:./src/new.py", ":3:./src/own.py",
     ]);
   });
 
-  it("asks Git for no index blob of a file a shell command wrote where Git lists no unmerged entry", async () => {
+  // The file is the session's edit, so a second process then looks for the text it held before, in the index or `HEAD`.
+  it("reads the verdict of a file a shell command wrote without its index blob where Git lists no unmerged entry", async () => {
     const root = await twoBranches();
     const { bridge } = await opened(root);
     await shell(bridge, () => writeFile(join(root, "src", "a.py"), "old\nmine\n"));
-    expect(blobsAsked()).toEqual([":2:./src/a.py", ":3:./src/a.py", "HEAD:./src/a.py"]);
+    expect(blobsAsked()).toEqual([
+      [":2:./src/a.py", ":3:./src/a.py", "HEAD:./src/a.py"],
+      [":./src/a.py", "HEAD:./src/a.py"],
+    ]);
   });
 
   // Claude Code's layout: the session adds a worktree under its folder for a subagent. Git cannot vouch for a committed
