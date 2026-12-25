@@ -17,7 +17,8 @@ const ROOT = new URL("../../../", import.meta.url);
  * How many shares a file may weigh, a share being one worker's part of a run of every file the table names and the
  * checkout has (the first shard's step with it) over a unit job's shards and their workers. A file a little over one
  * share often ends its own shard, but a table run moves files across that line by the spread of CI's times alone; a
- * file over two shares ends after every other shard of its run, and that spread does not carry a file so far.
+ * file over two shares ends after every shard of its run that holds no such file, and that spread does not carry a file
+ * so far.
  */
 const MOST_SHARES = 2;
 
