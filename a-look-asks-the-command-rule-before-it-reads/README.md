@@ -1,6 +1,6 @@
 # Code rules: leave a file to a running command before reading it
 
-For the pull request of branch `JeanFrancoisGagne/a-look-asks-the-command-rule-before-it-reads`, not opened yet, head 5b2e7b364bee. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/a-look-asks-the-command-rule-before-it-reads`, not opened yet, head d93a41db1a8c. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For the pull request of branch `JeanFrancoisGagne/a-look-asks-the-command-rule-b
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 487 lines in 7 files: 118 ship, 369 are tests and text | Bot review. No high-risk path; a newly unreadable file is reported later. | Nothing. CI and 30 rounds passed on Linux and Windows. | 1 |
+| 513 lines in 7 files: 123 ship, 390 are tests and text | Bot review. No high-risk path; a newly unreadable file is reported later. | Nothing. CI and 30 rounds passed on Linux and Windows. | 1 |
 
 ## 2. Intent, and the gap
 
