@@ -1,6 +1,6 @@
 # Tests: the one-reader cases pass when a turn end comes late
 
-For [pull request #1936](https://github.com/neralabs/rerail/pull/1936), head d0f2d0cf8ea9. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/a-shared-read-is-set-up-by-its-case`, not opened yet, head 77ec71cfbff7. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For [pull request #1936](https://github.com/neralabs/rerail/pull/1936), head d0f
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 111 lines in 2 files: 0 ship, 111 are the tests it changes, 0 are other tests and text | Bot review. Tests only; no high-risk path. | Nothing. It stands alone and merges with main cleanly. | 2 |
+| 112 lines in 2 files: 0 ship, 111 are the tests it changes, 1 are other tests and text | Bot review. Tests only; no high-risk path. | Nothing. It stands alone and merges with main cleanly. | 2 |
 
 ## 2. Intent, and the gap
 
@@ -45,8 +45,8 @@ Start with `whileListing`.
 
 | Change | Check | Its limit, or why it does not hold yet |
 |---|---|---|
-| Held read | independent review | No independent review of this head yet. |
-| Held read | Windows 11: no new failure | No Windows 11 run at this head; Linux x64 only. |
+| Held read | independent review | The automated reviewer read d0f2d0cf8ea9 and asked for one comment, added at this head. |
+| Held read | Windows 11: no new failure | No Windows 11 run; our fork ran it on Windows Server 2025, 30 of 30 rounds. |
 | Held read | CI at this head | Not run on the pull request's CI yet. |
 
 </details>
@@ -65,7 +65,7 @@ It stands alone on main. #1744 also changes `attribution-scene.ts`, which Git me
 
 <details><summary><b>8. What is not covered</b>: 2 not verified, 2 limits that stay</summary>
 
-1. **Windows 11** did not run at this head.
+1. **Windows 11** did not run; Windows Server 2025 passed in our fork.
 2. **macOS** never ran.
 
 **Limits that stay**
