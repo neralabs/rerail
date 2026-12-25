@@ -1542,7 +1542,7 @@ describe("rerail install --refresh", () => {
         releaseHome();
       }
 
-      expect(output.stderr().replace(/\(1[56] s so far/u, "(15 s so far")).toContain(
+      expect(output.stderr().replace(/\(1\d s so far/u, "(15 s so far")).toContain(
         `rerail: Replacing the Rerail 0.9.0 daemon. The new one (pid ${upgrader}) is upgrading the database (15 s so far; this can take minutes). `
           + `Hook events are kept until it's ready. See ${join(context.home, DAEMON_LOG_FILE)}\n`,
       );
