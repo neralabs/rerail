@@ -49,10 +49,10 @@ export default defineConfig({
     // The setup file mutates process.env to give every test file its own catalog home. Forked
     // workers prevent that environment from racing with concurrently executing test files.
     pool: "forks",
-    // A limit says how long a stuck case or hook may hold its worker before vitest names it and goes on, not how fast
-    // one should be. A case that starts git, the built CLI, a native child or npm takes 1 to 3 s alone on Linux and up
-    // to 5 s beside its shard's other files, and 2 to 9 s on Windows in a whole run, so every system gets the same
-    // limits, well above those times. A case or a file that states its own limit keeps it.
+    // A limit says how long a stuck asynchronous case or hook may hold its worker before vitest names it and goes on,
+    // not how fast one should be. A case that starts git, the built CLI, a native child or npm can take about 1 s alone
+    // on Linux and past 5 s beside its shard's other files, and 2 to 9 s on Windows in a whole run, so every system gets
+    // the same limits, well above those times. A case or a file that states its own limit keeps it.
     testTimeout: 30_000,
     hookTimeout: 60_000,
     setupFiles: ["./test/support/setup-rerail-home.ts"],
