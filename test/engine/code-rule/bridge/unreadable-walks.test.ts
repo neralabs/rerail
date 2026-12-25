@@ -112,11 +112,13 @@ describe("CodeRuleBridge", () => {
       await bridge.openWorkspace("session-1");
       await expect(bridge.checkpoint("turn")).resolves.toEqual(expect.objectContaining({ failures: [] }));
 
-      await bridge.begin("shell-1", effectOf("Bash", { command: "python3 generate.py" }), { command: "python3 generate.py" });
+      // Left in the background: the turn's end finishes every other call of the session, and this one still runs.
+      const command = "python3 generate.py";
+      await bridge.begin("shell-1", { kind: "command", command, shell: "posix", background: true }, { command });
       await writeFile(join(root, "src", "openapi.py"), "x = 1\n".repeat(200_000));
       await expect(bridge.checkpoint("turn")).resolves.toEqual(failedWith(`src/openapi.py: ${OVERSIZE}`));
       expect(gaps).toEqual([toldGap("src/openapi.py", OVERSIZE, OVERSIZE)]);
-      await bridge.finish("shell-1");
+      await bridge.backgroundEnded("shell-1");
     });
 
     it("tells nothing new when later walks meet the same places in other orders, and says them the same way", async () => {
