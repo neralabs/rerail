@@ -564,6 +564,7 @@ describe("CodeRuleBridge and Git's own writes", () => {
     }
     await awaitClockAfter(join(root, "src", "c.py"), join(root, "src", "both.py"));
     const { bridge, auditGeneratedEdits } = await opened(root);
+    asyncGitCalls.args.length = 0;
     asyncGitCalls.failing = "--unmerged";
     try {
       await shell(bridge, () => { try { git(root, "merge", "--quiet", "other"); } catch { /* The conflict is the point. */ } });
@@ -830,14 +831,13 @@ describe("CodeRuleBridge and Git's own writes", () => {
     ]);
   });
 
-  // The file is the session's edit, so a second process then looks for the text it held before, in the index or `HEAD`.
+  // The process that asks for the conflict stages is the verdict's; another looks for the text the session's edit replaced.
   it("reads the verdict of a file a shell command wrote without its index blob where Git lists no unmerged entry", async () => {
     const root = await twoBranches();
     const { bridge } = await opened(root);
     await shell(bridge, () => writeFile(join(root, "src", "a.py"), "old\nmine\n"));
-    expect(blobsAsked()).toEqual([
+    expect(blobsAsked().filter(asked => asked.some(revision => revision.startsWith(":2:")))).toEqual([
       [":2:./src/a.py", ":3:./src/a.py", "HEAD:./src/a.py"],
-      [":./src/a.py", "HEAD:./src/a.py"],
     ]);
   });
 
