@@ -4,7 +4,8 @@ import { lstat, mkdir, mkdtemp, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { CodeRuleBridge, type SourceObservationCache } from "../../../../src/engine/code-rule/code-rule-bridge.js";
+import { CheckoutReaders } from "../../../../src/engine/code-rule/attribution/checkout-reader.js";
+import { CodeRuleBridge, type SessionReaders, type SourceObservationCache } from "../../../../src/engine/code-rule/code-rule-bridge.js";
 import { ToolCallWindows } from "../../../../src/engine/code-rule/tool-call-windows.js";
 import type { CodeRuleEditBatch } from "../../../../src/engine/code-rule/code-rule.js";
 import { readGitHead } from "../../../../src/engine/git-head-reader.js";
@@ -261,6 +262,60 @@ describe("CodeRuleBridge", () => {
       { generatedText: "x = 2\n", previousText: "x = 1\n" },
       { generatedText: "x = 2\ny = 3\n", previousText: "x = 2\n" },
     ]);
+  });
+
+  // A session's evaluator opens while its command writes a file, as another session in the folder runs a later command
+  // and a walk looks at the file. The walk began knowing the later command alone, which began after the write, so it
+  // reads the file half written. The session joins the folder before the walk is applied and brings its command, which
+  // began before the write: the file is left to the walk after.
+  it("leaves a file to a command of a session that joins the folder while a walk looks at it, though the walk began with a later command running", async () => {
+    const root = await workspace();
+    const path = join(root, "src", "a.py");
+    await writeFile(path, "x = 1\n");
+    const audited: string[] = [];
+    const audit = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => {
+      for (const edit of batch.edits) audited.push(edit.generatedText ?? "");
+      return response(batch);
+    });
+    const readers: SessionReaders = new CheckoutReaders();
+    const first = createBridge(root, auditor(audit), { readers });
+    await first.openWorkspace("session-1");
+    await first.begin("write-1", effectOf("write", { path: ["src/a.py"] }), { path: ["src/a.py"] });
+    await writeFile(path, "x = 2\n");
+    await first.finish("write-1");
+    await first.checkpoint("turn");
+    await awaitClockAfter(path);
+
+    const [opening, entered] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    const joining = createBridge(root, {
+      ...auditor(audit),
+      openWorkspace: async () => {
+        entered.resolve();
+        await opening.promise;
+      },
+    }, { readers });
+    const open = joining.openWorkspace("session-2");
+    passes.push(open);
+    await entered.promise;
+    await joining.unwatchedCall("shell-2", { effect: effectOf("Bash", undefined) });
+    await writeFile(path, "x = 2\ny");
+    await awaitClockAfter(path);
+
+    await first.begin("shell-1", effectOf("Bash", { command: "npm test" }), { command: "npm test" });
+    await first.begin("shell-3", effectOf("Bash", { command: "ls" }), { command: "ls" });
+    const look = holdDiscovery("looks", path);
+    const walked = first.finish("shell-3");
+    await look.entered;
+    opening.resolve();
+    await open;
+    look.release();
+    await walked;
+    await writeFile(path, "x = 2\ny = 3\n");
+    await joining.unwatchedResult("shell-2");
+    await joining.checkpoint("turn");
+    await first.finish("shell-1");
+    await first.checkpoint("turn");
+    expect([...new Set(audited)]).toEqual(["x = 2\n", "x = 2\ny = 3\n"]);
   });
 
   /** Each of the next `times` opens of `path` fails as Windows fails one while another program holds the file with no sharing. */

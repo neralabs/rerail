@@ -1588,12 +1588,15 @@ function passAfterBaseline(discovery: SourceDiscovery, walk: WalkStart, checkpoi
   discovery.wholeAsked = wholeAsked;
 }
 /**
- * When the earliest shell command a look leaves sources to as it is applied began: the one its readers left sources to
- * as it began (`WalkStart.commandSince`), even once the windows hold nothing of it (they keep the last
- * `MAX_FINISHED_CALLS` calls that ended, and it may have ended since); with none then, one that began later.
+ * When the earliest shell command a look leaves sources to as it is applied began: the earlier of the one its readers
+ * left sources to as it began (`WalkStart.commandSince`), even once the windows hold nothing of it (they keep the last
+ * `MAX_FINISHED_CALLS` calls that ended, and it may have ended since), and of the earliest the windows hold now. That
+ * one may have begun during the look, or before it in a session that joined the folder since (`ToolCallWindows.takeFrom`).
  */
 function commandSinceApplied(discovery: SourceDiscovery, walk: WalkStart): number | undefined {
-  return walk.commandSince ?? discovery.toolCalls.commandSince(walk.callsEnded);
+  const now = discovery.toolCalls.commandSince(walk.callsEnded);
+  if (walk.commandSince === undefined || now === undefined) return walk.commandSince ?? now;
+  return Math.min(walk.commandSince, now);
 }
 /**
  * The paths a pass left to the pass after because a shell command of the session that began by `commandSince` ran
