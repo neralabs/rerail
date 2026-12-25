@@ -121,6 +121,46 @@ describe("CodeRuleBridge", () => {
       await bridge.backgroundEnded("shell-1");
     });
 
+    // The walk leaves the file to the command unread, so what the session last met there stands until the command ends.
+    it("still says a source no walk could read, without another read, while a command that writes it runs", async () => {
+      const root = await workspace();
+      const path = join(root, "src", "held.py");
+      await writeFile(path, "x = 1\n");
+      const message = `EBUSY: resource busy or locked, open '${path}'`;
+      const held = Array.from({ length: 50 }, () => async (): Promise<void> => { throw Object.assign(new Error(message), { code: "EBUSY" }); });
+      discovery.opens.set(path, held);
+      const bridge = gapBridge(root, auditor(vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch))));
+      await bridge.openWorkspace("session-1");
+      await expect(bridge.checkpoint("turn")).resolves.toEqual(failedWith(`src/held.py: ${message}`));
+
+      const command = "python3 generate.py";
+      await bridge.begin("shell-1", { kind: "command", command, shell: "posix", background: true }, { command });
+      await writeFile(path, "x = 2\n");
+      const unused = held.length;
+      await expect(bridge.checkpoint("turn")).resolves.toEqual(failedWith(`src/held.py: ${message}`));
+      expect(held).toHaveLength(unused);
+      discovery.opens.delete(path);
+      await bridge.backgroundEnded("shell-1");
+      await expect(bridge.checkpoint("turn")).resolves.toEqual(expect.objectContaining({ failures: [] }));
+    });
+
+    it("says an unlisted file past the byte limit again at each stamp a running command gives it, until it fits", async () => {
+      const root = await workspace();
+      const path = join(root, "dump.raw");
+      await writeFile(path, "x\n".repeat(500_001));
+      const bridge = gapBridge(root, auditor(vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch))));
+      await bridge.openWorkspace("session-1");
+      await expect(bridge.checkpoint("turn")).resolves.toEqual(failedWith(`dump.raw: ${OVERSIZE}`));
+
+      const command = "python3 dump.py";
+      await bridge.begin("shell-1", { kind: "command", command, shell: "posix", background: true }, { command });
+      await writeFile(path, "x\n".repeat(500_002));
+      await expect(bridge.checkpoint("turn")).resolves.toEqual(failedWith(`dump.raw: ${OVERSIZE}`));
+      await writeFile(path, "x\n");
+      await expect(bridge.checkpoint("turn")).resolves.toEqual(expect.objectContaining({ failures: [] }));
+      await bridge.backgroundEnded("shell-1");
+    });
+
     it("tells nothing new when later walks meet the same places in other orders, and says them the same way", async () => {
       const root = await workspace();
       const folders = ["a", "b", "c"].map(name => join(root, "src", name));

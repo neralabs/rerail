@@ -272,9 +272,9 @@ describe("CodeRuleBridge", () => {
     const root = await workspace();
     const path = join(root, "src", "a.py");
     await writeFile(path, "x = 1\n");
-    const audited: string[] = [];
-    const audit = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => {
-      for (const edit of batch.edits) audited.push(edit.generatedText ?? "");
+    const audited: Array<readonly [session: string, text: string | undefined]> = [];
+    const audit = vi.fn(async (sessionId: string, batch: CodeRuleEditBatch) => {
+      for (const edit of batch.edits) audited.push([sessionId, edit.generatedText]);
       return response(batch);
     });
     const readers: SessionReaders = new CheckoutReaders();
@@ -287,6 +287,7 @@ describe("CodeRuleBridge", () => {
     await awaitClockAfter(path);
 
     const [opening, entered] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    releases.push(opening.resolve);
     const joining = createBridge(root, {
       ...auditor(audit),
       openWorkspace: async () => {
@@ -315,7 +316,7 @@ describe("CodeRuleBridge", () => {
     await joining.checkpoint("turn");
     await first.finish("shell-1");
     await first.checkpoint("turn");
-    expect([...new Set(audited)]).toEqual(["x = 2\n", "x = 2\ny = 3\n"]);
+    expect(audited).toEqual([["session-1", "x = 2\n"], ["session-1", "x = 2\ny = 3\n"]]);
   });
 
   /** Each of the next `times` opens of `path` fails as Windows fails one while another program holds the file with no sharing. */

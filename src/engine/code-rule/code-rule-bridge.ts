@@ -534,13 +534,16 @@ async function unreadFile(location: SourceLocation, info: FoundEntry): Promise<P
   return info.size > MAX_SOURCE_BYTES ? { readError: OVERSIZE_ERROR } : undefined;
 }
 /**
- * What a walk observes, unread, of a file a shell command may be writing (`LeftToCommand`): the digest the session saw,
- * or the read error of a listed file too large to be a source, which its size alone tells and a session hears of at
- * once (`recordReadError`). An unlisted file's size tells nothing alone: only its first bytes say whether it is a source
- * at all (`unreadFile`), and the pass after the command reads them.
+ * What a walk observes, unread, of a file a shell command may be writing (`LeftToCommand`): the digest or the read
+ * error the session last saw, so a place no walk could read stays one while the command runs. A listed file too large
+ * to be a source has that error by its size alone, and a session hears of it at once (`recordReadError`). An unlisted
+ * one has it only if it had it before: its first bytes say whether it is a source at all (`unreadFile`), and the pass
+ * after the command reads them. A file no longer too large loses it.
  */
 function leftUnread(location: SourceLocation, info: FoundEntry, previous: ObservedSource | undefined): Pick<Source, "digest" | "readError"> {
-  return !location.unlisted && info.size > MAX_SOURCE_BYTES ? { readError: OVERSIZE_ERROR } : knownDigest(previous);
+  const known = previous?.readError;
+  if (info.size > MAX_SOURCE_BYTES && (!location.unlisted || known === OVERSIZE_ERROR)) return { readError: OVERSIZE_ERROR };
+  return known === undefined || known === OVERSIZE_ERROR ? knownDigest(previous) : { ...knownDigest(previous), readError: known };
 }
 /** A read file that is no source text: nothing, for an unlisted binary one, else a read error. Undefined for text. */
 function nonText(location: SourceLocation, source: Buffer): Pick<Source, "readError"> | undefined {
