@@ -403,7 +403,7 @@ function gitMovedSince(kept: Kept, state: CheckoutState): boolean {
   return kept.findings.head !== state.head || kept.findings.unmerged !== state.unmerged || kept.trackedIgnored !== state.trackedIgnored;
 }
 
-const OBSERVED_FIELDS = ["language", "stamp", "digest", "readError", "modifiedAt"] as const;
+const OBSERVED_FIELDS = ["language", "stamp", "digest", "readError", "errorOfFolder", "modifiedAt"] as const;
 
 /** Whether two observations of a source say the same: a walk keeps the earlier, so sessions see no change. */
 export function sameObservation(left: ObservedSource, right: ObservedSource): boolean {
