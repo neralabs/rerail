@@ -1,6 +1,6 @@
 # Code rules: read a file Git moved once during a command
 
-For [pull request #1934](https://github.com/neralabs/rerail/pull/1934), head 0b2fcfda18fd. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/a-moved-file-is-read-once-during-a-command`, not opened yet, head de349062f71b. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For [pull request #1934](https://github.com/neralabs/rerail/pull/1934), head 0b2
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 80 lines in 3 files: 29 ship, 51 are tests and text | Bot review. No high-risk path; nothing a person sees changes. | Nothing. Our fork's CI passed at this head. | 2 |
+| 80 lines in 3 files: 29 ship, 51 are tests and text | Bot review. No high-risk path; nothing a person sees changes. | Nothing. Our fork's CI passed one comment earlier. | 2 |
 
 ## 2. Intent, and the gap
 

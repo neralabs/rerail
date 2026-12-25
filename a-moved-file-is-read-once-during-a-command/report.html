@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Pull request 1934 report</title>
+<title>Pull request report</title>
 <style>
 /* Base: the team page's tokens, type, layout, figures and tables. */
 /* Layout: a contents rail beside one reading column; every idea is a figure with a caption that says what to notice. */
@@ -320,16 +320,16 @@ td .src { display: block; font-size: 13px; color: var(--muted); margin-top: 3px;
 </nav>
 <main>
 <header class="hero" id="decision">
-  <div class="eyebrow">Decision report &middot; Rerail pull request #1934</div>
+  <div class="eyebrow">Decision report &middot; Rerail pull request, not opened yet</div>
   <h1>Code rules: read a file Git moved once during a command</h1>
   <div class="q"><div class="ql">1. The one question</div>
   <p>Should a look at the other worktrees leave a file a running command may be writing to the next look unread, not read it again?</p>
   </div>
   <p class="rec"><b>We recommend:</b> approve, once you agree that a read whose result the look then sets aside can be left out.</p>
   <div class="big">
-    <div><b class="w">80 lines</b><span>in 3 files. 29 ship, 51 are tests and text.</span></div><div><b class="w">Bot review review</b><span>No high-risk path; nothing a person sees changes.</span></div><div><b class="w">Waits on Nothing</b><span>Our fork&#x27;s CI passed at this head.</span></div><div><b class="w">2 not verified</b><span><a href="#gaps">Part 8</a> lists each.</span></div>
+    <div><b class="w">80 lines</b><span>in 3 files. 29 ship, 51 are tests and text.</span></div><div><b class="w">Bot review review</b><span>No high-risk path; nothing a person sees changes.</span></div><div><b class="w">Waits on Nothing</b><span>Our fork&#x27;s CI passed one comment earlier.</span></div><div><b class="w">2 not verified</b><span><a href="#gaps">Part 8</a> lists each.</span></div>
   </div>
-  <p class="state">Read from <a href="https://github.com/neralabs/rerail/pull/1934">GitHub</a> on 24 December 2026, at head 0b2fcfda18fd.</p>
+  <p class="state">Read from <a href="https://github.com/neralabs/rerail/tree/JeanFrancoisGagne/a-moved-file-is-read-once-during-a-command">GitHub</a> on 24 December 2026, at head de349062f71b.</p>
 </header>
 <section id="intent"><h2>2. Intent, and the gap</h2>
 <figure class="fg flat"><table class="tc it"><colgroup><col style="width:15%"><col style="width:25%"><col style="width:29%"><col style="width:31%"></colgroup><thead><tr><th>Change</th><th>Intended</th><th>Found</th><th>Now</th></tr></thead><tbody><tr><td class="k"><b>Moved files read once</b></td><td class="in" data-l="Intended">Each change is read, attributed, audited and recorded once. <span class="tagx">docs</span></td><td class="fo" data-l="Found">While a session&#x27;s shell command ran, each look at the other worktrees read every file Git had moved there again, until the command ended. <span class="tagx">laptop profiles, hooks probe</span></td><td class="now" data-l="Now"><b>Closes the gap</b> and reads each such file once, at the first look after the command, as the change was taken before.</td></tr></tbody></table>
