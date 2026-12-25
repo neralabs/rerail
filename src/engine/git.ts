@@ -2127,19 +2127,17 @@ interface AnswerHeader {
   readonly bytes: number;
   /** The length in bytes of the object's id, and so of each id in a tree: 20 for SHA-1, 32 for SHA-256. */
   readonly idBytes: number;
-  /** Whether the object is a tree: `<tree>:./` names a file where a branch holds one at the checkout's folder. */
-  readonly tree: boolean;
 }
 
 /**
  * The header `line` names: `<id> <type> <size>`, or `<question> missing` (or `ambiguous`), which has no object after
- * it. Undefined while the line has not come.
+ * it. The type is a tree's: Git answers `<tree>:./` with missing where a branch holds a file at the checkout's folder.
+ * Undefined while the line has not come.
  */
 function headerOf(line: string | undefined): AnswerHeader | undefined {
   if (line === undefined) return undefined;
-  const [, id = "", type, size] = /^([0-9a-f]{40}|[0-9a-f]{64}) ([a-z]+) ([0-9]+)$/u.exec(line) ?? [];
-  if (size === undefined) return { bytes: 0, idBytes: 0, tree: false };
-  return { bytes: Number(size) + 1, idBytes: id.length / 2, tree: type === "tree" };
+  const [, id = "", size] = /^([0-9a-f]{40}|[0-9a-f]{64}) [a-z]+ ([0-9]+)$/u.exec(line) ?? [];
+  return size === undefined ? { bytes: 0, idBytes: 0 } : { bytes: Number(size) + 1, idBytes: id.length / 2 };
 }
 
 /**
@@ -2181,7 +2179,7 @@ class TreesAsked {
     if (header === undefined || this.#length < header.bytes) return false;
     this.#header = undefined;
     const object = this.#bytes(header.bytes);
-    part[this.#answered]!.take(object.subarray(0, header.tree ? -1 : 0), header.idBytes);
+    part[this.#answered]!.take(object.subarray(0, -1), header.idBytes);
     this.#answered += 1;
     if (this.#answered === part.length) this.#next();
     return true;

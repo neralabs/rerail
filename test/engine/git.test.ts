@@ -234,7 +234,8 @@ describe("gitHeldAtTips", () => {
     const root = await repository({ "a.py": "1\n" });
     const seed = git(root, "rev-parse", "HEAD").trim();
     const file = { path: "a.py", ids: [blobId("2\n")] };
-    // `other` holds, at the checkout's folder, a file whose bytes are a tree's: one entry, `a.py` with the id asked.
+    // `other` holds a file at the checkout's folder, with a tree's bytes: one entry, `a.py` with the id asked. Git names
+    // no object for that folder there.
     const entry = Buffer.concat([Buffer.from("100644 a.py\0"), Buffer.from(file.ids[0]!, "hex")]);
     const commit = (branch: string): string => `commit refs/heads/${branch}\ncommitter Rerail <rerail@local> 0 +0000\ndata 0\nfrom ${seed}\n`;
     execFileSync("git", ["fast-import", "--quiet"], { cwd: root, input: Buffer.concat([
