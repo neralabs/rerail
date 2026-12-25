@@ -220,13 +220,18 @@ export interface SceneOptions {
    * server and native session server do; one engine service for every runtime by default.
    */
   readonly servicePerFolder?: boolean;
+  /**
+   * How long a turn end or a command result waits for the walks it asked for (the runtime's `discoveryWaitMs`): at 0 it
+   * answers once its ask is made, so a case can ask while a read it holds lists the checkout. The runtime's by default.
+   */
+  readonly discoveryWaitMs?: number;
 }
 
 /**
  * The scene: `main` with `w1`, `w2` and `w3` beside it, each holding `src/app.py` (clean), committed. Only `main` is
  * recorded and started; a worktree is adopted the first time the engine meets it (#461).
  */
-export async function scene({ recordsIn, servicePerFolder = false }: SceneOptions = {}): Promise<Scene> {
+export async function scene({ recordsIn, servicePerFolder = false, discoveryWaitMs }: SceneOptions = {}): Promise<Scene> {
   const root = await realpath(await temporaryDirectory({ started: false }));
   const databasePath = join(root, "rerail.sqlite");
   const main = join(root, "main");
@@ -276,6 +281,7 @@ export async function scene({ recordsIn, servicePerFolder = false }: SceneOption
       runtime = new RerailRuntime({
         storageRoot, databasePath, workspaceRoot: folder, embedder: testEmbedder, autostart: false,
         startGate: true, worktreeWalks: walks, suspendedSessions: suspendedSessions(folder),
+        ...(discoveryWaitMs === undefined ? {} : { discoveryWaitMs }),
       });
       runtimes.set(folder, runtime);
     }
