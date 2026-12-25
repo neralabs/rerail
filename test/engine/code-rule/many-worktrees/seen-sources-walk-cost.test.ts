@@ -419,6 +419,56 @@ describe("a walk of the other worktrees, about the files a session saw there", (
     }
   });
 
+  it("reads each file Git moved there once, after a shell command of the session that ran through its walks ends, and measures a later write from what Git wrote", { timeout: 120_000 }, async () => {
+    const session = await sessionBesideWorktree();
+    try {
+      const moved = [0, 1, 2, 3].map(index => join(session.w1, "src", `m${index}.py`));
+      for (const [index, path] of moved.entries()) await writeFile(path, `m = ${index}\n`);
+      git(session.w1, "add", "src");
+      git(session.w1, "commit", "--quiet", "-m", "base");
+      git(session.w1, "switch", "--quiet", "-c", "landed");
+      for (const [index, path] of moved.entries()) await writeFile(path, `m = ${index + 10}\n`);
+      git(session.w1, "commit", "--quiet", "-am", "landed");
+      git(session.w1, "checkout", "--quiet", "--detach", "HEAD~1");
+      await turn(session);
+      const audits = vi.spyOn(CheckoutCodeRuleRouter.prototype, "auditGeneratedEdits");
+      await commandStarts(session, "long-command");
+      git(session.w1, "checkout", "--quiet", "--detach", "landed");
+
+      const first = await askedAbout(session, moved, async () => await shellCall(session));
+      const during = await askedAbout(session, moved, async () => {
+        await shellCall(session);
+        await shellCall(session);
+      });
+      const ended = await askedAbout(session, moved, async () => {
+        await commandEnds(session, "long-command");
+        await session.bridge.settleWorktreeWalk();
+      });
+      await commandStarts(session, "write-m0");
+      await writeFile(moved[0]!, "m = 10\nprint(m)\n");
+      await commandEnds(session, "write-m0");
+      await session.bridge.settleWorktreeWalk();
+
+      const checks = audits.mock.calls.map(([, batch]) => ({
+        attributed: batch.attributed,
+        edits: batch.edits.map(({ path, previousText, generatedText }) => ({ path, previousText, generatedText })),
+      }));
+      expect({ opens: { first: first.opens, during: during.opens, ended: ended.opens }, checks }).toEqual({
+        // The command may be writing each file, so the walk after the move reads it and leaves it to a later walk, and
+        // the next two walks leave it unread: during, 0. The walk after the command ends reads each once.
+        opens: { first: 4, during: 0, ended: 4 },
+        // Git's writes are no one's edit to check; the next write, a call's that ran elsewhere, is checked as no one's,
+        // from what Git wrote.
+        checks: [{
+          attributed: { attribution: "unattributed", logReason: "unattributed" },
+          edits: [{ path: named(session, moved[0]!), previousText: "m = 10\n", generatedText: "m = 10\nprint(m)\n" }],
+        }],
+      });
+    } finally {
+      await session.runtime.dispose();
+    }
+  });
+
   it("forgets a file no rule reads once a walk no command runs through finds it gone, and asks after it no more", { timeout: 120_000 }, async () => {
     const session = await sessionBesideWorktree();
     try {
