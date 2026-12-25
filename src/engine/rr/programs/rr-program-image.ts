@@ -99,15 +99,32 @@ async function digest(store: string, copy: string | undefined, copyStoreFile: St
     left -= file.size;
     if (!file.isFile()) throw new Error("Invalid program store");
     if (left < 0) throw new ImageTooLarge("Oversized program store");
-    const target = copy === undefined ? path : await copyStoreFile(path, join(copy, name));
     hash.update(JSON.stringify([name, file.size]));
-    await hashFile(target, hash);
+    if (copy === undefined) await hashFile(path, hash);
+    else await hashCopy(path, join(copy, name), copyStoreFile, hash);
   }
   return hash.digest("hex");
 }
 
+/** A copy that failed on the worker's side, its disk full or the name in its folder: the store's own file reads whole. */
+class CopyFailed extends Error {}
+
+/** Copy one file of the store for a worker and hash the copy. A failure the store's own file shares is the store's. */
+async function hashCopy(path: string, target: string, copyStoreFile: StoreFileCopy, hash: ReturnType<typeof createHash>): Promise<void> {
+  try {
+    await hashFile(await copyStoreFile(path, target), hash);
+  } catch (error) {
+    await hashFile(path, createHash("sha256"));
+    copyFailed(error);
+  }
+}
+
 async function copyFolder(copy: string | undefined, name: string): Promise<void> {
-  if (copy !== undefined) await mkdir(join(copy, name), { recursive: true, mode: 0o700 });
+  if (copy !== undefined) await mkdir(join(copy, name), { recursive: true, mode: 0o700 }).catch(copyFailed);
+}
+
+function copyFailed(error: unknown): never {
+  throw new CopyFailed("The worker's copy of a program store failed", { cause: error });
 }
 
 async function hashFile(path: string, hash: ReturnType<typeof createHash>): Promise<void> {
@@ -193,9 +210,10 @@ async function installedFor(image: string): Promise<string | undefined> {
 }
 
 /**
- * A missing, evicted or damaged image is a cold start. Leave partial copies under the child's own cleanup. A worker
- * holds no lock, so it leaves a damaged image where it is and marks it with the digest it read (`hasImage`): the next
- * build replaces it under the home's lock, and an image published since that read keeps its place.
+ * A missing, evicted or damaged image is a cold start, and so is a copy that fails on the worker's side. Leave partial
+ * copies under the child's own cleanup. A worker holds no lock, so it leaves a damaged image where it is and marks it
+ * with the digest it read (`hasImage`): the next build replaces it under the home's lock, and an image published since
+ * that read keeps its place. A copy that fails on the worker's side marks nothing: the image is sound.
  */
 export async function restoreImage(home: string, key: string, directory: string, copyStoreFile: StoreFileCopy = copyInto): Promise<string | undefined> {
   const source = image(home, key);
@@ -210,12 +228,17 @@ export async function restoreImage(home: string, key: string, directory: string,
   return undefined;
 }
 
-/** Whether the copy of `source`'s store holds what its digest names: a walk that stops but at a removed file does not. */
+/** Whether the copy of `source`'s store holds what its digest names: a walk that stops at the store's damage does not. */
 async function copiedWhole(source: string, copy: string, copyStoreFile: StoreFileCopy, expected: string): Promise<boolean> {
   try {
     return await digest(join(source, "store"), copy, copyStoreFile) === expected;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw error;
+    if (!storeDamage(error)) throw error;
     return false;
   }
+}
+
+/** Whether a walk stopped at the store's damage: neither at a file an eviction removed nor at the worker's copy. */
+function storeDamage(error: unknown): boolean {
+  return !(error instanceof CopyFailed) && (error as NodeJS.ErrnoException).code !== "ENOENT";
 }

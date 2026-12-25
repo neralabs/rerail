@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { copyFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -111,15 +111,32 @@ it("leaves a damaged image to the next build, and keeps one published again whil
   }
 });
 
-// A copy that fails reads as damage, and the next build replaces the image; one whose file was removed is an eviction's.
-it.each<[string, number]>([["EIO", 1], ["ENOENT", 0]])("rebuilds an image a worker's copy of failed with %s only where it is not removed", async (code, builds) => {
+const failing = (code: string, unread?: (path: string) => void): StoreFileCopy => async path => {
+  unread?.(path);
+  throw Object.assign(new Error(code), { code });
+};
+
+// A store whose own file does not read is damage, which the next build replaces: a folder in the file's place fails
+// the read as a bad block would. A copy that fails on the worker's side, its disk full or the name in its folder, marks nothing.
+it.each<[string, (store: string, worker: string) => StoreFileCopy | undefined, number]>([
+  ["EIO", () => failing("EIO", path => { rmSync(path); mkdirSync(path); }), 1],
+  ["ENOSPC", () => failing("ENOSPC"), 0],
+  // A folder of the store meets a file of its name in the worker's folder, under the real copy.
+  ["EEXIST", (store, worker) => {
+    mkdirSync(join(store, "folder"));
+    mkdirSync(join(worker, "program"), { recursive: true });
+    writeFileSync(join(worker, "program", "folder"), "");
+    return undefined;
+  }, 0],
+])("rebuilds an image a worker's copy of failed with %s only where the store's own file does not read", async (_code, arrange, builds) => {
   const home = mkdtempSync(join(tmpdir(), "rr-unread-"));
   vi.spyOn(checks, "engineBuild").mockReturnValue("engine");
   const child = vi.spyOn(childProcess, "runChild").mockImplementation(preparing(home, "built"));
-  const failing: StoreFileCopy = async () => { throw Object.assign(new Error(code), { code }); };
+  const key = programKey(large)!;
   try {
-    await publish(home, programKey(large)!, { used: new Set() });
-    const copy = await restoreImage(home, programKey(large)!, join(home, "worker"), failing);
+    await publish(home, key, { used: new Set() });
+    const copyStoreFile = arrange(join(home, "rr-programs", key, "store"), join(home, "worker"));
+    const copy = await restoreImage(home, key, join(home, "worker"), copyStoreFile);
     expect([copy, await prepareLocalProgram(home, large), child.mock.calls.length]).toEqual([undefined, true, builds]);
   } finally {
     vi.restoreAllMocks();
