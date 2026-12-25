@@ -134,8 +134,8 @@ function firstShardExtraMs(jobs, before) {
 /**
  * The times file from parsed unit test jobs (`{ platform, shard, log }` with `log` from parseUnitLog) over the times it
  * replaces (`previous`, as readTimes gives them), keeping only the files `exists` says the checkout still has. Throws
- * when a platform's jobs and `previous` give no such file's time: a table without them would weigh every file of that
- * platform the same.
+ * when a platform's jobs give no such file's time, whatever `previous` holds: their logs were not understood, and the
+ * old times would be written again under the new runs' ids.
  */
 export function unitTestTimes(jobs, exists, previous = {}) {
   const platforms = [...new Set([...jobs.map((job) => job.platform), ...Object.keys(previous)])].sort();
@@ -144,7 +144,8 @@ export function unitTestTimes(jobs, exists, previous = {}) {
       const ofPlatform = jobs.filter((job) => job.platform === platform);
       const before = previous[platform] ?? { firstShardExtraMs: 0, files: {} };
       const files = fileMedians(ofPlatform, exists, before.files);
-      if (Object.keys(files).length === 0) {
+      const unread = ofPlatform.length > 0 && Object.keys(fileMedians(ofPlatform, exists, {})).length === 0;
+      if (unread || Object.keys(files).length === 0) {
         throw new Error(`the ${ofPlatform.length} ${platform} unit test jobs give no time for a test file this checkout has, in a step whose command passes vitest ${SHARD_ARGUMENT}`);
       }
       return [platform, { firstShardExtraMs: firstShardExtraMs(ofPlatform, before.firstShardExtraMs), files }];
@@ -154,7 +155,9 @@ export function unitTestTimes(jobs, exists, previous = {}) {
 
 /** The times a times file holds, as timesModule writes them. */
 export function readTimes(text) {
-  return JSON.parse(TIMES_OBJECT.exec(text)[1]);
+  const times = TIMES_OBJECT.exec(text);
+  if (times === null) throw new Error(`${OUTPUT} holds no \`export const UNIT_TEST_TIMES: TestTimes = {...};\``);
+  return JSON.parse(times[1]);
 }
 
 const callGh = (args, options) => execFileSync("gh", ["api", ...args], {

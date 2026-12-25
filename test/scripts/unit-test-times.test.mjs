@@ -251,6 +251,12 @@ describe("unit-test-times", () => {
       { platform: "win32", shard: 1, log: { files: new Map(), suiteMs: 0, extraMs: 0 } },
     ];
     expect(() => unitTestTimes(jobs, () => true)).toThrow(/win32/u);
+    const previous = { win32: { firstShardExtraMs: 0, files: { "test/a.test.ts": 5 } } };
+    expect(() => unitTestTimes(jobs, () => true, previous)).toThrow(/win32/u);
+  });
+
+  it("names the times file when it holds no table", () => {
+    expect(() => readTimes("export const TIMES = {};\n")).toThrow("test/support/shards/unit-test-times.generated.ts holds no `export const UNIT_TEST_TIMES: TestTimes = {...};`");
   });
 
   it("keeps each file's median per platform, the files the checkout has, and the extra step as test-file time", () => {

@@ -14,11 +14,10 @@ import { UNIT_TEST_TIMES } from "./unit-test-times.generated.ts";
 const ROOT = new URL("../../../", import.meta.url);
 
 /**
- * How many shares a file may weigh, a share being one worker's part of a run of every file the checkout has (the first
- * shard's step with it) over a unit job's shards and their workers. In CI's whole unit runs on a fork, a Windows file
- * of 1.1 shares or more ended its shard in 87% of jobs, and one of 2 or more ended after every other shard of its run
- * in all 57. The five runs of the table from 24 November to 21 December 2026 put no file over 1.8 shares by the spread
- * of their runs' times alone.
+ * How many shares a file may weigh, a share being one worker's part of a run of every file the table names and the
+ * checkout has (the first shard's step with it) over a unit job's shards and their workers. A file a little over one
+ * share often ends its own shard, but a table run moves files across that line by the spread of CI's times alone; a
+ * file over two shares ends after every other shard of its run, and that spread does not carry a file so far.
  */
 const MOST_SHARES = 2;
 

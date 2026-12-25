@@ -1,7 +1,17 @@
 /**
  * The two seeded properties of the whole upgrade path, `rerail migrate` (`applyMigration` with every step,
- * `UPGRADE_STEPS`), each run for one seed. The files of test/upgrade/ that run them share their seeds
- * (`seed-shares.ts`).
+ * `UPGRADE_STEPS`), each run for one seed, over a repository and a Rerail home as 0.2.x left them
+ * (`migration-state.ts`). The files of test/upgrade/ that run them share their seeds (`seed-shares.ts`).
+ *
+ * - No loss: every rule id, pack entry and setting the 0.2.x state held is, after, where a reader finds it (a file of the
+ *   repository, `.rerail/rerail.json` or `.rerail/packs.json`, a database row), or an item of the report; every item
+ *   refused says why. No file outside `.rerail` folders changes.
+ * - Ids kept: every rule file the run wrote names a rule id the state held.
+ * - Idempotence: a second run changes no bytes or rows; admitted inputs finish, while input-classified malformed
+ *   metadata or unclosed tests keep exactly configuration waiting behind the matching explicit dependency refusals.
+ * - A modelled synchronous filesystem fault, then a run: what a run without the fault leaves (`crash.ts` lists limits).
+ * - Determinism: the same state elsewhere migrates to the same files and the same report.
+ * - `rerail update`'s part (`pendingMigrations`, `migrateLibraryRulesOnRefresh`) writes no file of the repository.
  */
 import type * as Fs from "node:fs";
 import { mkdirSync } from "node:fs";
