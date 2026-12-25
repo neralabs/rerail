@@ -101,6 +101,66 @@ describe("CodeRuleBridge", () => {
       expect(gaps).toEqual([toldGap("src/openapi.py", OVERSIZE, OVERSIZE)]);
     });
 
+    // Its size alone says that no rule can check it, so the session hears at the pass that finds it, not once the command
+    // that may still be writing it ends.
+    it("says a source the session saw, once a command still running writes it past the byte limit", async () => {
+      const root = await workspace();
+      await writeFile(join(root, "src", "openapi.py"), "x = 1\n");
+      const gaps: unknown[] = [];
+      const audited = auditor(vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch)));
+      const bridge = gapBridge(root, audited, { onDiscoveryGaps: told => { gaps.push(...told); } });
+      await bridge.openWorkspace("session-1");
+      await expect(bridge.checkpoint("turn")).resolves.toEqual(expect.objectContaining({ failures: [] }));
+
+      // Left in the background: the turn's end finishes every other call of the session, and this one still runs.
+      const command = "python3 generate.py";
+      await bridge.begin("shell-1", { kind: "command", command, shell: "posix", background: true }, { command });
+      await writeFile(join(root, "src", "openapi.py"), "x = 1\n".repeat(200_000));
+      await expect(bridge.checkpoint("turn")).resolves.toEqual(failedWith(`src/openapi.py: ${OVERSIZE}`));
+      expect(gaps).toEqual([toldGap("src/openapi.py", OVERSIZE, OVERSIZE)]);
+      await bridge.backgroundEnded("shell-1");
+    });
+
+    // The walk leaves the file to the command unread, so what the session last met there stands until the command ends.
+    it("still says a source no walk could read, without another read, while a command that writes it runs", async () => {
+      const root = await workspace();
+      const path = join(root, "src", "held.py");
+      await writeFile(path, "x = 1\n");
+      const message = `EBUSY: resource busy or locked, open '${path}'`;
+      const held = Array.from({ length: 50 }, () => async (): Promise<void> => { throw Object.assign(new Error(message), { code: "EBUSY" }); });
+      discovery.opens.set(path, held);
+      const bridge = gapBridge(root, auditor(vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch))));
+      await bridge.openWorkspace("session-1");
+      await expect(bridge.checkpoint("turn")).resolves.toEqual(failedWith(`src/held.py: ${message}`));
+
+      const command = "python3 generate.py";
+      await bridge.begin("shell-1", { kind: "command", command, shell: "posix", background: true }, { command });
+      await writeFile(path, "x = 2\n");
+      const unused = held.length;
+      await expect(bridge.checkpoint("turn")).resolves.toEqual(failedWith(`src/held.py: ${message}`));
+      expect(held).toHaveLength(unused);
+      discovery.opens.delete(path);
+      await bridge.backgroundEnded("shell-1");
+      await expect(bridge.checkpoint("turn")).resolves.toEqual(expect.objectContaining({ failures: [] }));
+    });
+
+    it("says an unlisted file past the byte limit again at each stamp a running command gives it, until it fits", async () => {
+      const root = await workspace();
+      const path = join(root, "dump.raw");
+      await writeFile(path, "x\n".repeat(500_001));
+      const bridge = gapBridge(root, auditor(vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => response(batch))));
+      await bridge.openWorkspace("session-1");
+      await expect(bridge.checkpoint("turn")).resolves.toEqual(failedWith(`dump.raw: ${OVERSIZE}`));
+
+      const command = "python3 dump.py";
+      await bridge.begin("shell-1", { kind: "command", command, shell: "posix", background: true }, { command });
+      await writeFile(path, "x\n".repeat(500_002));
+      await expect(bridge.checkpoint("turn")).resolves.toEqual(failedWith(`dump.raw: ${OVERSIZE}`));
+      await writeFile(path, "x\n");
+      await expect(bridge.checkpoint("turn")).resolves.toEqual(expect.objectContaining({ failures: [] }));
+      await bridge.backgroundEnded("shell-1");
+    });
+
     it("tells nothing new when later walks meet the same places in other orders, and says them the same way", async () => {
       const root = await workspace();
       const folders = ["a", "b", "c"].map(name => join(root, "src", name));

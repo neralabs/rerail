@@ -1,0 +1,1 @@
+While a session's shell command ran, Rerail read again, at every tool call and turn there, each file in that session's folder changed since the command began, on the thread that answers hooks. A check that begins while the command runs now leaves those files unread, and the first check after the command reads each once.
