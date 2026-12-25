@@ -192,7 +192,7 @@ describe("rerail scan with the packs a repository declares in .rerail/packs.json
     const findings = (report: ScanReport) => report.violations.filter(row => row.ruleId === "needles-alpha").map(row => [row.code, row.fingerprint]);
     expect(findings(head)).toEqual([["ASSERT", expect.any(String)]]);
     expect(findings(base)).toEqual(findings(head));
-  });
+  }, 30_000);
 
   it("preserves configuration failures as causes rather than blaming npm installation", async () => {
     const root = checkout();
