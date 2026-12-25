@@ -11,7 +11,7 @@ import { WorktreeWalks } from "../../../../src/engine/code-rule/worktree-walks.j
 import type { SessionCheckouts } from "../../../../src/engine/code-rule/attribution/registrations.js";
 import { effectOf } from "../../../support/engine/tool-effects.js";
 import { asyncGitCalls, discovery, listings } from "./support/bridge-mocks.js";
-import { auditor, awaitClockAfter, checkoutsAt, commitAll, createBridge, directories, git, gitReads, modifyDeleteBranches, opened, passes, registerBridgeCleanup, repositoryPath, response, shell, shellInWorktree, twoBranches, withWorktree, workingIn, workspace } from "./support/bridge-harness.js";
+import { auditor, awaitClockAfter, checkoutsAt, commitAll, createBridge, directories, git, gitReads, holdTimes, modifyDeleteBranches, opened, passes, readEnded, registerBridgeCleanup, repositoryPath, response, shell, shellInWorktree, twoBranches, withWorktree, workingIn, workspace } from "./support/bridge-harness.js";
 
 vi.mock("../../../../src/engine/git-head-reader.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGitHeadReader(await importOriginal()));
 vi.mock("../../../../src/engine/git-crlf-reader.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGitCrlfReader(await importOriginal()));
@@ -712,17 +712,22 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
   });
 
   // A file the session's command changed in a worktree, that the walk read and something then put back to HEAD's text
-  // before the session takes the walk (`git checkout -- <file>`), is judged as the walk read it: the command's.
+  // before the session takes the walk (`git checkout -- <file>`), is judged as the walk read it: the command's. The walk
+  // looks at the file's times once more after its read; held as the command left them, they place the put-back after it.
   it("records a file the session's command changed in a worktree before its first walk, put back to HEAD's text between the walk's read and its take", async () => {
     const { bridge, auditGeneratedEdits, worktree, named } = await worktreeAddedLater();
     const file = join(worktree, "src", "a.py");
-    asyncGitCalls.before = args => {
-      if (!args.includes(worktree) || !args.includes("cat-file")) return;
-      asyncGitCalls.before = undefined;
-      writeFileSync(file, "old\nviolation\n");
-    };
-    await shellInWorktree(bridge, () => writeFile(file, "old\nviolation\nmine\n"), worktree);
-    expect({ putBack: asyncGitCalls.before === undefined, edits: editPaths(auditGeneratedEdits) }).toEqual({ putBack: true, edits: expect.arrayContaining([named("src/a.py")]) });
+    let putBack = false;
+    await shellInWorktree(bridge, async () => {
+      await writeFile(file, "old\nviolation\nmine\n");
+      const written = await lstat(file);
+      void readEnded(file).then(() => {
+        holdTimes(file, written);
+        writeFileSync(file, "old\nviolation\n");
+        putBack = true;
+      });
+    }, worktree);
+    expect({ putBack, edits: editPaths(auditGeneratedEdits) }).toEqual({ putBack: true, edits: expect.arrayContaining([named("src/a.py")]) });
   });
 
   // Only a newest move of `HEAD` known to be no commit lets a first sight take the listings for Git's verdicts: a commit
