@@ -21,6 +21,8 @@ export const discovery = {
   directories: new Map<string, Array<() => Promise<void>>>(),
   /** Run before an `lstat` of the path, the first one first: a test can make a path look gone to the walk. */
   lstats: new Map<string, Array<() => Promise<void>>>(),
+  /** Run after an `lstat` of the path has what it answers, the first one first: a test can hold a walk's look at a file. */
+  looks: new Map<string, Array<() => Promise<void>>>(),
   /** Run before an `access` of the path, the first one first: a test can make a path look as Windows shows one being deleted. */
   accesses: new Map<string, Array<() => Promise<void>>>(),
   /** How many lstats, folder listings, file reads and attribute looks the walks asked for, for the tests that pin what a walk costs. */
@@ -284,7 +286,9 @@ export function mockFsPromises(actual: typeof FileSystem) {
         discovery.calls.lstat += 1;
         await discovery.lstats.get(String(args[0]))?.shift()?.();
       }
-      return standIn(String(args[0]), await actual.lstat(...args));
+      const info = await actual.lstat(...args);
+      await discovery.looks.get(String(args[0]))?.shift()?.();
+      return standIn(String(args[0]), info);
     }) as typeof actual.lstat,
     // A test can make Windows hold a folder for a moment (holdRemovals).
     rm: vi.fn(actual.rm),
@@ -360,6 +364,7 @@ export function resetBridgeMocks(): void {
   discovery.reads.clear();
   discovery.directories.clear();
   discovery.lstats.clear();
+  discovery.looks.clear();
   discovery.accesses.clear();
   discovery.calls = { lstat: 0, opendir: 0, read: 0, access: 0 };
   discovery.inNameOrder = false;
