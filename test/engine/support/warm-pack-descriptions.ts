@@ -9,7 +9,7 @@
  * folder; their own homes (`test/support/setup-rerail-home.ts`) hold the catalog's records, not the images. So a test
  * that loads a shipped pack reads it warm, under 0.2 s, wherever the shard put it, instead of the first test of a shard
  * to load the Python pack paying its cold read (about 8 s on 2 Linux cores, 37 s on a Windows runner) inside its own
- * time limit (30 s on Windows, `testTimeout`). The run pays the shipped packs' cold reads once instead: 11.7 s on a
+ * time limit (30 s, `testTimeout`). The run pays the shipped packs' cold reads once instead: 11.7 s on a
  * 4-core Linux machine.
  *
  * A pack read here is read again by its tests: what they assert is their own read, and a read that fails here only
