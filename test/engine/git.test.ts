@@ -19,7 +19,7 @@ import {
   gitHeldAtTips, gitStartEnvironment, headMovedOnlyByCommits, ProcessGit, readGitBlobIds, readGitBlobs, runGit, runGitAsync, searchGitFrom,
 } from "../../src/engine/git.js";
 import { resetGitStartCounts } from "../../src/engine/git-start.js";
-import type { GitPathProbe, GitProbe } from "../../src/engine/git.js";
+import type { BranchTip, GitPathProbe, GitProbe } from "../../src/engine/git.js";
 import { processState } from "../../src/engine/process-liveness.js";
 import { honoursNoLazyFetch, partialCloneLacks } from "../support/partial-clone.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
@@ -230,6 +230,23 @@ describe("gitHeldAtTips", () => {
     expect(await asksGit(() => gitHeldAtTips(root, tips, files, { treesAtOnce: 1 }))).toEqual(alone);
   });
 
+  it("reads a checkout's folder from its own path at each tip, and no file a branch holds there", async () => {
+    const root = await repository({ "a.py": "1\n" });
+    const seed = git(root, "rev-parse", "HEAD").trim();
+    const file = { path: "a.py", ids: [blobId("2\n")] };
+    // `other` holds, at the checkout's folder, a file whose bytes are a tree's: one entry, `a.py` with the id asked.
+    const entry = Buffer.concat([Buffer.from("100644 a.py\0"), Buffer.from(file.ids[0]!, "hex")]);
+    const commit = (branch: string): string => `commit refs/heads/${branch}\ncommitter Rerail <rerail@local> 0 +0000\ndata 0\nfrom ${seed}\n`;
+    execFileSync("git", ["fast-import", "--quiet"], { cwd: root, input: Buffer.concat([
+      Buffer.from(`${commit("other")}M 100644 inline sub\ndata ${entry.length}\n`), entry, Buffer.from("\n\n"),
+      Buffer.from(`${commit("held")}M 100644 inline sub/a.py\ndata 2\n2\n\n`),
+    ]) });
+    await mkdir(join(root, "sub"));
+    const tips = async (branch: string): Promise<BranchTip[]> => (await gitBranchTips(root)).filter(({ commit: id }) => id === git(root, "rev-parse", branch).trim());
+    expect(await gitHeldAtTips(join(root, "sub"), await tips("held"), [file])).toEqual([file]);
+    expect(await gitHeldAtTips(join(root, "sub"), await tips("other"), [file])).toEqual([]);
+  });
+
   it("takes each tree whole when Git's answers reach it a byte at a time", async () => {
     const root = await repository({ "a.py": "1\n" });
     await mkdir(join(root, "dir"));
@@ -272,6 +289,15 @@ describe("gitBranchTips and gitCommitsBetween", () => {
     git(root, "commit", "--quiet", "--allow-empty", "-m", "detached");
     const tree = git(root, "rev-parse", "HEAD^{tree}").trim();
     expect((await gitBranchTips(root)).sort((one, two) => (one.commit < two.commit ? -1 : 1))).toEqual([seed, other].sort().map(commit => ({ commit, tree })));
+  });
+
+  it("lists the tips of more branches than a megabyte of Git's output names", async () => {
+    const root = await repository({ "a.py": "1\n" });
+    const seed = (await gitHead(root))!;
+    // A line a branch of 82 bytes, the commit and its tree: 13,000 of them pass 1,048,576 bytes.
+    const lines = Array.from({ length: 13_000 }, (_, index) => `${seed} refs/remotes/origin/b${String(index).padStart(5, "0")}\n`);
+    await writeFile(join(root, ".git", "packed-refs"), `# pack-refs with: peeled fully-peeled sorted \n${lines.join("")}`);
+    expect(await gitBranchTips(root)).toEqual([{ commit: seed, tree: git(root, "rev-parse", "HEAD^{tree}").trim() }]);
   });
 
   it("lists the commits a move added, and none where Git cannot say", async () => {
