@@ -1530,7 +1530,8 @@ describe("rerail install --refresh", () => {
       const upgrader = process.ppid;
       const releaseHome = holdHomeAsDaemon(context.home);
       writeFileSync(join(context.home, LOCKS_DIR, "daemon.json"), JSON.stringify({ pid: upgrader, starting: true }));
-      writeFileSync(join(context.home, "rerail.sqlite.upgrading"), JSON.stringify({ pid: upgrader, since: Date.now() - 15_000, what: "this Rerail's schema steps (audit-attribution)" }));
+      const recorded = Date.now();
+      writeFileSync(join(context.home, "rerail.sqlite.upgrading"), JSON.stringify({ pid: upgrader, since: recorded - 15_000, what: "this Rerail's schema steps (audit-attribution)" }));
       daemonRun.replace = async () => {
         daemonRun.found = { status: "absent" };
         throw new DaemonStillStartingError("unused", upgrader);
@@ -1541,9 +1542,14 @@ describe("rerail install --refresh", () => {
       } finally {
         releaseHome();
       }
+      const waited = Math.ceil((Date.now() - recorded) / 1_000);
 
-      expect(output.stderr().replace(/\(1\d s so far/u, "(15 s so far")).toContain(
-        `rerail: Replacing the Rerail 0.9.0 daemon. The new one (pid ${upgrader}) is upgrading the database (15 s so far; this can take minutes). `
+      // The 15 s the record had, and however long a busy runner took to read it.
+      const seconds = Number(/is upgrading the database \((\d+) s so far/u.exec(output.stderr())?.[1]);
+      expect(seconds).toBeGreaterThanOrEqual(15);
+      expect(seconds).toBeLessThanOrEqual(15 + waited);
+      expect(output.stderr()).toContain(
+        `rerail: Replacing the Rerail 0.9.0 daemon. The new one (pid ${upgrader}) is upgrading the database (${seconds} s so far; this can take minutes). `
           + `Hook events are kept until it's ready. See ${join(context.home, DAEMON_LOG_FILE)}\n`,
       );
     });
