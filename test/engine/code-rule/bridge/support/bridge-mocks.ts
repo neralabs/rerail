@@ -9,7 +9,8 @@ import type * as ChildProcess from "node:child_process";
 import type { BigIntStats, Dirent, Stats } from "node:fs";
 import type * as FileSystem from "node:fs/promises";
 import { basename, dirname } from "node:path";
-import { vi } from "vitest";
+import type { Writable } from "node:stream";
+import { type MockInstance, vi } from "vitest";
 import type * as WalkReads from "../../../../../src/engine/code-rule/walk-read-buffers.js";
 import type * as CrlfReader from "../../../../../src/engine/git-crlf-reader.js";
 import type * as HeadReader from "../../../../../src/engine/git-head-reader.js";
@@ -55,6 +56,23 @@ export const asyncGitCalls = {
   /** Runs before each such Git process starts, with its arguments: what another process does to the checkout meanwhile. */
   before: undefined as ((args: readonly string[]) => void) | undefined,
 };
+
+/** The stdin of each `cat-file --batch` or `--batch-check` Rerail started without blocking, with its form, its writes counted ({@link batchWrites}). */
+const batchInputs: Array<{ readonly form: string; readonly write: MockInstance<Writable["write"]>; readonly end: MockInstance<Writable["end"]> }> = [];
+
+/**
+ * Each `cat-file --batch` or `--batch-check` Rerail started so far: the argument that names its form, and the questions
+ * of each write to its stdin, one list a write, written as text or bytes, for the tests that bound what a walk asks.
+ */
+export function batchWrites(): Array<{ readonly form: string; readonly writes: string[][] }> {
+  return batchInputs.map(({ form, write, end }) => ({
+    form,
+    writes: [...write.mock.calls, ...end.mock.calls].map(([chunk]) => chunk as unknown)
+      .map(chunk => (chunk instanceof Uint8Array ? Buffer.from(chunk).toString("utf8") : chunk))
+      .filter((chunk): chunk is string => typeof chunk === "string" && chunk !== "")
+      .map(chunk => chunk.split("\n").slice(0, -1)),
+  }));
+}
 
 /**
  * The listings of a checkout's changed files a test makes late: the next walk listing (`gitModifiedOrUntrackedPaths`, or
@@ -197,6 +215,8 @@ export function mockChildProcess(actual: typeof ChildProcess) {
     const held = heldGit.reads;
     const child = spawn(...call);
     if (heldGit.reads < held) heldGit.started?.();
+    const form = Array.isArray(call[1]) ? (call[1] as readonly string[]).find(arg => arg.startsWith("--batch")) : undefined;
+    if (form !== undefined && child.stdin !== null) batchInputs.push({ form, write: vi.spyOn(child.stdin, "write"), end: vi.spyOn(child.stdin, "end") });
     return child;
   };
   return { ...actual, spawn: spawnTold };
@@ -355,6 +375,7 @@ export function resetBridgeMocks(): void {
   heldGit.reads = 0;
   heldGit.started = undefined;
   asyncGitCalls.before = undefined;
+  batchInputs.length = 0;
   readBuffers.watching = false;
   readBuffers.seen.clear();
 }

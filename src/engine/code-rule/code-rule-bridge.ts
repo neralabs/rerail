@@ -28,6 +28,7 @@ import {
   gitHead,
   gitModifiedOrUntrackedListing,
   gitModifiedOrUntrackedPaths,
+  gitHeldAtTips,
   GitReads,
   gitUnmergedReader,
   headMovedOnlyByCommits,
@@ -6079,14 +6080,11 @@ export class CodeRuleBridge {
     if (candidates.length === 0) return [];
     const excluded = await commitsMade(git, checkout, view);
     if (excluded === undefined) return [];
-    const branches = (await git.run(signal => gitBranchTips(checkout, { signal }))).filter(tip => !excluded.includes(tip));
-    const tips = [...branches, ...this.#appliedStashes];
+    const branches = (await git.run(signal => gitBranchTips(checkout, { signal }))).filter(({ commit }) => !excluded.includes(commit));
+    const tips = [...branches, ...this.#appliedStashes.map(commit => ({ commit }))];
     if (tips.length === 0) return [];
-    const branchRevisions = candidates.flatMap(({ path }) => tips.map(tip => `${tip}:./${path}`));
-    const held = await git.run(signal => readGitBlobIds(checkout, branchRevisions, { signal }));
-    return candidates
-      .filter(({ edit, path }) => tips.some(tip => ids.get(edit.path)!.includes(held.get(`${tip}:./${path}`) ?? "")))
-      .map(({ edit }) => edit.path);
+    const files = candidates.map(({ edit, path }) => ({ edit, path, ids: ids.get(edit.path)! }));
+    return (await git.run(signal => gitHeldAtTips(checkout, tips, files, { signal }))).map(({ edit }) => edit.path);
   }
 
   #discoveredEdit(

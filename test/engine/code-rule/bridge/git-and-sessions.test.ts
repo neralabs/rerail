@@ -7,7 +7,7 @@ import { CodeRuleBridge, type SourceObservationCache } from "../../../../src/eng
 import { RepositoryClaims } from "../../../../src/engine/code-rule/attribution/claims.js";
 import type { CodeRuleEditBatch } from "../../../../src/engine/code-rule/code-rule.js";
 import { effectOf } from "../../../support/engine/tool-effects.js";
-import { asyncGitCalls, discovery } from "./support/bridge-mocks.js";
+import { asyncGitCalls, batchWrites, discovery } from "./support/bridge-mocks.js";
 import { auditor, awaitClockAfter, checkoutsAt, commitAll, createBridge, directories, git, gitReads, listsBranches, nestedCheckout, opened, passes, readsHead, registerBridgeCleanup, response, shell, twoBranches, whileVerdictsRead, workingIn, workspace } from "./support/bridge-harness.js";
 
 vi.mock("../../../../src/engine/git-head-reader.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGitHeadReader(await importOriginal()));
@@ -154,6 +154,28 @@ describe("CodeRuleBridge and Git's own writes", () => {
     expect(auditGeneratedEdits.mock.calls.map(([, batch]) => batch.edits)).toEqual([
       [{ path: "src/a.py", language: "python", previousText: "old\nviolation\n", generatedText: "old\nviolation\nmine\n" }],
     ]);
+  });
+
+  it("asks Git about restored files in writes of 1,000 questions at most, each a tree on their paths read once, among 1,002 branches", async () => {
+    const root = await twoBranches();
+    // 1,000 more branches, each main with a file of its own, so each has a tree of its own, as branches of a real
+    // repository have.
+    const seed = execFileSync("git", ["rev-parse", "main"], { cwd: root, encoding: "utf8" }).trim();
+    const commits = Array.from({ length: 1_000 }, (_, index) =>
+      `commit refs/remotes/origin/b${index}\ncommitter Rerail <rerail@local> 0 +0000\ndata 0\nfrom ${seed}\nM 100644 inline tip.txt\ndata ${String(index).length}\n${index}\n\n`);
+    execFileSync("git", ["fast-import", "--quiet"], { cwd: root, input: commits.join("") });
+    const roots = execFileSync("git", ["for-each-ref", "--format=%(tree)", "refs/heads", "refs/remotes"], { cwd: root, encoding: "utf8" }).trim().split("\n");
+    const src = ["main", "other"].map(branch => execFileSync("git", ["rev-parse", `${branch}:src`], { cwd: root, encoding: "utf8" }).trim());
+    const { bridge, auditGeneratedEdits } = await opened(root);
+    await shell(bridge, () => git(root, "checkout", "other", "--", "src/a.py", "src/new.py"));
+    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+    const calls = batchWrites();
+    expect(calls.flatMap(({ writes }) => writes).map(questions => questions.length).filter(length => length > 1_000)).toEqual([]);
+    // The branch check reads no tree but the branches' own and the two trees of src/ they name, which hold both files.
+    const trees = calls.filter(({ form, writes }) => form === "--batch" && writes[0]?.[0]?.endsWith(":./")).flatMap(({ writes }) => writes.flat());
+    const onPaths = new Set([...roots.map(tree => `${tree}:./`), ...src]);
+    expect(trees.filter((tree, at) => !onPaths.has(tree) || trees.indexOf(tree) !== at)).toEqual([]);
+    expect(trees).toEqual(expect.arrayContaining(src));
   });
 
   it("audits a file restored from a branch its own command committed it to", async () => {
@@ -731,6 +753,32 @@ describe("CodeRuleBridge and Git's own writes", () => {
     });
     await bridge.settleWorktreeWalk();
     expect(auditGeneratedEdits).not.toHaveBeenCalled();
+  });
+
+  it("audits only the file no branch holds in the first walk of a worktree the session adds and commits in, among 1,000 branches with trees of their own", async () => {
+    const root = await twoBranches();
+    // 1,000 more branches, each main with a file of its own, so each has a tree of its own; the eighth also holds the
+    // text the session then commits at src/new.py.
+    const seed = execFileSync("git", ["rev-parse", "main"], { cwd: root, encoding: "utf8" }).trim();
+    const commits = Array.from({ length: 1_000 }, (_, index) => {
+      const held = index === 7 ? "M 100644 inline src/new.py\ndata 15\nviolation\nmine\n" : "";
+      return `commit refs/heads/b${index}\ncommitter Rerail <rerail@local> 0 +0000\ndata 0\nfrom ${seed}\nM 100644 inline tip.txt\ndata ${String(index).length}\n${index}\n${held}\n`;
+    });
+    execFileSync("git", ["fast-import", "--quiet"], { cwd: root, input: commits.join("") });
+    const worktree = join(root, "wt");
+    const checkouts = workingIn();
+    const { bridge, auditGeneratedEdits } = await opened(root, checkoutsAt(root, [worktree]), { checkouts });
+    // `HEAD` there last moved by a commit, so its first walk asks about every file it holds.
+    await shell(bridge, async () => {
+      git(root, "worktree", "add", "--quiet", "-b", "mine", "wt", "other");
+      await writeFile(join(worktree, "src", "new.py"), "violation\nmine\n");
+      await writeFile(join(worktree, "src", "own.py"), "mine\n");
+      git(worktree, "add", ".");
+      git(worktree, "commit", "--quiet", "-m", "mine");
+      checkouts.register(worktree);
+    });
+    await bridge.settleWorktreeWalk();
+    expect(auditGeneratedEdits.mock.calls.flatMap(([, batch]) => batch.edits.map(edit => edit.path))).toEqual(["wt/src/own.py"]);
   });
 
   // Claude Code's layout: the session adds a worktree under its folder for a subagent. Git cannot vouch for a committed

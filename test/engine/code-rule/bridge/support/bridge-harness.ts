@@ -242,7 +242,7 @@ export function readsHead(args: readonly string[]): boolean {
 
 /** Whether a Git process lists the tips of a checkout's branches (`gitBranchTips`). */
 export function listsBranches(args: readonly string[]): boolean {
-  return args.includes("for-each-ref") && args.includes("--format=%(objectname)");
+  return args.includes("for-each-ref") && args.includes("--format=%(objectname) %(tree)");
 }
 
 /**

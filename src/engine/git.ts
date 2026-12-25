@@ -3,6 +3,7 @@ import { access, realpath, stat } from "node:fs/promises";
 import { availableParallelism, homedir } from "node:os";
 import { dirname, join, posix, resolve, win32 } from "node:path";
 import { getSystemErrorMap, promisify } from "node:util";
+import type { Writable } from "node:stream";
 import { MessageChannel, type MessagePort, receiveMessageOnPort, Worker } from "node:worker_threads";
 import { execFile, spawnSync } from "./child-process.js";
 import {
@@ -1625,10 +1626,21 @@ export async function headMovedOnlyByCommits(cwd: string, from: string | undefin
   return moves > 0 && entries.slice(0, moves).every(entry => COMMIT_SUBJECT.test(entry.slice(entry.indexOf(" ") + 1)));
 }
 
-/** The distinct commits `cwd`'s branches and remote-tracking branches point at; empty without Git or outside a repository. */
-export async function gitBranchTips(cwd: string, options: GitReadOptions = {}): Promise<string[]> {
-  const tips = await gitOutput(cwd, ["for-each-ref", "--format=%(objectname)", "refs/heads", "refs/remotes"], options.signal, "read-history");
-  return tips === undefined || tips === "" ? [] : [...new Set(tips.split("\n"))];
+/** A branch's tip ({@link gitBranchTips}): its commit, and the commit's root tree where Git listed it with the tip. */
+export interface BranchTip {
+  readonly commit: string;
+  readonly tree?: string;
+}
+
+/**
+ * The distinct commits `cwd`'s branches and remote-tracking branches point at, each with the root tree the same
+ * `for-each-ref` names for a commit (none for a ref to another object); empty without Git or outside a repository.
+ */
+export async function gitBranchTips(cwd: string, options: GitReadOptions = {}): Promise<BranchTip[]> {
+  const listed = await gitOutput(cwd, ["for-each-ref", "--format=%(objectname) %(tree)", "refs/heads", "refs/remotes"], options.signal, "read-history");
+  if (listed === undefined || listed === "") return [];
+  const tips = new Map(listed.split("\n").map(line => line.split(" ")).map(([commit = "", tree = ""]): [string, string] => [commit, tree]));
+  return [...tips].map(([commit, tree]) => (tree === "" ? { commit } : { commit, tree }));
 }
 
 /**
@@ -1922,6 +1934,291 @@ export async function readGitBlobIds(cwd: string, revisions: readonly string[], 
   return ids;
 }
 
+/** A file asked of the branches' tips ({@link gitHeldAtTips}): its path relative to the checkout, and the blob ids that count. */
+export interface FileAtTips {
+  readonly path: string;
+  readonly ids: readonly string[];
+}
+
+/**
+ * Of `files`, in their order, those one of `tips` holds at its path as one of its ids: what asking Git for each file
+ * at each tip (`<tip>:./<path>`) finds. No file is asked by name: one `git cat-file --batch` reads trees whole, each
+ * distinct root tree of the tips and then each distinct tree of a folder that leads to a file not held yet, once each,
+ * and their entries are compared with the files here ({@link heldInTrees}). Git's work is the distinct trees on the
+ * files' paths, however many files a folder holds and however many tips share a tree. A file no tree read held is
+ * not held: past the read's time limit, without Git, and once `options.signal` is aborted.
+ */
+export async function gitHeldAtTips<T extends FileAtTips>(
+  cwd: string,
+  tips: readonly BranchTip[],
+  files: readonly T[],
+  options: GitReadOptions & { treesAtOnce?: number } = {},
+): Promise<T[]> {
+  const held = new Set<FileAtTips>();
+  // `<tree>:./` names the tree at the checkout's folder, where `<tip>:./<path>` starts. A tip listed with no tree (a
+  // stash's commit, a ref to a tag) is read through itself, which Git peels to a tree as it did for that question.
+  const roots = [...new Set(tips.map(({ commit, tree }) => `${tree ?? commit}:./`))];
+  await readTrees(cwd, heldInTrees(roots, foldersOf(files), held, options.treesAtOnce ?? TREES_AT_ONCE), options);
+  return files.filter(file => held.has(file));
+}
+
+/** A folder of the files a walk asks for ({@link foldersOf}). Each name is the UTF-8 bytes Git stores, read as latin1. */
+interface Folder {
+  readonly parent: Folder | undefined;
+  /** The folders in it that lead to a file asked, by name. */
+  readonly folders: Map<string, Folder>;
+  /** Its files asked, by name. */
+  readonly files: Map<string, FileAtTips[]>;
+  /** The ids of its trees read or to be read: each is read once. */
+  readonly trees: Set<string>;
+  /** How many files asked under it, at any depth, no tree read has held yet. */
+  left: number;
+}
+
+/** The checkout's folder for `files`: each folder on their paths, with its files and the folders in it that lead to one. */
+function foldersOf(files: readonly FileAtTips[]): Folder {
+  const top = emptyFolder(undefined);
+  for (const file of files) {
+    const names = file.path.split("/").map(name => Buffer.from(name).toString("latin1"));
+    const name = names.pop()!;
+    const folder = names.reduce(folderIn, top);
+    folder.files.set(name, [...(folder.files.get(name) ?? []), file]);
+    for (let at: Folder | undefined = folder; at !== undefined; at = at.parent) at.left += 1;
+  }
+  return top;
+}
+
+/** A folder in `parent` with no file asked yet. */
+function emptyFolder(parent: Folder | undefined): Folder {
+  return { parent, folders: new Map(), files: new Map(), trees: new Set(), left: 0 };
+}
+
+/** The folder named `name` in `folder`, added empty when it has none. */
+function folderIn(folder: Folder, name: string): Folder {
+  const below = folder.folders.get(name) ?? emptyFolder(folder);
+  folder.folders.set(name, below);
+  return below;
+}
+
+/** A tree a walk reads ({@link heldInTrees}): the folder it is a tree of, and the question that names it. */
+type TreeOf = readonly [Folder, string];
+
+/**
+ * Reads `roots` a part at a time, each part walked one depth at a time from its root trees to the files before the next
+ * part is asked, so a part whose trees hold every file ends the walk. A folder's tree is read once, however many tips
+ * or folders above share it, and only while a file under that folder is not held.
+ */
+function* heldInTrees(roots: readonly string[], top: Folder, held: Set<FileAtTips>, size: number): TreeParts {
+  for (const part of inParts(roots, size)) {
+    let depth: TreeOf[] = part.map(question => [top, question]);
+    while (depth.length > 0) {
+      const below: TreeOf[] = [];
+      yield* inParts(treesToRead(depth, below, held), size);
+      depth = below;
+    }
+  }
+}
+
+/** The reads of `depth` whose folder still has a file not held, each taking its tree into `held` and `below` ({@link readFolder}). */
+function* treesToRead(depth: readonly TreeOf[], below: TreeOf[], held: Set<FileAtTips>): Generator<TreeAsk, void, unknown> {
+  for (const [folder, question] of depth) {
+    if (folder.left > 0) yield { question, take: (tree, idBytes) => readFolder(tree, idBytes, folder, below, held) };
+  }
+}
+
+/**
+ * Puts in `held` each of `folder`'s files that the tree object `tree` holds at its name with one of the file's ids, a
+ * blob's (a file's or a link's: no folder's tree or submodule's commit has one), and adds to `below` each tree it names
+ * for a folder in it that leads to a file asked.
+ */
+function readFolder(tree: Buffer, idBytes: number, folder: Folder, below: TreeOf[], held: Set<FileAtTips>): void {
+  forEachEntry(tree, idBytes, (name, entry, id) => {
+    const files = folder.files.get(name);
+    if (files !== undefined) hold(files, tree.toString("hex", id, id + idBytes), folder, held);
+    const inside = folder.folders.get(name);
+    if (inside !== undefined && isTree(tree, entry)) readLater(inside, tree.toString("hex", id, id + idBytes), below);
+  });
+}
+
+/**
+ * Calls `visit` with each entry of the tree object `tree`, `<mode> <name>\0<id>` with an id `idBytes` long: its name,
+ * its bytes read as latin1, where the entry starts and where its id starts.
+ */
+function forEachEntry(tree: Buffer, idBytes: number, visit: (name: string, entry: number, id: number) => void): void {
+  for (let entry = 0, end = tree.indexOf(0); end !== -1; entry = end + 1 + idBytes, end = tree.indexOf(0, entry)) {
+    visit(tree.toString("latin1", tree.indexOf(0x20, entry) + 1, end), entry, end + 1);
+  }
+}
+
+/**
+ * Whether the entry of `tree` at `entry` names a folder's tree, as Git reads its mode (octal, up to the space after
+ * it): a file of a folder's name is never read as a tree, however large.
+ */
+function isTree(tree: Buffer, entry: number): boolean {
+  return (Number.parseInt(tree.toString("latin1", entry, tree.indexOf(0x20, entry)), 8) & 0o170000) === 0o040000;
+}
+
+/** Puts in `held` each of `files` not held yet whose ids hold `id`, and counts it off each folder from `folder` up. */
+function hold(files: readonly FileAtTips[], id: string, folder: Folder, held: Set<FileAtTips>): void {
+  for (const file of files) {
+    if (held.has(file) || !file.ids.includes(id)) continue;
+    held.add(file);
+    for (let at: Folder | undefined = folder; at !== undefined; at = at.parent) at.left -= 1;
+  }
+}
+
+/** Adds the tree `id` of `folder` to `below`, unless it was read already. */
+function readLater(folder: Folder, id: string, below: TreeOf[]): void {
+  if (folder.trees.has(id)) return;
+  folder.trees.add(id);
+  below.push([folder, id]);
+}
+
+/** `items` in parts of `size`, in order, each made as it is asked for. */
+function* inParts<T>(items: Iterable<T>, size: number): Generator<readonly T[], void, unknown> {
+  let part: T[] = [];
+  for (const item of items) {
+    part.push(item);
+    if (part.length < size) continue;
+    yield part;
+    part = [];
+  }
+  if (part.length > 0) yield part;
+}
+
+/** A tree a walk asks for ({@link readTrees}): the question that names it, and what takes the tree once all of it came. */
+interface TreeAsk {
+  readonly question: string;
+  /** Called with the tree object and the length in bytes of the ids in it; with no entries when Git names no tree. */
+  readonly take: (tree: Buffer, idBytes: number) => void;
+}
+
+/** The trees a walk asks for, in parts of at least one: the generator gives each part once every tree of the part before was taken. */
+type TreeParts = Generator<readonly TreeAsk[], void, unknown>;
+
+/**
+ * How many trees a walk asks Git for at once ({@link readTrees}): at most 70 KB of questions, which is what a part
+ * holds, as each tree is taken as soon as all of it came.
+ */
+const TREES_AT_ONCE = 1_000;
+
+/**
+ * Asks one `git cat-file --batch` for the trees of `parts`, writing each part once Git answered the one before. Each
+ * tree is handed on once all of it came and then dropped, so what is held is one tree and one part's questions. It is
+ * one Git under one time limit, as {@link streamGit} reads: past that limit, without Git, or once `options.signal` is
+ * aborted, no tree after the last that came is taken. A question must hold no newline.
+ */
+async function readTrees(cwd: string, parts: TreeParts, options: GitReadOptions): Promise<void> {
+  const asked = new TreesAsked(parts);
+  await streamGit(cwd, ["cat-file", "--batch"], {
+    input: stdin => asked.start(stdin), onData: chunk => asked.read(chunk), signal: options.signal, question: "read-objects",
+  });
+}
+
+/** The header line of an answer of `git cat-file --batch` ({@link headerOf}). */
+interface AnswerHeader {
+  /** The bytes after the line: the object and its newline, none for `<question> missing` (or `ambiguous`). */
+  readonly bytes: number;
+  /** The length in bytes of the object's id, and so of each id in a tree: 20 for SHA-1, 32 for SHA-256. */
+  readonly idBytes: number;
+}
+
+/**
+ * The header `line` names: `<id> <type> <size>`, or `<question> missing` (or `ambiguous`), which has no object after
+ * it. Undefined while the line has not come.
+ */
+function headerOf(line: string | undefined): AnswerHeader | undefined {
+  if (line === undefined) return undefined;
+  const [, id = "", size] = /^([0-9a-f]{40}|[0-9a-f]{64}) [a-z]+ ([0-9]+)$/u.exec(line) ?? [];
+  return size === undefined ? { bytes: 0, idBytes: 0 } : { bytes: Number(size) + 1, idBytes: id.length / 2 };
+}
+
+/**
+ * {@link readTrees}' side of the conversation: the part Git is answering, how many of its questions Git answered, and
+ * the bytes Git sent that no answer took yet. Git answers each question with a header line ({@link headerOf}), then
+ * the object and a newline; a part is written only once the part before is answered.
+ */
+class TreesAsked {
+  readonly #parts: TreeParts;
+  #part: readonly TreeAsk[] | undefined;
+  #answered = 0;
+  #kept: Buffer[] = [];
+  #length = 0;
+  /** The header of the answer whose object has not all come. */
+  #header: AnswerHeader | undefined;
+  #stdin: Writable | undefined;
+
+  constructor(parts: TreeParts) {
+    this.#parts = parts;
+    this.#part = nextTreePart(parts);
+  }
+
+  /** Writes the part to be answered to a Git that just started: one started again had found no program, and printed nothing. */
+  start(stdin: Writable): void {
+    this.#stdin = stdin;
+    this.#write();
+  }
+
+  read(chunk: Buffer): void {
+    this.#kept.push(chunk);
+    this.#length += chunk.length;
+    while (this.#part !== undefined && this.#took(this.#part));
+  }
+
+  /** Takes the answer to the next question of `part` once all of it came, handing its tree on; whether it took one. */
+  #took(part: readonly TreeAsk[]): boolean {
+    this.#header ??= headerOf(this.#line());
+    const header = this.#header;
+    if (header === undefined || this.#length < header.bytes) return false;
+    this.#header = undefined;
+    const object = this.#bytes(header.bytes);
+    part[this.#answered]!.take(object.subarray(0, -1), header.idBytes);
+    this.#answered += 1;
+    if (this.#answered === part.length) this.#next();
+    return true;
+  }
+
+  /** Takes the next line of what Git sent, without its newline; undefined until all of it came. */
+  #line(): string | undefined {
+    const bytes = this.#joined();
+    const end = bytes.indexOf(0x0a);
+    return end === -1 ? undefined : this.#bytes(end + 1).toString("latin1", 0, end);
+  }
+
+  /** What Git sent that no answer took yet, as one buffer. */
+  #joined(): Buffer {
+    if (this.#kept.length > 1) this.#kept = [Buffer.concat(this.#kept, this.#length)];
+    return this.#kept[0] ?? Buffer.alloc(0);
+  }
+
+  /** Takes the first `length` bytes of what Git sent, which holds them. */
+  #bytes(length: number): Buffer {
+    const bytes = this.#joined();
+    this.#kept = length < bytes.length ? [bytes.subarray(length)] : [];
+    this.#length -= length;
+    return bytes.subarray(0, length);
+  }
+
+  /** Writes the next part, Git having answered the one before. */
+  #next(): void {
+    this.#answered = 0;
+    this.#part = nextTreePart(this.#parts);
+    this.#write();
+  }
+
+  /** Writes the part to be answered, or ends the input once none is left. A write to a Git that has exited fails unseen ({@link streamGit}). */
+  #write(): void {
+    if (this.#part === undefined) this.#stdin?.end();
+    else this.#stdin?.write(this.#part.map(({ question }) => `${question}\n`).join(""));
+  }
+}
+
+/** The next part of `parts`; undefined once there is none. */
+function nextTreePart(parts: TreeParts): readonly TreeAsk[] | undefined {
+  const next = parts.next();
+  return next.done === true ? undefined : next.value;
+}
+
 /** How long a read waits for Git's output to close once the Git it ended has exited. */
 const EXIT_DRAIN_MS = 500;
 
@@ -2057,7 +2354,8 @@ function settleWhenDone(child: GitProcess, settle: (ended: boolean) => void, { t
 
 /** What {@link streamGit} writes to Git and does with what Git prints. */
 interface GitStream extends GitReadOptions {
-  readonly input: string;
+  /** Written to Git's stdin, which is then closed; or what writes to it, and closes it, once Git has started. */
+  readonly input: string | ((stdin: Writable) => void);
   readonly onData: (chunk: Buffer) => void;
   /** `DEFAULT_TIMEOUT_MS` by default. */
   readonly timeout?: number;
@@ -2080,7 +2378,8 @@ async function streamGit(cwd: string, args: readonly string[], stream: GitStream
     settleWhenDone(child, () => settle(), limits);
     // Git exits before reading every line when it cannot start in `cwd`; what it answered before that is kept.
     child.stdin.on("error", () => undefined);
-    child.stdin.end(stream.input);
+    if (typeof stream.input === "string") child.stdin.end(stream.input);
+    else stream.input(child.stdin);
     await Promise.all([promise, exited(child)]);
     return { answer: undefined, missing: missing() };
   });
