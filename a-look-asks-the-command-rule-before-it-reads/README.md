@@ -1,6 +1,6 @@
 # Code rules: leave a file to a running command before reading it
 
-For [pull request #1944](https://github.com/neralabs/rerail/pull/1944), head 0876cc9b480d. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/a-look-asks-the-command-rule-before-it-reads`, not opened yet, head 5b2e7b364bee. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For [pull request #1944](https://github.com/neralabs/rerail/pull/1944), head 087
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 443 lines in 7 files: 115 ship, 328 are tests and text | Bot review. No high-risk path; one unread file is reported later. | Nothing. CI and 30 rounds passed on Linux and Windows. | 1 |
+| 487 lines in 7 files: 118 ship, 369 are tests and text | Bot review. No high-risk path; a newly unreadable file is reported later. | Nothing. CI and 30 rounds passed on Linux and Windows. | 1 |
 
 ## 2. Intent, and the gap
 
@@ -44,7 +44,7 @@ Start with `leftToCommand`.
 
 | Change | Check | It holds with this limit |
 |---|---|---|
-| rule first | Windows 11: no new failure | A file no language lists that is too large to read is reported after the command, not during it. |
+| rule first | Windows 11: no new failure | A file that becomes unreadable while a command runs is reported after it, unless its size alone shows that. |
 
 </details>
 
@@ -68,7 +68,7 @@ It builds on main, which holds #1934. The change for #1920 edits the same rule, 
 
 **Limits that stay**
 
-- A file no language lists that is too large to read, changed while a command runs, is reported after the command.
+- A file that becomes unreadable while a command runs is reported after it, unless its size alone shows that.
 - A command that begins during a look has its files read by that look and left by its apply, as on main.
 
 </details>
