@@ -487,8 +487,8 @@ describe("a walk of the other worktrees, about the files a session saw there", (
       await session.bridge.settleWorktreeWalk();
 
       expect({ opens: { first: first.opens, ended: ended.opens }, during, checks: checks() }).toEqual({
-        // The walk after the move read each file and left it to a later walk, as the command may be writing it. Each of
-        // the next two walks read each one again, though it left it again whatever the read found: during, 8 opens.
+        // The command may be writing each file, so the walk after the move reads it and leaves it to a later walk, and
+        // the next two walks leave it unread. The walk after the command ends reads each once.
         opens: { first: 4, ended: 4 },
         // Of each file, only each walk's own lstat (`lookAt`).
         during: { ...NOTHING, promised: 8 },
@@ -648,14 +648,14 @@ describe("a pass of the session folder, about the files a session saw there", ()
         ended: after.opens,
         checks: checks(),
       }).toEqual({
-        // Each pass at a call's result while the command ran looked at each file and opened none: it leaves each to the
-        // pass after, as the command may be writing it. Reading each and leaving it whatever the read found cost 8 opens;
-        // a file no language lists had its first bytes read even so, 8 opens. A pass of the whole folder looks at a file
-        // once (`lookAt`), one of the paths notices named twice (`noticedEntry`): with no watch every pass reads whole,
-        // and with one the pass after the first reads the paths the first left (`lastPassWhole`).
+        // Each pass at a call's result while the command runs looks at each file and opens none, a file no language
+        // lists included: it leaves each to the pass after, as the command may be writing it. A pass of the whole
+        // folder looks at a file once (`lookAt`), one of the paths notices named twice (`noticedEntry`): with no watch
+        // every pass reads whole, and with one the pass after the first reads the paths the first left
+        // (`lastPassWhole`).
         during: { ...NOTHING, promised: true },
         lastPassWhole,
-        // The pass after the command read each file once; a file no language lists, its first bytes then all of it.
+        // The pass after the command reads each file once; a file no language lists, its first bytes then all of it.
         ended,
         checks: writeFromGit(session, moved[0]!),
       });
@@ -680,10 +680,10 @@ describe("a pass of the session folder, about the files a session saw there", ()
       await commandEnds(session, "long-command");
       await commandWrites(session, moved[0]!);
 
-      // The pass that met the files as the command ran left each unread, and still left it as it was applied, when the
-      // reader held nothing of the command: the pass after read what Git wrote. Taken as read there, each kept its new
-      // stamp with the digest of what the session saw before, no pass read it again, and the write was measured from
-      // that.
+      // The pass that meets the files as the command runs leaves each unread, and still leaves it as it is applied,
+      // when the reader holds nothing of the command: the pass after reads what Git wrote. A pass that took each as
+      // read there would keep its new stamp with the digest of what the session saw before, and the write would be
+      // measured from that.
       expect(checks()).toEqual(writeFromGit(session, moved[0]!));
     } finally {
       await session.runtime.dispose();
