@@ -9,12 +9,16 @@ import { requirePackFixture } from "../../../../scripts/s3/pack-fixtures.mjs";
 import { compareDeterministicStrings } from "../../../../src/engine/index.js";
 import { packRuleCaseResults } from "../../../support/engine/pack-rerail-rule.js";
 import { fixturesPath, repositoryPath } from "../../../support/oracles.js";
+import { fileShare } from "../../../support/shards/file-share.js";
 
 /** A rule's cases each start the runner's child, a few at a time: a rule with a hundred cases takes minutes on a loaded machine. */
 const TIMEOUT = 600_000;
 
 /** How many test files (`test/cli/rerail-pack/share-<n>.test.ts`) run the rerail pack's rule cases. */
 export const RERAIL_PACK_CASE_SHARES = 4;
+
+/** The share the file at `url` (its `import.meta.url`) runs, by its name, `share-<n>.test.ts` (`fileShare`). */
+export const rerailPackCaseFile = (url: string): number => fileShare(url, RERAIL_PACK_CASE_SHARES, n => `share-${n}.test.ts`);
 
 const readJson = (path: string): unknown => JSON.parse(readFileSync(path, "utf8"));
 

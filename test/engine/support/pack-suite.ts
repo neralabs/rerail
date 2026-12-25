@@ -21,6 +21,7 @@ import { describe, expect, it, test } from "vitest";
 import { z } from "zod";
 import { PACK_CHECKS, validatePack, type PackValidation } from "../../../conformance/pack-validation.js";
 import { compareDeterministicStrings } from "../../../src/engine/stable-json.js";
+import { fileShare } from "../../support/shards/file-share.js";
 
 export const PACKS = fileURLToPath(new URL("../../../packs/", import.meta.url));
 export const TIMEOUT = 4_200_000;
@@ -28,6 +29,9 @@ const FIXTURES_IN_CONFORMANCE = process.env.RERAIL_PACK_FIXTURES_IN_CONFORMANCE 
 
 /** How many test files (test/engine/catalog/packs-rerail/share-<n>.test.ts) validate the packs with `.rerail` rules. */
 export const RERAIL_PACK_FILES = 8;
+
+/** The share the file at `url` (its `import.meta.url`) validates, by its name, `share-<n>.test.ts` (`fileShare`). */
+export const rerailPackFile = (url: string): number => fileShare(url, RERAIL_PACK_FILES, n => `share-${n}.test.ts`);
 
 /** Every pack directory under packs/, by id. */
 export const packs: readonly string[] = existsSync(PACKS)
