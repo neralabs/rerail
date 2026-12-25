@@ -169,13 +169,15 @@ describe("WorktreeWalks", () => {
   // Every file of a worktree a command adds is stamped since the session opened. Git's listing, asked before the walk
   // reads the first of them, names each as holding HEAD's text, which the session's first sight leaves to its snapshot:
   // the walk keeps the text of none, but of a `.gitignore` whose rules the session keeps, which its first sight takes
-  // whatever Git says, and of a file written after the walk began, which Git cannot have judged as the walk read it.
+  // whatever Git says, of a file written after the walk began, which Git cannot have judged as the walk read it, and of
+  // one the command changed after its checkout, which the listing does not name at HEAD: its text is the session's edit.
   // The walk reads each other file once; a later walk reads that one again, as it does any file written as it read.
-  it.each<{ held: string; keepsIgnoreRules: boolean; written: string[]; kept: number }>([
+  it.each<{ held: string; keepsIgnoreRules: boolean; changed?: string; written: string[]; kept: number }>([
     { held: "no file", keepsIgnoreRules: false, written: [], kept: 0 },
     { held: "the .gitignore whose rules the session keeps", keepsIgnoreRules: true, written: [], kept: 6 },
     { held: "a file written after the walk began", keepsIgnoreRules: false, written: ["src/f0.py"], kept: 23 },
-  ])("holds the text of $held of a worktree a command adds, each file read once", async ({ keepsIgnoreRules, written, kept }) => {
+    { held: "a file the command changed after its checkout", keepsIgnoreRules: false, changed: "src/a.py", written: [], kept: 9 },
+  ])("holds the text of $held of a worktree a command adds, each file read once", async ({ keepsIgnoreRules, changed, written, kept }) => {
     const { main, checkouts } = await repository([]);
     const contents = new Map([[".gitignore", "dist/\n"], ...Array.from({ length: 8 }, (_, index): [string, string] => [`src/f${index}.py`, `def f${index}():\n    return 1\n`])]);
     for (const [name, content] of contents) await writeFile(join(main, name), content);
@@ -185,6 +187,7 @@ describe("WorktreeWalks", () => {
     const worktree = join(dirname(main), "w");
     git(main, "worktree", "add", "--quiet", "-b", "w", worktree);
     checkouts.push(worktree);
+    if (changed !== undefined) await writeFile(join(worktree, changed), "old\nmine\n");
     const names = [...contents.keys(), "src/a.py"];
     const files = names.map(name => join(worktree, name));
     // The walk begins once the filesystem clock has passed the files' stamps, so each holds what it read.
