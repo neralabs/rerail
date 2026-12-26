@@ -1,0 +1,1 @@
+When an agent adds a worktree and commits in it, the daemon no longer reads two copies of every file there from Git and holds them until its first look ends: Git's own files are judged without their contents, which only a stopped merge or a move other than a commit needs.
