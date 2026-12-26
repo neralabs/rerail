@@ -1,1 +1,0 @@
-`rerail migrate` shows what your computer's Rerail and the repository you run it in need after an update, and `rerail migrate --apply` applies your computer's part, with a backup first. Your repositories keep running as they are; `--repository-files` moves their files to the new formats once everyone who scans them runs this release.

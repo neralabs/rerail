@@ -4,6 +4,14 @@ Every notable change to this rule pack, latest first. Each release says how many
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. Below 1.0.0 a version's minor follows the Rerail line it needs (0.2.x needs Rerail 0.2 or newer), and a patch can add, change or remove rules, so read the notes before you update.
 
+## 0.3.3 (2026-12-26)
+
+541 rules, 320 of them on by default.
+
+### Fixed
+
+- `ruff-f523-string-dot-format-extra-positional-arguments` now checks `str.format()` calls inside string annotations when run standalone or in bounded packs.
+
 ## 0.3.2 (2026-12-17)
 
 541 rules, 320 of them on by default.

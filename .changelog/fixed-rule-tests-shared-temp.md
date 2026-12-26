@@ -1,1 +1,0 @@
-`rerail rules test` keeps its temporary stores and fixture folders separate for each user on Unix, so another user's private cache in a shared `/tmp` no longer prevents your rule tests from running. Existing private-directory checks remain in force.

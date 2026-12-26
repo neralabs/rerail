@@ -1,1 +1,0 @@
-Added a shared Rust rule library (`rust/testing.rerail`) to detect test-only items (`#[test]`, `#[tokio::test]`, `#[cfg(test)]`, `#[cfg(all(..., test, ...))]`), test paths, and out-of-line test modules while preserving production code such as `#[cfg(any(test, ...))]`, `#[cfg_attr(test, ...)]`, and `#[cfg(not(test))]`, and reused it in `rust/rerail-native.rerail`.
