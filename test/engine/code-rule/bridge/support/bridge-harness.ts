@@ -320,6 +320,31 @@ export async function twoBranches(): Promise<string> {
   return root;
 }
 
+/** `twoBranches` with `core.autocrlf=true`, as Git for Windows' installer sets it, its files checked out again in CRLF. */
+export async function crlfBranches(): Promise<string> {
+  const root = await twoBranches();
+  git(root, "config", "core.autocrlf", "true");
+  await rm(join(root, "src", "a.py"));
+  await rm(join(root, "src", "gone.py"));
+  git(root, "checkout", "--", ".");
+  await awaitClockAfter(join(root, "src", "a.py"), join(root, "src", "gone.py"));
+  return root;
+}
+
+/** `modifyDeleteBranches` with `src/c.py` changed on both sides, so a merge of `other` stops on two conflicts. */
+export async function conflictingBranches(): Promise<string> {
+  const root = await workspace();
+  await modifyDeleteBranches(root, true);
+  for (const side of ["other", "ours"]) {
+    git(root, "switch", "--quiet", side);
+    await writeFile(join(root, "src", "c.py"), `${side}\n`);
+    git(root, "add", "src/c.py");
+    git(root, "commit", "--quiet", "-m", side);
+  }
+  await awaitClockAfter(join(root, "src", "c.py"), join(root, "src", "both.py"));
+  return root;
+}
+
 /**
  * A bridge opened on `root` with its baseline taken, and its auditor's calls. `checkouts` are the checkouts the session
  * works in, whose walk it takes part in.
