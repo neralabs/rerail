@@ -2,7 +2,7 @@
  * What the commands written in `cli.ts` itself (`version`, `status`, `manage`, `daemon stop`, `session`, `update status`,
  * `seed`) print and exit with when no daemon is running. `cli.ts` runs the CLI when imported, so each case spawns it,
  * in its own Rerail home and with a temporary checkout as the working directory: nothing here can reach the
- * caller's daemon, database or coding agents. `cli-dispatch.test.ts` covers their refusals of bad arguments.
+ * caller's daemon, database or coding agents. `test/cli/dispatch/` covers their refusals of bad arguments.
  */
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";

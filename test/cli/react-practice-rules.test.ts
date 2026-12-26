@@ -3,33 +3,25 @@
  * reviewed with: each caught case must fire the rule and each passed case must not. Each case, one file at its path,
  * runs alone through the shipped `.rerail` rule, as the product runs it. They are pack test data, not in git:
  * packs/react/upstream/react-practice/<rule id>.cases.json, from that tool-pack's archive (`npm run fixtures:pull`),
- * as a draft's `cases` holds them.
+ * as a draft's `cases` holds them. This file runs the first share of the rules, react-practice-rules-<n>.test.ts the
+ * others (test/cli/support/react-practice-rules.ts).
  */
-import { readFileSync } from "node:fs";
-import { z } from "zod";
+import { readdirSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { requirePackFixture } from "../../scripts/s3/pack-fixtures.mjs";
-import { repositoryPath } from "../support/oracles.js";
-import { packRuleCaseResults } from "../support/engine/pack-rerail-rule.js";
-
-/** A rule's cases each start the runner's child, a few at a time: a rule with many cases takes minutes on a loaded machine. */
-const TIMEOUT = 600_000;
-
-const readJson = (path: string): unknown => JSON.parse(readFileSync(path, "utf8"));
-
-const { own } = z.looseObject({ own: z.array(z.string()) }).parse(readJson(repositoryPath("packs", "react", "conformance.json")));
+import { compareDeterministicStrings } from "../../src/engine/index.js";
+import { expectCasesHold, own, REACT_PRACTICE_FILES, reactPracticeFileName, reactPracticeShare, TIMEOUT } from "./support/react-practice-rules.js";
 
 describe("react pack practice rules on their cases", () => {
   it("lists rules", () => {
     expect(own.length).toBeGreaterThan(0);
   });
 
-  it.each(own)("%s", { timeout: TIMEOUT }, async id => {
-    const cases = readJson(requirePackFixture(repositoryPath("packs", "react", "upstream", "react-practice", `${id}.cases.json`)));
-    const results = await packRuleCaseResults("react", id, cases);
-
-    expect(results.some(result => result.expected === "caught")).toBe(true);
-    expect(results.some(result => result.expected === "passed")).toBe(true);
-    expect(results.filter(result => !result.ok)).toEqual([]);
+  it("fall, each once, to the files that share them, one for each share", () => {
+    const files = readdirSync(new URL(".", import.meta.url)).filter(file => /^react-practice-rules(-\d+)?\.test\.ts$/u.test(file));
+    const named = Array.from({ length: REACT_PRACTICE_FILES }, (_, at) => reactPracticeFileName(at + 1));
+    expect(new Set(files)).toEqual(new Set(named));
+    expect(named.flatMap(file => reactPracticeShare(new URL(file, import.meta.url).href)).sort(compareDeterministicStrings)).toEqual([...own].sort(compareDeterministicStrings));
   });
+
+  it.each(reactPracticeShare(import.meta.url))("%s", { timeout: TIMEOUT }, expectCasesHold);
 });
