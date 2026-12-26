@@ -25,12 +25,15 @@ import {
   type HookInput,
   type HookOutput,
 } from "../../src/harness/hook-adapter.js";
-import { runHostHook, type HookOptions } from "../../src/harness/hook-host.js";
+import { runHostHook, unreachable, type HookOptions } from "../../src/harness/hook-host.js";
 import { HOOK_FAILURES_FILE, UNTAKEN_EVENTS_DIR } from "../../src/engine/index.js";
 import { runClaudeHook } from "../../src/hosts/claude/index.js";
 import { runCodexHook } from "../../src/hosts/codex/index.js";
 import { markCursorCloud, runCursorHook } from "../../src/hosts/cursor/index.js";
 import { hookOptions, serveText, temporaryDirectories, sessionDatabaseQuery } from "../support/hook-events.js";
+import { closeNativeTestDaemons, daemonRequests, startNativeTestDaemon } from "../support/native-daemon.js";
+import { startTestRepository } from "../support/started-repository.js";
+import { dashboardOrigin, presentedSessionNoteRules } from "../../src/presentation/index.js";
 import { fakeMachine } from "../support/platform/daemon-machine.js";
 import { gitRepository } from "../support/repository-setup.js";
 import { DEAD_PID } from "../support/processes/daemon-home.js";
@@ -595,6 +598,39 @@ describe("hook host durable state", () => {
     }
   });
 
+  it("charges no time for the Cursor session lock to the daemon's event read", async () => {
+    const cwd = await temporaryDirectory({ started: false });
+    startTestRepository(cwd);
+    vi.stubEnv("RERAIL_ENGINE_SOCKET", undefined);
+    await startNativeTestDaemon(cwd);
+    const log = vi.spyOn(process.stderr, "write");
+    const contended = Promise.withResolvers<void>();
+    lockContended.path = join(cwd, "cursor-locks", `${createHash("sha256").update("s").digest("hex")}.lock`);
+    lockContended.onContended = contended.resolve;
+    vi.useFakeTimers({ toFake: ["Date", "performance"] });
+    try {
+      const asked = vi.fn();
+      const { result: { hook } } = await daemonRequests(() => withSessionLock(cwd, "cursor", "s", async () => {
+        const hook = runCursorHook({ workspace_roots: [cwd], conversation_id: "s", hook_event_name: "sessionStart" }, { storageRoot: cwd });
+        await Promise.race([contended.promise, hook.then(() => { throw new Error("Cursor skipped the lock"); })]);
+        // Asked before the lock, so parallel hooks of one session wait for the daemon together.
+        expect(asked).toHaveBeenCalledOnce();
+        vi.advanceTimersByTime(29_000);
+        return { hook };
+      }), asked);
+      const output = await hook;
+      const rules = await presentedSessionNoteRules({ host: "cursor", sessionId: "s", cwd });
+      expect(output).toEqual({ additional_context: sessionStartNote(await dashboardOrigin(cwd), "cursor", "s", rules) });
+      expect(log.mock.calls.filter(([line]) => String(line).startsWith("rerail: hook event "))).toEqual([]);
+    } finally {
+      lockContended.path = lockContended.onContended = undefined;
+      vi.useRealTimers();
+      log.mockRestore();
+      vi.unstubAllEnvs();
+      await closeNativeTestDaemons();
+    }
+  });
+
   it("keeps a Cursor session's lock while its transcript's lines are checked, so a prompt meanwhile still turns transcript reading off", { timeout: 20_000 }, async () => {
     const root = await temporaryDirectory();
     const engine = await heldEngine(root);
@@ -996,4 +1032,10 @@ describe("a Cursor hook that finds no daemon on a Cursor cloud agent's VM, where
     expect(readdirSync(join(process.env.RERAIL_HOME!, UNTAKEN_EVENTS_DIR)).filter(name => name.endsWith(".json"))).toHaveLength(1);
     expect(existsSync(join(process.env.RERAIL_HOME!, HOOK_FAILURES_FILE))).toBe(false);
   });
+});
+
+it("reads a daemon's cut of the request it admitted as no daemon listening", () => {
+  // The code the engine link gives such a cut (`ADMISSION_CUT`).
+  const cut = Object.assign(new Error("socket hang up"), { code: "ERR_RERAIL_ADMISSION_CUT" });
+  expect(unreachable(cut)).toMatchObject({ name: "DaemonUnreachableError", message: "socket hang up", cause: cut });
 });

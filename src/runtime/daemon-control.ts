@@ -122,6 +122,42 @@ export interface DaemonState {
    * a state file an older daemon wrote: that one refuses a query value it does not know, so it is not sent one.
    */
   readsSpelling?: boolean;
+  /** The listener pair on which this daemon answers a hook's start check on the event itself. */
+  hookAddress?: string | undefined;
+}
+
+/**
+ * A changed listener pair needs the full lookup, even when another socket replaced the original at the same path.
+ * This identifies a record, not its owner. The socket's private directory and the Windows pipe proof protect access.
+ */
+export function hookAddress(
+  state: Pick<DaemonState, "url" | "kernelSocketPath" | "pid" | "startedAt" | "packageRoot">, platform: NodeJS.Platform = process.platform,
+): string | undefined {
+  try {
+    // A Windows pipe has no file to stat.
+    const socket = platform === "win32" ? undefined : statSync(state.kernelSocketPath, { bigint: true });
+    const file = socket && `${socket.dev}:${socket.ino}:${socket.ctimeNs}`;
+    return createHash("sha256").update(JSON.stringify([state.url, state.kernelSocketPath, file, state.pid, state.startedAt, state.packageRoot])).digest("hex");
+  } catch {
+    return undefined;
+  }
+}
+
+/** Older daemons and other packages still go through the normal lookup. The sender checks liveness before connecting. */
+export async function hookEventDaemon(): Promise<DaemonState | undefined> {
+  const state = await readDaemonState(join(defaultRerailHome(), DAEMON_STATE_FILE));
+  if (state?.accessToken === undefined || state.hookAddress === undefined || state.hookAddress !== hookAddress(state)) return undefined;
+  if (!await daemonUsesPackageRoot(state, PACKAGE_ROOT)) return undefined;
+  return state;
+}
+
+/**
+ * How a hook names its checkout `folder` to the daemon: `repository`, the folder's real path, and on Windows
+ * `spelling`, the folder as spelt, where the two differ.
+ */
+export function checkoutFields(folder: string, repository: string, platform: NodeJS.Platform = process.platform): { repository: string; spelling?: string } {
+  const spelling = resolve(folder);
+  return platform === "win32" && spelling !== repository ? { repository, spelling } : { repository };
 }
 
 /** Header a Rerail process, and the dashboard page, send the daemon's {@link DaemonState.accessToken} in. */
@@ -180,7 +216,7 @@ export interface EngineEndpoint {
   proofTookMs?: number;
 }
 
-function engineEndpointOf(state: Pick<DaemonState, "kernelSocketPath" | "accessToken">): EngineEndpoint {
+export function engineEndpointOf(state: Pick<DaemonState, "kernelSocketPath" | "accessToken">): EngineEndpoint {
   return state.accessToken === undefined ? { socketPath: state.kernelSocketPath } : { socketPath: state.kernelSocketPath, accessToken: state.accessToken };
 }
 

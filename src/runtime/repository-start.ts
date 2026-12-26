@@ -290,11 +290,13 @@ export function sessionNoteRules(workspace: string, databasePath = defaultRerail
  * resolves the workspace's current checkout and reads its start state. With `spelling`, the folder as a Windows host
  * spelt it, also the start or stop Rerail 0.1.4 saved under it ({@link spelledCheckout}).
  */
-export function startStateReader(database: RerailDatabase): (workspace: string, spelling?: string) => RepositoryStartState {
+export function startStateReader(database: RerailDatabase) {
   const resolveCheckout = createCheckoutResolver(database);
-  return (workspace, spelling) => {
+  return (workspace: string, spelling?: string, forHook = false): RepositoryStartState => {
     const checkout = resolveCheckout(workspace);
-    return stateOf(shownCheckoutStatus(database, spelling === undefined ? checkout : spelledCheckout(checkout, spelling)));
+    // A hook only needs the start bit, not the dashboard's check for whether someone accepted this checkout.
+    const status = forHook ? checkoutStatus : shownCheckoutStatus;
+    return stateOf(status(database, spelling === undefined ? checkout : spelledCheckout(checkout, spelling)));
   };
 }
 

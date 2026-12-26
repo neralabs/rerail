@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, unlink } from "node:fs/promises";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
@@ -23,6 +24,7 @@ import {
   engineLink,
   engineRequestBody,
   EVENTS_PATH,
+  HOOK_START_HEADER,
   ingestEngineEvent,
   ingestEngineEventAnswer,
   RECEIPTS_PATH,
@@ -244,6 +246,8 @@ type EngineServiceOptions = Omit<RerailRuntimeOptions, "workspaceRoot"> & {
    * standalone service (tests, benchmarks) omits it.
    */
   accessToken?: string;
+  /** A daemon can tell the hook whether to send its event before the hook changes any session files. */
+  hookStarted?: (workspace: string, spelling?: string) => boolean;
   /**
    * The capabilities this home's earlier daemon starts recorded (each start mints its own): a daemon of this home still
    * holding the engine pipe proves itself with its own, so a start never runs beside it (`listenBesideHeldPipe`). Used
@@ -1069,8 +1073,8 @@ const STALLED_REQUEST_MS = 1_000;
 
 /**
  * While the service closes, cuts off each connection still sending a request ({@link awaitsRequest}) once two looks
- * `STALLED_REQUEST_MS` apart find it has sent nothing between them. A hook writes its whole request at once,
- * so one still arriving has stalled, and waiting for it would hold the close with no limit: `server.close()` stops the
+ * `STALLED_REQUEST_MS` apart find it has sent nothing between them. A hook can still be preparing its first event after
+ * a start check. Until it sends the body there is no event to drain, and waiting would hold the close: `server.close()` stops the
  * check that enforces the server's request and headers timeouts. A connection that owes an answer to a request whose
  * body has arrived is never cut, whatever came in after that request: its event runs and its hook gets the whole
  * answer; a next request that stalls is cut after that answer. Idle connections are left to `server.close()`, which
@@ -1243,6 +1247,7 @@ type EngineRoute = "proof" | "event" | "receipt";
 
 /** What the engine socket's requests reach: the service's events, and the receipts hooks hand over. */
 interface EngineAnswers {
+  readonly hookStarted: EngineServiceOptions["hookStarted"];
   /**
    * Runs the event of `request`, which `incoming` carried, for the hook that sent it, and writes its answer
    * (`answerEngineEvent`): `signal` aborts once the hook stops waiting, and the answer carries its facts when the hook
@@ -1275,6 +1280,18 @@ function presentsAccess(incoming: IncomingMessage, accessToken: string | undefin
   if (accessToken === undefined) return true;
   const presented = incoming.headers[DAEMON_ACCESS_HEADER];
   return sameSecret(typeof presented === "string" ? presented : undefined, accessToken);
+}
+
+const REQUEST_READ_MS = 30_000;
+
+/** Limit the upload, including a body the service refused on its headers, never the time spent answering it. */
+function limitRequestRead(incoming: IncomingMessage): () => void {
+  const timer = setTimeout(() => {
+    if (!incoming.complete) incoming.destroy();
+  }, REQUEST_READ_MS);
+  const cancel = (): void => clearTimeout(timer);
+  incoming.once("close", cancel);
+  return cancel;
 }
 
 /** The body of `incoming`, read as JSON; refused as soon as it passes the event frame limit. */
@@ -1313,6 +1330,41 @@ function untakenTaker(options: EngineServiceOptions, route: (request: EngineRequ
 }
 
 /**
+ * Only after authentication. Answer a stopped checkout here, before either side opens a session. A 102 lets the
+ * adapter prepare the event and send it on this request. The runtime still checks for a stop while the event waits.
+ */
+function awaitsEvent(incoming: IncomingMessage, response: ServerResponse, service: EngineAnswers): boolean {
+  const header = incoming.headers[HOOK_START_HEADER];
+  if (header === undefined) return true;
+  const fields = new URLSearchParams(String(header));
+  const workspace = fields.get("repository");
+  if (!workspace || fields.get("pid") !== String(process.pid) || service.hookStarted === undefined) {
+    response.writeHead(400).end();
+    return false;
+  }
+  if (!service.hookStarted(workspace, fields.get("spelling") ?? undefined)) {
+    response.writeHead(204).end();
+    return false;
+  }
+  response.writeProcessing();
+  return true;
+}
+
+/** A hook may finish after the 102 without producing an event. Only an event has an answer to time or give up on. */
+async function preparedEvent(incoming: IncomingMessage, response: ServerResponse, cancelRead: () => void): Promise<boolean> {
+  // Only an admitted hook can wait here for its session lock. A close still cuts a stalled connection.
+  cancelRead();
+  await once(incoming, "readable");
+  if (incoming.readableLength !== 0) {
+    limitRequestRead(incoming);
+    return true;
+  }
+  incoming.resume();
+  response.writeHead(204).end();
+  return false;
+}
+
+/**
  * Runs the event a hook posted and answers with its deliveries, and the facts beside them for a hook that reads them.
  * The hook's request is watched from before its body is read, so the hook giving up at any point before its answer is
  * written counts; the runtime takes it with the event (`IngestOptions.signal`). Its answer is written as the service
@@ -1320,7 +1372,9 @@ function untakenTaker(options: EngineServiceOptions, route: (request: EngineRequ
  * The event is timed from then too (`HookEventTiming`): one that takes long, or whose hook gives up, leaves a line in
  * the service's timing log saying what it waited for.
  */
-async function answerEvent(incoming: IncomingMessage, response: ServerResponse, service: EngineAnswers): Promise<void> {
+async function answerEvent(incoming: IncomingMessage, response: ServerResponse, service: EngineAnswers, cancelRead: () => void): Promise<void> {
+  if (!awaitsEvent(incoming, response, service)) return;
+  if (incoming.headers[HOOK_START_HEADER] !== undefined && !await preparedEvent(incoming, response, cancelRead)) return;
   const signal = hookRequestSignal(response);
   const timing = service.timeHookEvent?.();
   if (timing !== undefined) signal.addEventListener("abort", () => timing.gaveUp(), { once: true });
@@ -1366,6 +1420,7 @@ async function answerEngineRequest(
   service: EngineAnswers,
   accessToken: string | undefined,
 ): Promise<void> {
+  const cancelRead = limitRequestRead(incoming);
   response.setHeader("Content-Type", "application/json");
   const route = engineRoute(incoming, accessToken);
   if (route === "proof") {
@@ -1383,7 +1438,7 @@ async function answerEngineRequest(
   }
   const answer = route === "event" ? answerEvent : answerReceipt;
   try {
-    await answer(incoming, response, service);
+    await answer(incoming, response, service, cancelRead);
   } catch (error) {
     response.writeHead(400).end(encodeEngineRefusal(error));
   }
@@ -1548,6 +1603,7 @@ export async function startEngineService(options: EngineServiceOptions): Promise
     await Promise.all([untaken.taken(), sweepIdle(routing, options, databasePath)]);
   };
   const answers: EngineAnswers = {
+    hookStarted: options.hookStarted,
     ingest: async (incoming, request, { signal, answer, waits }) => {
       // Every event hooks left before this one was sent begins its check first, in its session's queue.
       await waitingFor(waits, "left-events", () => untaken.taken());
@@ -1618,7 +1674,9 @@ export async function startEngineService(options: EngineServiceOptions): Promise
       }
     },
   };
-  server.requestTimeout = 30_000;
+  // Node's single deadline includes the gap after a 102. Limit headers here and the body in limitRequestRead.
+  server.headersTimeout = REQUEST_READ_MS;
+  server.requestTimeout = 0;
   // Never keeps the process alive. Each step of a sweep reports its own failures; a rejection that still came out of one
   // would reach Node unhandled from this timer and end the daemon, so it goes to the daemon's log.
   const idleSweep = setInterval(() => void sweepIdleSessions().catch(reportIdleSweepFailure), IDLE_SWEEP_MS);

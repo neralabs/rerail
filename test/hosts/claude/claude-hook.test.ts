@@ -3,16 +3,15 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { createServer as createHttpServer, type Server } from "node:http";
+import { createServer as createHttpServer, type IncomingMessage, type Server, ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { stubDaemonRequest } from "../../runtime/support/daemon-request.js";
 import { z } from "zod";
 import { type AdapterDelivery, codeRuleSchema, conflictNote, defaultRerailDatabasePath, type RerailEventLoop, sessionStartNote } from "../../../src/engine/index.js";
-import { RerailRuntime, SqliteSessionReader } from "../../../src/runtime/index.js";
+import { DAEMON_ACCESS_HEADER, RerailRuntime, SqliteSessionReader } from "../../../src/runtime/index.js";
 import { claudeHookOutput, handleClaudeEvent } from "../../../src/hosts/claude/claude-hook-adapter.js";
 import { runClaudeHook } from "../../../src/hosts/claude/claude-hook.js";
 import { bindSteerReceipt, type HookInput, type HookOptions } from "../../../src/harness/index.js";
@@ -25,7 +24,7 @@ import { removeFolder } from "../../support/platform/remove-folder.js";
 import { startChurn } from "../../support/processes/churn.js";
 import { denyAccess, restoreAccess } from "../../support/platform/deny-access.js";
 import { editSteer, steeredRules } from "../../support/steers.js";
-import { closeNativeTestDaemons, startNativeTestDaemon } from "../../support/native-daemon.js";
+import { closeNativeTestDaemons, daemonRequests, eventRequests, startNativeTestDaemon, UNFINISHED } from "../../support/native-daemon.js";
 import { testEngineEndpoint } from "../../support/platform/engine-endpoint.js";
 
 /**
@@ -257,6 +256,44 @@ describe("Claude Code hook with a daemon that misses its health probe", () => {
       database.close();
     }
   }
+
+  /** The daemon's own refusal of the start check as it arrives: 401 without the capability, 400 for a header it cannot read. */
+  const refusedStartCheck = (status: 400 | 401) => (incoming: IncomingMessage): void => {
+    if (incoming.headers["x-rerail-hook-start"] === undefined) return;
+    if (status === 401) delete incoming.headers[DAEMON_ACCESS_HEADER];
+    else incoming.headers["x-rerail-hook-start"] = "";
+  };
+
+  it.each([
+    { when: "the daemon record has no hookAddress", daemon: "older", first: "GET /api/presentation", answers: [200] },
+    { when: "the start check gets no 102 in time", daemon: "silent", first: "POST /events", answers: [UNFINISHED, 200] },
+    { when: "the start check gets a 401", daemon: 401, first: "POST /events", answers: [401, 200] },
+    { when: "the start check gets a 400", daemon: 400, first: "POST /events", answers: [400, 200] },
+  ] as const)("sends the event once through the ordinary lookup when $when", async ({ daemon, first, answers }) => {
+    const cwd = await temporaryDirectory({ started: false });
+    startTestRepository(cwd);
+    vi.stubEnv("RERAIL_ENGINE_SOCKET", undefined);
+    await startNativeTestDaemon(cwd);
+    const processing = vi.spyOn(ServerResponse.prototype, "writeProcessing");
+    try {
+      if (daemon === "older") await rewriteState(({ hookAddress: _address, ...state }) => state);
+      if (daemon === "silent") {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        processing.mockImplementationOnce(() => {
+          vi.advanceTimersByTime(PROBE_MS);
+          vi.useRealTimers();
+        });
+      }
+      const refuse = typeof daemon === "number" ? refusedStartCheck(daemon) : undefined;
+      const { requests, eventAnswers } = await daemonRequests(() => runClaudeHook({ cwd, session_id: "s", hook_event_name: "SessionStart", source: "startup" }), refuse);
+      expect(requests.filter(read => read !== "POST /proof")).toEqual([first, "GET /healthz", "POST /events"]);
+      expect(eventAnswers).toEqual(answers);
+      expect(eventIds().filter(id => id === "s:SessionStart")).toEqual(["s:SessionStart"]);
+    } finally {
+      vi.useRealTimers();
+      processing.mockRestore();
+    }
+  });
 
   // RERAIL_AUTOSTART=1 is a person's session, where the session-start hook may start a daemon; 0 starts none.
   it.each(["1", "0"])("waits for a busy daemon to answer as itself, then records the session (RERAIL_AUTOSTART=%s)", { timeout: 60_000 }, async autostart => {
@@ -510,15 +547,20 @@ describe("Claude Code hook with a running daemon", () => {
     startTestRepository(root);
     vi.stubEnv("RERAIL_ENGINE_SOCKET", undefined);
     await startNativeTestDaemon(root);
-    const reads = stubDaemonRequest();
-    const start = await runClaudeHook({ session_id: "noted-session", cwd: root, hook_event_name: "SessionStart", source: "startup" }, daemonHookOptions(root, { keepDatabase: false }));
-    const paths = reads.mock.calls.map(([url]) => url.pathname);
-    reads.mockRestore();
+    const options = daemonHookOptions(root, { keepDatabase: false });
+    const session = { session_id: "noted-session", cwd: root };
+    const { requests, result: start } = await daemonRequests(async () => {
+      const output = await runClaudeHook({ ...session, hook_event_name: "SessionStart", source: "startup" }, options);
+      await runClaudeHook({ ...session, hook_event_name: "UserPromptSubmit", prompt_id: "p1", prompt: "hi" }, options);
+      return output;
+    });
     // The same note the daemon's HTTP API gives, read here after the hook.
     const note = sessionStartNote(await dashboardOrigin(root), "claude-code", "noted-session", await presentedSessionNoteRules({ host: "claude-code", sessionId: "noted-session", cwd: root }));
     expect(start).toEqual({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: note } });
-    // The start check reads the presentation before the event (`hookRerailStarted`); after the answer nothing is read.
-    expect(paths.filter(path => path.startsWith("/api/"))).toEqual(["/api/presentation"]);
+    expect(requests).toEqual([...eventRequests, ...eventRequests]);
+
+    stopTestRepository(root);
+    expect(await runClaudeHook({ session_id: "stopped", cwd: root, hook_event_name: "SessionStart", source: "startup" }, options)).toEqual({});
   });
 
   // Claude Code cancels a SessionEnd hook past 1.5 s and tells the person it failed. A parent session's end waited 2 to

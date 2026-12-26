@@ -5,7 +5,7 @@ import {
   answerAutostartOff,
   DaemonUnreachableError,
   hookOffHereOutput,
-  hookRerailStarted,
+  withHookStart,
   runHostHook,
   withDaemonDeadline,
   type HookOptions,
@@ -39,12 +39,12 @@ export async function runCodexHook(input: HookInput, options: HookOptions = {}):
   const event = requiredText(input, "hook_event_name");
   const startsSession = event === "SessionStart";
   try {
-    return await hookRerailStarted("codex", workspace, options.databasePath).then(async started => {
+    return await withHookStart("codex", workspace, waiting, async (started, checked) => {
       if (!started) {
         return await hookOffHereOutput("codex", workspace, options.databasePath,
           () => startsSession && NEW_CONVERSATION_SOURCES.has(optionalText(input, "source")));
       }
-      return await runHostHook("codex", workspace, requiredText(input, "session_id"), startsSession, waiting, (runtime, storageRoot) =>
+      return await runHostHook("codex", workspace, requiredText(input, "session_id"), startsSession, checked, (runtime, storageRoot) =>
         handleCodexEvent(input, runtime, storageRoot), event);
     }).catch((error: unknown) => answerAutostartOff(error, startsSession, line => ({ systemMessage: line })));
   } catch (error) {

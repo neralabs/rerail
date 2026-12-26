@@ -1,6 +1,11 @@
 import type { Agent, ClientRequest } from "node:http";
+import { realpath } from "node:fs/promises";
 import type { AdapterDelivery, AdapterEvent } from "../../engine/adapter-contract.js";
-import { DAEMON_ACCESS_HEADER, ENGINE_ANSWER_WAIT_MS, type EngineEndpoint } from "../daemon-control.js";
+import {
+  checkoutFields, DAEMON_ACCESS_HEADER, ENGINE_ANSWER_WAIT_MS, engineEndpointOf, hookEventDaemon, recordedDaemonStatusForEvent,
+  type DaemonMachine, type DaemonState, type EngineEndpoint,
+} from "../daemon-control.js";
+import { PROBE_TIMEOUT_MS } from "./daemon-waits.js";
 import { nodeHttp } from "./http.js";
 import {
   decodeEngineRefusal,
@@ -20,6 +25,8 @@ export type { EngineRuntimeConfiguration };
 
 /** The path a hook posts its event to (`ingestEngineEvent`). */
 export const EVENTS_PATH = "/events";
+/** On a hook's first event, ask for the checkout's start state before sending the body. */
+export const HOOK_START_HEADER = "x-rerail-hook-start";
 /** The path a hook posts the receipt of a steer its answer carried to (`EngineLink.handReceipt`). */
 export const RECEIPTS_PATH = "/receipts";
 
@@ -53,6 +60,23 @@ class EngineRefusalError extends Error {
   }
 }
 
+/**
+ * The code of a request the daemon closed after it admitted it and before it answered: its close cuts an admitted request
+ * that has sent no event yet (`cutStalledRequests`), and the hook can be writing the event as the cut arrives. A daemon of
+ * the same home cannot listen until that close ends, so the hook says what it says when no daemon listens (`unreachable`).
+ */
+export const ADMISSION_CUT = "ERR_RERAIL_ADMISSION_CUT";
+
+/** Codes of a connection its far end closed. */
+// not checkout-keyed: two fixed error codes.
+const CLOSED_BY_DAEMON = new Set(["ECONNRESET", "EPIPE"]);
+
+/** The failure of an admitted request's send, with {@link ADMISSION_CUT} where the daemon closed its connection. */
+function admissionCut(error: unknown): unknown {
+  if (!(error instanceof Error) || !("code" in error) || typeof error.code !== "string" || !CLOSED_BY_DAEMON.has(error.code)) return error;
+  return Object.assign(new Error(error.message, { cause: error }), { code: ADMISSION_CUT });
+}
+
 /** Reads a refusal's code and message when the daemon sends them, or reports the status and text. */
 function failedAnswer(status: number, text: string): Error {
   const refusal = decodeEngineRefusal(text);
@@ -69,10 +93,11 @@ interface EngineAnswer {
 interface EngineCall {
   agent: Agent | false;
   headers?: Record<string, string>;
+  opened?: ReturnType<typeof postEngine> | undefined;
 }
 
-/** Posts `body` to `path` on the engine socket at `endpoint`, with its capability, as `call` says. The request is the caller's to bound. */
-function postEngine(endpoint: EngineEndpoint, { agent, headers }: EngineCall, path: string, body: string): { sent: ClientRequest; answer: Promise<EngineAnswer> } {
+/** Without a body the hook sends just the headers, then finishes this same request with its first event. */
+function postEngine(endpoint: EngineEndpoint, { agent, headers }: EngineCall, path: string, body?: string): { sent: ClientRequest; answer: Promise<EngineAnswer> } {
   const answer = Promise.withResolvers<EngineAnswer>();
   const sent = nodeHttp().request(
     {
@@ -82,7 +107,7 @@ function postEngine(endpoint: EngineEndpoint, { agent, headers }: EngineCall, pa
       agent,
       headers: {
         "content-type": "application/json",
-        "content-length": Buffer.byteLength(body),
+        ...(body === undefined ? {} : { "content-length": Buffer.byteLength(body) }),
         ...headers,
         ...(endpoint.accessToken === undefined ? {} : { [DAEMON_ACCESS_HEADER]: endpoint.accessToken }),
       },
@@ -95,8 +120,57 @@ function postEngine(endpoint: EngineEndpoint, { agent, headers }: EngineCall, pa
     },
   );
   sent.on("error", answer.reject);
-  sent.end(body);
+  if (body === undefined) sent.flushHeaders();
+  else sent.end(body);
   return { sent, answer: answer.promise };
+}
+
+interface HookRequest extends ReturnType<typeof postEngine> {
+  agent: Agent;
+  endpoint: EngineEndpoint;
+}
+
+/** The checkout travels as in a presentation query, including a mapped drive's spelling. */
+export async function hookHeader(state: Pick<DaemonState, "pid">, workspace: string, platform: NodeJS.Platform = process.platform): Promise<string> {
+  return new URLSearchParams({ pid: String(state.pid), ...checkoutFields(workspace, await realpath(workspace), platform) }).toString();
+}
+
+/**
+ * Send only the headers until the daemon says to proceed (102) or that Rerail is off (204). After a timeout or a refusal
+ * here the hook reads the start state locally, then takes the ordinary health lookup: no event has gone out. Once
+ * admitted, only the event's own answer ends the send.
+ */
+export async function openHookRequest(state: DaemonState, workspace: string, machine?: DaemonMachine): Promise<HookRequest | false | undefined> {
+  // A failed proof falls back to a local start read, not another proof for the presentation request.
+  if (await recordedDaemonStatusForEvent(state, machine) !== "alive") return undefined;
+  const endpoint = engineEndpointOf(state);
+  const { Agent: HttpAgent } = nodeHttp();
+  const agent = new HttpAgent({ keepAlive: true });
+  const headers = {
+    [HOOK_START_HEADER]: await hookHeader(state, workspace, machine?.platform), [EVENT_ANSWER_HEADER]: String(EVENT_ANSWER_WITH_UNACCEPTED_NOTE),
+  };
+  const { sent, answer } = postEngine(endpoint, { agent, headers }, EVENTS_PATH);
+  const ready = Promise.withResolvers<number>();
+  sent.once("information", info => ready.resolve(info.statusCode));
+  const timer = setTimeout(() => ready.resolve(0), PROBE_TIMEOUT_MS);
+  const status = await Promise.race([ready.promise, answer.then(result => result.status, () => 0)]);
+  clearTimeout(timer);
+  if (status === 102) return { sent, answer, agent, endpoint };
+  sent.destroy();
+  return status === 204 ? false : undefined;
+}
+
+/** Finish an empty admission without losing the adapter's answer if the daemon went away. */
+export async function finishUnusedRequest({ sent, answer, agent }: HookRequest): Promise<void> {
+  if (sent.writableEnded) return;
+  const timer = setTimeout(() => sent.destroy(new Error("Hook start check timed out")), PROBE_TIMEOUT_MS);
+  try {
+    sent.end();
+    await answer.catch(() => undefined);
+  } finally {
+    clearTimeout(timer);
+    agent.destroy();
+  }
 }
 
 /** A post to the engine socket on the link's connection. */
@@ -110,9 +184,10 @@ async function postEngineEvent(
   written?: () => void,
 ): Promise<RerailEventSuccessFrame> {
   const body = engineRequestBody(event, configuration);
-  const { sent, answer } = postEngine(endpoint, call, EVENTS_PATH, body);
-  // Once the whole body is handed to the connection.
+  const { sent, answer } = call.opened ?? postEngine(endpoint, call, EVENTS_PATH, body);
+  // Once the whole body is handed to the connection, not just the start check's headers.
   if (written !== undefined) sent.once("finish", written);
+  if (call.opened !== undefined) sent.end(body);
   sent.setTimeout(answerWaitMs(endpoint), () => sent.destroy(new Error("Kernel request timed out")));
   const { status, text } = await answer;
   if (status !== 200) throw failedAnswer(status, text);
@@ -183,11 +258,38 @@ export interface EngineLink {
   handReceipt(receipt: SteerReceipt, configuration?: EngineRuntimeConfiguration, signal?: AbortSignal): Promise<boolean>;
 }
 
-export function engineLink(endpoint: EngineEndpoint): EngineLink {
+/** Whether the daemon closed `request` before the hook sent its event on it, as its close cuts one that sent none yet. */
+function closedUnsent(request: HookRequest | undefined): boolean {
+  return request !== undefined && request.sent.destroyed && !request.sent.writableEnded;
+}
+
+/**
+ * The engine endpoint of the daemon the home records now, when it passes the checks a start check makes
+ * ({@link openHookRequest}): a daemon started since mints a new capability. `endpoint` when none does.
+ */
+async function recordedEndpoint(endpoint: EngineEndpoint): Promise<EngineEndpoint> {
+  const state = await hookEventDaemon().catch(() => undefined);
+  return state !== undefined && await recordedDaemonStatusForEvent(state) === "alive" ? engineEndpointOf(state) : endpoint;
+}
+
+export function engineLink(endpoint: EngineEndpoint, first?: HookRequest): EngineLink & { close(): void } {
   const { Agent: HttpAgent } = nodeHttp();
-  const agent = new HttpAgent({ keepAlive: true });
+  const agent = first?.agent ?? new HttpAgent({ keepAlive: true });
+  let current = endpoint;
+  let admitted = first;
   return {
-    ingest: (event, configuration, written) => ingestEngineEventAnswer(endpoint, event, configuration, agent, written),
-    handReceipt: (receipt, configuration, signal) => handEngineReceipt((path, body) => postEngine(endpoint, { agent }, path, body), receipt, configuration, signal),
+    close: () => agent.destroy(),
+    ingest: async (event, configuration, written) => {
+      // An admitted request the daemon closed carries no event: the event goes to the daemon the home records now.
+      if (closedUnsent(admitted)) {
+        admitted = undefined;
+        current = await recordedEndpoint(current);
+      }
+      if (admitted === undefined || admitted.sent.writableEnded) return await ingestEngineEventAnswer(current, event, configuration, agent, written);
+      return await postEngineEvent(current, event, configuration, { agent, opened: admitted }, written).catch((error: unknown) => {
+        throw admissionCut(error);
+      });
+    },
+    handReceipt: (receipt, configuration, signal) => handEngineReceipt((path, body) => postEngine(current, { agent }, path, body), receipt, configuration, signal),
   };
 }
