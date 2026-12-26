@@ -498,7 +498,7 @@ describe("source-scoped steers", () => {
       const database = new Database(join(store, "rerail.sqlite"), { readonly: true });
       try {
         return database.prepare<[string], { payloadJson: string; bytes: number }>(
-          "SELECT payload_json AS payloadJson, length(payload_json) + length(payload_v8) AS bytes FROM events WHERE session_id = ? AND kind = 'source-discovery-gap' ORDER BY sequence",
+          "SELECT payload_json AS payloadJson, length(payload_json) + ifnull(length(payload_v8), 0) AS bytes FROM events WHERE session_id = ? AND kind = 'source-discovery-gap' ORDER BY sequence",
         ).all(session.sessionId).map(row => ({ payload: JSON.parse(row.payloadJson) as unknown, bytes: row.bytes }));
       } finally {
         database.close();
@@ -651,7 +651,7 @@ describe("source-scoped steers", () => {
         expect(rows).toHaveLength(200);
         expect(new Set(rows.map(row => JSON.stringify(row.payload))).size).toBe(200);
         // A row holds its own place, never one before it: its size does not grow with the places before it.
-        const limit = 2 * (200 + root.length);
+        const limit = 200 + root.length;
         expect(rows.filter(row => row.bytes > limit)).toEqual([]);
         expect(rows.reduce((sum, row) => sum + row.bytes, 0)).toBeLessThan(200 * limit);
       } finally {

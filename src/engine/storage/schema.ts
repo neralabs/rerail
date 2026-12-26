@@ -459,6 +459,26 @@ export const sessions = sqliteTable(
   ],
 );
 
+/**
+ * The event kinds `events_session_kind_sequence` holds, so the other events, nearly every one a session records, write
+ * no page of it. Rule evidence also looks up prompts and calls by session and kind; they are not in this list, so those
+ * reads go without the index. SQLite takes a partial index only for a query that holds the index's condition as
+ * written, so a read that asks only for these kinds goes through `eventsOfKind`.
+ */
+export const EVENT_KINDS_READ_BY_KIND = [
+  "code-rules-pending", "events-dropped", "events-lost", "ignore-rules-changed", "ignored-edit", "rule-coverage",
+  "source-discovery-gap", "source-discovery-pending", "steering-delivered",
+] as const;
+export type EventKindReadByKind = (typeof EVENT_KINDS_READ_BY_KIND)[number];
+const KINDS_READ_BY_KIND = sql.raw(EVENT_KINDS_READ_BY_KIND.map(kind => `'${kind}'`).join(", "));
+
+// Bump the generation when the index's definition changes (columns, condition or kinds). Each new generation rebuilds
+// the index at every user's next writable open, under the write lock, in time proportional to the events table.
+// SQLite stores the comment with the index in sqlite_master.
+export const EVENT_KIND_INDEX_GENERATION = 1;
+export const EVENT_KIND_INDEX_TAG = "event-kind-index:";
+const KIND_INDEX_STAMP = sql.raw(`/* ${EVENT_KIND_INDEX_TAG}${EVENT_KIND_INDEX_GENERATION} */`);
+
 export const events = sqliteTable(
   "events",
   {
@@ -469,14 +489,24 @@ export const events = sqliteTable(
     observedAt: integer("observed_at").notNull(),
     /** Stable JSON form of the payload; `{ "encoding": "node:v8" }` when it was not JSON-representable. */
     payloadJson: text("payload_json").notNull(),
+    /** The payload's `node:v8` copy, written only when `payload_json` does not read back as the whole payload. */
     payloadV8: blob("payload_v8", { mode: "buffer" }),
   },
   table => [
     unique("events_session_event").on(table.sessionId, table.eventId),
     index("events_session_sequence").on(table.sessionId, table.sequence),
-    index("events_session_kind_sequence").on(table.sessionId, table.kind, table.sequence),
+    index("events_session_kind_sequence").on(table.sessionId, table.kind, table.sequence)
+      .where(sql`${KIND_INDEX_STAMP} ${table.kind} IN (${KINDS_READ_BY_KIND})`),
   ],
 );
+
+/**
+ * The events of `kinds`, with the condition of `events_session_kind_sequence` (`EVENT_KINDS_READ_BY_KIND`), in
+ * parentheses so that `not()` negates the whole condition.
+ */
+export function eventsOfKind(...kinds: [EventKindReadByKind, ...EventKindReadByKind[]]): SQL {
+  return sql`(${inArray(events.kind, kinds)} AND ${events.kind} IN (${KINDS_READ_BY_KIND}))`;
+}
 
 /**
  * Loose association from a session to an external reference (git branch,

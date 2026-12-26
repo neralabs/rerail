@@ -227,7 +227,7 @@ describe("rerail scrub", () => {
       expect(databaseBytes(copy)).not.toContain(token);
       const stored = live.$client.prepare("SELECT event_id AS id, payload_json AS json, payload_v8 AS v8 FROM events ORDER BY sequence").all() as Array<{ id: string; json: string; v8: Buffer | null }>;
       expect(JSON.parse(stored[0]!.json)).toMatchObject({ output: expect.stringMatching(/^GITHUB_TOKEN=\[redacted:github-token:[0-9a-f]{6}\]\n$/u) });
-      expect(deserialize(stored[0]!.v8!)).toEqual(JSON.parse(stored[0]!.json));
+      expect(stored[0]!.v8).toBeNull();
       expect(stored[1]!.v8).toBeNull();
       const audit = JSON.parse(live.$client.prepare("SELECT violations_json FROM audits WHERE audit_id = 'a1'").pluck().get() as string) as Array<{ message: string }>;
       expect(audit[0]!.message).toMatch(/^Token \[redacted:github-token:[0-9a-f]{6}\] is committed$/u);
@@ -515,7 +515,7 @@ function damageAudits(
 }
 
 describe("rerail scrub alongside running sessions", () => {
-  it("scrubs past unreadable event copies, rebuilding only those with a JSON payload", async () => {
+  it("scrubs past unreadable event copies, recovering the payload where the text holds it", async () => {
     const { home, checkout, token, live, printed } = await scrubFixture();
     try {
       const path = join(home, "rerail.sqlite");
@@ -543,13 +543,12 @@ describe("rerail scrub alongside running sessions", () => {
       expect(databaseBytes(path)).not.toContain(token);
       const rows = live.$client.prepare<[], { json: string; v8: Buffer | null }>("SELECT payload_json AS json, payload_v8 AS v8 FROM events ORDER BY sequence").all();
       const clean = { text: redacted(payload.text, token) };
-      const pair = [JSON.stringify(clean), clean];
+      const text = JSON.stringify(clean);
       expect(rows.pop()).toEqual({ json: placeholder, v8: readable });
-      expect(rows.map(row => row.v8 === null ? [row.json] : [row.json, deserialize(row.v8)]))
-        .toEqual([pair, pair, pair, ["false", false], [placeholder], [clean.text]]);
+      expect(rows).toEqual([text, text, text, "false", placeholder, clean.text].map(json => ({ json, v8: null })));
 
       const first = printed();
-      expect(first).toContain(`Rebuilt the unreadable binary copies of 2 events in ${path} from their scrubbed text.\n`);
+      expect(first).toContain(`Recovered the payloads of 2 events with unreadable binary copies in ${path} from their scrubbed text.\n`);
       expect(first).toContain(`Removed the unreadable binary copies of 2 events in ${path}; their text held no payload to rebuild them from, so those payloads are lost.\n`);
       expect(first).not.toContain(token);
       expect(await runScrubCommand([], () => "usage")).toBe(0);
@@ -1210,7 +1209,7 @@ describe("rerail scrub alongside running sessions", () => {
       const stored = new Map(rows.map(row => [row.id, row]));
       const marker = `[redacted:github-token:${createHash("sha256").update(token).digest("hex").slice(0, 6)}]`;
       expect(JSON.parse(stored.get("as-key")!.json)).toEqual({ ...grant, input: { grants: { [marker]: "read" } } });
-      expect(deserialize(stored.get("as-key")!.v8!)).toEqual(JSON.parse(stored.get("as-key")!.json));
+      expect(stored.get("as-key")!.v8).toBeNull();
       expect(JSON.parse(stored.get("repeated")!.json)).toEqual({ kind: "call", toolName: "note", input: { note: "x" } });
       expect(stored.get("as-stored")!.json).toBe(asStored);
       expect(live.$client.prepare("SELECT violations_json FROM audits WHERE audit_id = 'a1'").pluck().get()).toBe(violations);
@@ -2063,8 +2062,7 @@ describe("rerail scrub under the first of two equal keys", () => {
 
       const rows = live.$client.prepare("SELECT event_id AS id, payload_json AS json, payload_v8 AS v8 FROM events WHERE event_id <> 'e1' ORDER BY sequence")
         .all() as Array<{ id: string; json: string; v8: Buffer | null }>;
-      expect(rows.map(row => [row.id, [token, unicodeEscaped(token)].some(held => row.json.includes(held)), JSON.parse(row.json), row.v8 === null ? null : deserialize(row.v8)]))
-        .toEqual([["text", false, call, null], ["beside-v8", false, call, call], ["edited-beside-v8", false, call, call], ["no-json-beside-v8", false, call, call]]);
+      expect(rows).toEqual(["text", "beside-v8", "edited-beside-v8", "no-json-beside-v8"].map(id => ({ id, json: stableJsonText(call), v8: null })));
       const audit = live.$client.prepare("SELECT violations_json AS violations, failures_json AS failures FROM audits").get() as { violations: string; failures: string };
       expect(audit.violations).toBe(JSON.stringify([violation]));
       expect(audit.failures.includes(unicodeEscaped(token))).toBe(false);
@@ -2124,7 +2122,7 @@ describe("rerail scrub over a value stored as another type than its column's", (
   it("reads an event's node:v8 copy stored as a text as its bytes, and scrubs it", async () => {
     const { token, live, printed } = await scrubFixture();
     try {
-      const output = { kind: "result", toolName: "Bash", output: `GITHUB_TOKEN=${token}\n` };
+      const output = { kind: "result", toolName: "Bash", output: `GITHUB_TOKEN=${token}\n`, offset: -0 };
       live.$client.prepare("INSERT INTO events (session_id, event_id, kind, observed_at, payload_json, payload_v8) VALUES ('s1', 'e2', 'result', 1, ?, ?)")
         .run(JSON.stringify(output), serialize(output));
       live.$client.exec("UPDATE events SET payload_v8 = CAST(payload_v8 AS TEXT) WHERE event_id = 'e2'");
@@ -2135,8 +2133,9 @@ describe("rerail scrub over a value stored as another type than its column's", (
       expect(printed()).not.toContain("Could not scrub");
       expect(code).toBe(0);
       const stored = live.$client.prepare("SELECT payload_json AS json, payload_v8 AS v8 FROM events WHERE event_id = 'e2'").get() as { json: string; v8: Buffer };
-      expect(JSON.parse(stored.json)).toMatchObject({ output: expect.stringMatching(/^GITHUB_TOKEN=\[redacted:github-token:[0-9a-f]{6}\]\n$/u) });
-      expect(deserialize(stored.v8)).toEqual(JSON.parse(stored.json));
+      const clean = { ...output, output: redacted(output.output, token) };
+      expect(stored.json).toBe(stableJsonText(clean));
+      expect(deserialize(stored.v8)).toEqual(clean);
     } finally {
       live.$client.close();
     }

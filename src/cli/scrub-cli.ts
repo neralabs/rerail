@@ -3,13 +3,12 @@ import { constants, existsSync, lstatSync, writeFileSync } from "node:fs";
 import { type FileHandle, opendir } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { serialize } from "node:v8";
 import { parseArguments } from "../daemon/daemon.js";
 import { storedFailures, storedViolations } from "../engine/audit/audit-store.js";
 import { sidecarWriter } from "../engine/file-replace.js";
 import { processStartedAtThroughEngine, processState, START_CLOCK_SLACK_MS } from "../engine/process-liveness.js";
 import { scrubSecrets, scrubValue } from "../engine/secret-scrub.js";
-import { eventCopy, payloadText, V8_ONLY_PAYLOAD } from "../engine/storage/damage/event-payload.js";
+import { binaryCopy, eventCopy, payloadText, V8_ONLY_PAYLOAD } from "../engine/storage/damage/event-payload.js";
 import { openNoFollow } from "../engine/no-follow.js";
 import { DATABASE_RECOVERY_ADVICE, sqliteCorruption } from "../engine/storage/damage/database-damage.js";
 import { openRerailDatabase, openSqliteDatabase, RERAIL_DATABASE_FILE, type RerailDatabase } from "../engine/storage/database.js";
@@ -45,7 +44,7 @@ export const SCRUB_HINT_FILE = "scrub-hint.json";
 interface DatabaseReport extends EraseResult {
   failedRows: string[];
   events: { scrubbed: number; read: number };
-  /** Events whose binary copy did not decode: rebuilt from their scrubbed text, or removed with nothing to rebuild from. */
+  /** Events whose binary copy did not decode, counted by whether the text held a payload. */
   unreadableCopies: Record<UnreadableCopy, number>;
   audits: { scrubbed: number; read: number };
   auditPages: { scrubbed: number; read: number };
@@ -88,8 +87,8 @@ function jsonValue(json: string): { value: unknown } | undefined {
   }
 }
 
-/** What became of a binary copy that did not decode: rebuilt from the scrubbed text, or removed with no payload left. */
-type UnreadableCopy = "rebuilt" | "removed";
+/** The text held the payload, or the unreadable copy was all that was left. */
+type UnreadableCopy = "recovered" | "removed";
 
 interface PayloadUpdate {
   json: string;
@@ -106,7 +105,7 @@ function scrubbedText(json: string, v8: Buffer | null): PayloadUpdate | undefine
     const text = payloadText(value);
     return text === V8_ONLY_PAYLOAD
       ? { json: text, v8: null, unreadableCopy: "removed" }
-      : { json: text, v8: serialize(value), unreadableCopy: "rebuilt" };
+      : { json: text, v8: binaryCopy(value, text), unreadableCopy: "recovered" };
   }
   const text = scrubSecrets(json);
   return text === json ? undefined : { json: text, v8: null };
@@ -175,8 +174,9 @@ function scrubbedPayload(json: string, v8: Buffer | null): PayloadUpdate | undef
   if (stored === undefined) return scrubbedText(json, v8);
   const payload = stored.value;
   const scrubbed = scrubValue(payload);
-  if (scrubbed !== payload) return { json: payloadText(scrubbed), v8: v8 === null ? null : serialize(scrubbed) };
-  return payloadTextHoldsMore(json, v8, stored) ? { json: payloadText(payload), v8 } : undefined;
+  if (scrubbed === payload && !payloadTextHoldsMore(json, v8, stored)) return undefined;
+  const text = payloadText(scrubbed);
+  return { json: text, v8: binaryCopy(scrubbed, text) };
 }
 
 /**
@@ -362,7 +362,7 @@ function scrubTextColumn(run: DatabaseScrub, [table, key, column]: readonly [str
 function scrubDatabase(database: RerailDatabase): DatabaseReport {
   type EventRow = { sequence: number; payloadJson: string; payloadV8: Buffer | null };
   const run: DatabaseScrub = { client: database.$client, failedRows: [] };
-  const unreadableCopies = { rebuilt: 0, removed: 0 };
+  const unreadableCopies = { recovered: 0, removed: 0 };
   const events = rewriteRows<EventRow>(run, {
     columns: ["events", "sequence", "payload_json", "payload_v8"],
     select: "SELECT sequence, CAST(payload_json AS TEXT) AS payloadJson, CAST(payload_v8 AS BLOB) AS payloadV8 FROM events "
@@ -1150,9 +1150,9 @@ function printDatabaseReport(path: string, report: DatabaseReport): boolean {
   return scrubbedAll && report.failedRows.length === 0;
 }
 
-/** A person needs to tell a rebuilt copy, which keeps its payload, from a removed one, which loses it. */
-function printUnreadableCopies(path: string, { rebuilt, removed }: DatabaseReport["unreadableCopies"]): void {
-  if (rebuilt > 0) process.stdout.write(`Rebuilt the unreadable binary copies of ${plural(rebuilt, "event")} in ${path} from their scrubbed text.\n`);
+/** Tell the person how many payloads the text saved and how many were lost. */
+function printUnreadableCopies(path: string, { recovered, removed }: DatabaseReport["unreadableCopies"]): void {
+  if (recovered > 0) process.stdout.write(`Recovered the payloads of ${plural(recovered, "event")} with unreadable binary copies in ${path} from their scrubbed text.\n`);
   if (removed > 0) {
     process.stdout.write(`Removed the unreadable binary copies of ${plural(removed, "event")} in ${path}; their text held no payload to rebuild them from, so those payloads are lost.\n`);
   }

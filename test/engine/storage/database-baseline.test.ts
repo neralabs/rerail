@@ -461,6 +461,16 @@ describe("the migration path", () => {
     expect(stampOf(baseline)).toEqual(stampOf(fresh));
   });
 
+  it("opens an older event kind index read-only without upgrading it", async () => {
+    const path = await temporaryDatabase();
+    const index = RERAIL_BASELINE_SCHEMA_STATEMENTS.find(statement => statement.includes("`events_session_kind_sequence`"))!;
+    stampedFile(path, `DROP INDEX events_session_kind_sequence; ${index}`);
+    const before = settledBytes(path);
+    openRerailDatabaseAsIs(path).$client.close();
+    openRerailDatabase(path, { readonly: true }).$client.close();
+    expect(settledBytes(path)).toEqual(before);
+  });
+
   // `audits-repository-owner` drops `audits.session_id`'s NOT NULL in place: rebuilding `audits` would cascade its
   // children away, and copying its rows held the open's write lock for 18 s on a 1.5 GB history.
   it("keeps a baseline file's audits and their result pages, and takes an audit with no session after it", async () => {
