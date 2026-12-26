@@ -27,10 +27,7 @@ const TWO_BRANCH_FILE_BYTES = 23;
 const COMMAND_FILES = ["h0.py", "h1.py", "h2.py", "h3.py", "h4.py", "h5.py"];
 /** Files of the same size another writer leaves in the worktree's `src/` before the command (`CommandLook.others`). */
 const OTHER_FILES = ["g0.py", "g1.py", "g2.py", "g3.py", "g4.py", "g5.py"];
-/**
- * A wait no case reaches, past the file's `testTimeout`, so a case whose walks would wait it fails on its time-out: a walk
- * that left files to the next waits this long for every take, and a gap this long holds every walk after the first.
- */
+/** A queue wait past the file's `testTimeout`, so the next part has to wait for every take. */
 const UNREACHED_WAIT_MS = 600_000;
 /** Files under `src/` a walk reads one after another: each in a folder of its own, below the one before. */
 const CHAIN_FILES = ["c0/f6.py", "c0/c1/f7.py", "c0/c1/c2/f8.py"];
@@ -323,25 +320,57 @@ describe("WorktreeWalks", () => {
     });
   });
 
-  // The gap spaces the looks a session asks for, not the parts of one: each part reads on once the session took the one
-  // before, and the gap follows the look's last part, so the walk the session asks for next waits it out.
+  // Report the calls ahead of the first take as the bridge does. Of its 10 ms, 6 go on the first wait and none on its
+  // own 12 ms of work. A second wait therefore lets the next part read on after 4 ms, while the first take still holds two texts.
+  it.each([
+    { queue: "one short wait", again: false, parts: 1, files: 2 },
+    { queue: "two short waits", again: true, parts: 2, files: 3 },
+  ])("counts only queue time with $queue in one take", async ({ again, parts, files }) => {
+    const { walks, watch, watcher, seer, worktree, takes, held } = await pacedLook();
+    const begun = vi.spyOn(watcher, "start");
+    takes.hold();
+    const paths = await commandWrites(seer, worktree, ["a0", "a1", "a2"]);
+    await takes.entered;
+    const first = Promise.withResolvers<void>();
+    watch.queuedBehind(first.promise);
+    vi.advanceTimersByTime(6);
+    first.resolve();
+    await vi.advanceTimersByTimeAsync(12);
+    const second = Promise.withResolvers<void>();
+    if (again) watch.queuedBehind(second.promise);
+    await vi.advanceTimersByTimeAsync(3);
+    expect(begun).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(begun).toHaveBeenCalledTimes(parts);
+    // Let both short waits last 6 ms. The last part can finish reading before the second wait ends.
+    if (again) await walks.idle();
+    vi.advanceTimersByTime(2);
+    second.resolve();
+    takes.release();
+    await watch.settled();
+    expect({ read: paths.map(path => reads.get(path)), held: held.most() })
+      .toEqual({ read: [1, 1, 1], held: files * TWO_BRANCH_FILE_BYTES });
+  });
+
+  // Three 10 ms parts run without a gap. The next look waits the whole 30 ms from the end of the third part.
   it("reads on in the next part of a look once the session took the one before, and waits out the gap after the last part", async () => {
-    const { main, checkouts, worktrees: [worktree] } = await repository(["w"]);
-    const walks = new WorktreeWalks({ gapMs: UNREACHED_WAIT_MS, textBytes: 2 * TWO_BRANCH_FILE_BYTES, takeWaitMs: UNREACHED_WAIT_MS });
-    const begun = walksBegun(walks);
-    // The session's first walk, which no gap holds back, is the look's first part.
-    const seer = await opened(main, checkouts, begun.walks);
-    const paths = await commandWrites(seer, worktree!, ["a0", "a1", "a2", "a3", "a4", "a5"]);
-    await seer.bridge.checkpoint("turn");
-    // The session's folder walk asks for the walk of the other worktrees as it ends.
-    await seer.bridge.settleWalk();
-    // A part that waited the gap would hold the walks past the case's time-out.
+    const { walks, watch, watcher, seer, worktree } = await pacedLook();
+    const begun = vi.spyOn(watcher, "start");
+    const clock = watcher.clock;
+    vi.spyOn(watcher, "clock").mockImplementation(async () => {
+      vi.advanceTimersByTime(10);
+      return await clock();
+    });
+    const paths = await commandWrites(seer, worktree, ["a0", "a1", "a2", "a3", "a4", "a5"]);
     await walks.idle();
-    const read = paths.map(path => reads.get(path));
-    const walked = begun.count();
-    await seer.bridge.checkpoint("turn");
-    await seer.bridge.settleWalk();
-    expect({ read, again: begun.count() - walked }).toEqual({ read: paths.map(() => 1), again: 0 });
+    expect(paths.map(path => reads.get(path))).toEqual(paths.map(() => 1));
+    expect(begun).toHaveBeenCalledTimes(3);
+    watch.request();
+    await vi.advanceTimersByTimeAsync(29);
+    expect(begun).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(begun).toHaveBeenCalledTimes(4);
+    await watch.settled();
   });
 
   // The agent changes a worktree whose branch it just switched, while the take of the first walk after the switch waits.
@@ -1147,26 +1176,23 @@ function heldTakes(walks: WorktreeWalks): { walks: WorktreeWalks; hold: () => vo
   return { walks: through, hold: () => { state.holding = true; }, entered: entered.promise, release: released.resolve };
 }
 
-/**
- * `walks` as a session sees them, counting each walk that begins for it: a walk asks every session to prepare for it as
- * it begins, before it awaits anything (`WorktreeWatcher.prepare`).
- */
-function walksBegun(walks: WorktreeWalks): { walks: WorktreeWalks; count: () => number } {
-  const state = { begun: 0 };
-  // The session asks the walks to watch it and for their session watch (`CodeRuleBridge` calls nothing else on them).
-  const through = {
-    watch: (watcher: WorktreeWatcher) => walks.watch({
-      ...watcher,
-      prepare: () => {
-        state.begun += 1;
-        return watcher.prepare?.();
-      },
-    }),
-    sessionWatch: () => walks.sessionWatch(),
-  } as unknown as WorktreeWalks;
-  // A session through them is one of the daemon of the sessions given `walks` itself.
-  daemons.set(through, daemonOf(walks));
-  return { walks: through, count: () => state.begun };
+/** A session past its first walk and gap. Only the walks' pacing clock and timers advance by hand, not file stamps. */
+async function pacedLook() {
+  const { main, checkouts, worktrees } = await repository(["w"]);
+  const worktree = worktrees[0]!;
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const walks = new WorktreeWalks({ gapMs: 5, textBytes: 2 * TWO_BRANCH_FILE_BYTES, takeWaitMs: 10 });
+  const watching = vi.spyOn(walks, "watch");
+  const held = heldTexts(walks);
+  const takes = heldTakes(held.walks);
+  const seer = await session(main, checkouts, takes.walks);
+  await walks.idle();
+  vi.advanceTimersByTime(5);
+  texts.clear();
+  held.count(worktree);
+  const watcher = watching.mock.calls[0]![0];
+  const watch = watching.mock.results.find(result => result.type === "return")!.value;
+  return { walks, watch, watcher, seer, worktree, takes, held };
 }
 
 /**
