@@ -7,14 +7,14 @@ How core and the engine packages it depends on are built, versioned and publishe
 
 Each night that what core ships changed on `main`, a `<next>-canary.<N>` build is published to `canary`, and a
 maintainer can publish one at once ([Automatic canary builds](#automatic-canary-builds)). The release journeys run on
-every canary, and only a canary that passes them is sent to the downstream consumers. Merging the Release pull request
+every canary and gate `next`, and the downstream consumers are notified as soon as a canary publishes. Merging the Release pull request
 tags a plain version; the tag builds, checks and publishes core and its six [engine packages](#engine-packages) to
 `next`, once a canary of the same core passed the journeys and a person approved the publish
 ([Before publishing to next](#before-publishing-to-next)), and the packs publish to `next` beside it. That plain
 version is the promotable release candidate: once it is tested, a person promotes it to `latest`
 ([Before promoting](#before-promoting), [Promoting](#promoting)), and `main` stays open throughout:
 
-canary → release journeys pass → downstream consumers; a passed canary's core + a person's approval → `next`;
+canary → downstream consumers on publish; canary → release journeys pass → a passed canary's core + a person's approval → `next`;
 `next` → release journeys on the set npm holds + a person's approval → `latest`.
 
 ### Build
@@ -608,9 +608,9 @@ nightly run publishes a `canary` build of core when what core ships (`coreChange
 `scripts/release/core-paths.mjs`) changed since the last one, and one of each rule pack whose published files changed
 ([below](#automatic-canary-builds), **Rule packs**); a quiet day publishes nothing and notifies nobody, and runs the
 release journeys on the newest core on `canary`, `next` or `latest`, with the canary pack set. Every canary then goes
-through the release journeys (**Release journeys**, below, decision 0808), and only one that passes them is sent
-downstream. A fix merged to `main` so reaches `canary` within a day, or at once by a manual run, and the downstream
-consumers once the journeys pass on it. Channels progress
+through the release journeys (**Release journeys**, below, decision 0808), which gate `next`; it is sent
+downstream on publish, without waiting for them. A fix merged to `main` so reaches `canary` within a day, or at once by a manual run, and the downstream
+consumers when it publishes. Channels progress
 `canary` → `next` → `latest`: `canary` carries nightly builds from `main`; `next` takes a curated `vX.Y.Z` release
 candidate only once a canary of its core passed the journeys and a person approved it
 ([Before publishing to next](#before-publishing-to-next)), where it waits on release journeys and human approval to

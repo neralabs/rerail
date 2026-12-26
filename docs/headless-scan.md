@@ -171,9 +171,10 @@ shows it. Without `--pack`, the file decides.
 <details>
 <summary>How listed packs are read, fetched and checked</summary>
 
-- **Fetched for the scan.** Each published pack is installed with npm at exactly its version into the scan's own
-  temporary folder (no install scripts, npm's cache first), never into the Rerail home. A pack npm cannot give fails the
-  scan with npm's reason.
+- **Fetched for the scan.** Each published pack is installed with npm at exactly its version (no install scripts,
+  npm's cache first) into a private `rerail-scan-packs` folder of the Rerail home, by registry and exact versions, and
+  reused by later scans; never into the home's installed packs. A pack that cannot be installed fails the scan with
+  the reason.
 - **Read from the tree.** A `path` pack and every listed folder come from the working tree, or from the `--rules-ref`
   commit with the file itself. Each must be a folder of that tree inside the repository, with no `..`, absolute path or
   symbolic link on the way; a listed folder that is not there fails the scan rather than judging nothing.
