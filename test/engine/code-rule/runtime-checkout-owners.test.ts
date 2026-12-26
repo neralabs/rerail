@@ -67,18 +67,35 @@ async function openedSession(root: string, main: string, databasePath: string): 
   return runtime;
 }
 
-/** Writes `text` to `path` in a Write tool call of `sessionId`; the lines of the steers its result brings that name a file. */
-async function write(runtime: RerailRuntime, sessionId: string, path: string, text: string): Promise<string[]> {
+/** Writes `text` to `path` in a Write tool call of `sessionId`; what its result answers. */
+async function writeCall(runtime: RerailRuntime, sessionId: string, path: string, text: string): ReturnType<RerailRuntime["ingest"]> {
   const toolCallId = `write-${path}`;
   const input = { file_path: path, content: text };
   await runtime.ingest({ kind: "call", eventId: `call-${path}`, sessionId, toolCallId, toolName: "Write", input, effect: effectOf("Write", input) });
   await mkdir(join(path, ".."), { recursive: true });
   await writeFile(path, text);
-  const deliveries = await runtime.ingest({ kind: "result", eventId: `result-${path}`, sessionId, toolCallId, toolName: "Write", output: "ok" });
-  return deliveries.flatMap(delivery => delivery.content.split("\n").filter(line => line.includes("No print")));
+  return await runtime.ingest({ kind: "result", eventId: `result-${path}`, sessionId, toolCallId, toolName: "Write", output: "ok" });
 }
 
-/** Writes `text` to `path` from a shell command of `sessionId`, which the session's walk finds at the command's result. */
+/**
+ * The lines naming a file of the steers that `atResult`, a tool call's result, and the turn's end `eventId` after it
+ * bring. A result waits up to a second for its call's checks (`HOOK_EDIT_CHECK_MS`); the turn's end waits for every
+ * check of the session, so a slower one steers by then.
+ */
+async function steersByTurnEnd(runtime: RerailRuntime, sessionId: string, eventId: string, atResult: readonly { content: string }[]): Promise<string[]> {
+  const atTurnEnd = await runtime.ingest({ kind: "turn-end", eventId, sessionId, text: "" });
+  return [...atResult, ...atTurnEnd].flatMap(delivery => delivery.content.split("\n").filter(line => line.includes("No print")));
+}
+
+/** Writes `text` to `path` in a Write tool call of `sessionId`, then ends the turn; the steers' lines (`steersByTurnEnd`). */
+async function write(runtime: RerailRuntime, sessionId: string, path: string, text: string): Promise<string[]> {
+  return await steersByTurnEnd(runtime, sessionId, `turn-${path}`, await writeCall(runtime, sessionId, path, text));
+}
+
+/**
+ * Writes `text` to `path` from a shell command of `sessionId`, which the session's walk finds at the command's result,
+ * then ends the turn; the steers' lines (`steersByTurnEnd`).
+ */
 async function shellWrite(runtime: RerailRuntime, sessionId: string, path: string, text: string): Promise<string[]> {
   const toolCallId = `shell-${path}`;
   await runtime.ingest({
@@ -86,8 +103,8 @@ async function shellWrite(runtime: RerailRuntime, sessionId: string, path: strin
     effect: { kind: "command", command: "./write.sh", shell: "posix", background: false },
   });
   await writeFile(path, text);
-  const deliveries = await runtime.ingest({ kind: "result", eventId: `result-${toolCallId}`, sessionId, toolCallId, toolName: "Bash", output: "" });
-  return deliveries.flatMap(delivery => delivery.content.split("\n").filter(line => line.includes("No print")));
+  const atResult = await runtime.ingest({ kind: "result", eventId: `result-${toolCallId}`, sessionId, toolCallId, toolName: "Bash", output: "" });
+  return await steersByTurnEnd(runtime, sessionId, `turn-${toolCallId}`, atResult);
 }
 
 /** The one object of `type` among a spy's `this` values: the runtime's own. */
@@ -119,8 +136,8 @@ describe("a runtime's checkout lookups", () => {
       // its way up. The session works in each worktree first: its first call there records the worktree, and each
       // checkout recorded drops every answer kept, so the deep writes after are what is kept.
       await instanceOf(opens.mock.contexts, CodeRuleBridge).settleWorktreeWalk();
-      for (const worktree of worktrees) await write(runtime, session.sessionId, join(worktree, "z.py"), "z = 1\n");
-      for (const checkout of [main, ...worktrees]) await write(runtime, session.sessionId, join(checkout, ...FOLDERS.at(-1)!, "y.py"), "y = 1\n");
+      for (const worktree of worktrees) await writeCall(runtime, session.sessionId, join(worktree, "z.py"), "z = 1\n");
+      for (const checkout of [main, ...worktrees]) await writeCall(runtime, session.sessionId, join(checkout, ...FOLDERS.at(-1)!, "y.py"), "y = 1\n");
       expect(owners.cachedFolders()).toBeGreaterThanOrEqual(checkouts * FOLDERS.length);
 
       await runtime.ingest({ kind: "session-end", eventId: "end", sessionId: session.sessionId });
