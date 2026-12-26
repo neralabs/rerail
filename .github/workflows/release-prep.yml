@@ -88,7 +88,7 @@ jobs:
       id-token: write
     # Both refs stay on the same release commit (docs/task.md, "Pin a release"): npm run check:pins checks it, and
     # npm run deps:sync brings reviewer_ref along after Dependabot moves `uses:` (scripts/deps/sync-pins.mjs).
-    uses: neralabs/reviewer/.github/workflows/task.yml@f307df49fff98b16f739f7172bbe2263fd10e089 # v0.2.1
+    uses: neralabs/reviewer/.github/workflows/task.yml@b5e48009b4121c9d657922590b139e8dde99db5e # v0.3.0
     with:
       reviewer_ref: f307df49fff98b16f739f7172bbe2263fd10e089
       task_file: .github/release-prep.md
