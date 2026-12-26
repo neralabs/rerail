@@ -1,1 +1,1 @@
-When an agent adds a worktree, the daemon's first look at it no longer holds the text of every file there at once: Git lists the worktree before the look reads its files, and the look keeps the text only of the files a session still has to check.
+When an agent adds a worktree, the daemon's first look at it holds the text only of the files a session still has to check, not of every file there at once: Git lists the worktree before the look reads its files. Once the agent has committed there, the look still holds every file's text.

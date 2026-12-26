@@ -4,7 +4,7 @@ import { setImmediate as immediate } from "node:timers/promises";
 import { dirname, join, resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { CodeRuleBridge, type SourceObservationCache } from "../../../../src/engine/code-rule/code-rule-bridge.js";
-import { WorktreeWalks, type ReadTurn, type WatcherWalk, type WorktreeWatcher } from "../../../../src/engine/code-rule/worktree-walks.js";
+import { sameObservation, WorktreeWalks, type ReadTurn, type WatcherWalk, type WorktreeWatcher } from "../../../../src/engine/code-rule/worktree-walks.js";
 import { counted } from "./support/worktree-walks-mocks.js";
 import { effectOf } from "../../../support/engine/tool-effects.js";
 import { attributed, audited, audits, awaitClockAfter, daemonOf, daemons, declaring, edits, git, holdListing, holdOpening, listings, opened, reads, registerWorktreeWalksCleanup, releases, repository, session, shell, texts, turn, within, type Rules, type Session } from "./support/worktree-walks-harness.js";
@@ -29,6 +29,12 @@ describe("WorktreeWalks", () => {
     // held once, and read once.
     expect(walks.observations()).toBe(2);
     expect(reads.get(join(worktrees[2]!, "src", "a.py"))).toBe(1);
+  });
+
+  it("tells a file's own read error from its folder's, though both say the same", () => {
+    const own = { path: "src/a.py", language: "python", readError: "EACCES: permission denied" } as const;
+    expect(sameObservation(own, { ...own })).toBe(true);
+    expect(sameObservation({ ...own, errorOfFolder: true }, own)).toBe(false);
   });
 
   // #534: each session watching the worktree recorded the change, sessions that never touched it included. A change no
