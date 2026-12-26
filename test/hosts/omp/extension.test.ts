@@ -1401,9 +1401,10 @@ describe("OMP conversation-rules extension", () => {
     it("says so in the footer until it is done, while a prompt and its tool call go on at once, without code rules", async () => {
       const opening = Promise.withResolvers<void>();
       const open = CodeRuleBridge.prototype.openWorkspace;
+      let opened: Promise<void> | undefined;
       const spy = vi.spyOn(CodeRuleBridge.prototype, "openWorkspace").mockImplementationOnce(async function (this: CodeRuleBridge, sessionId: string) {
-        await opening.promise;
-        await open.call(this, sessionId);
+        opened = opening.promise.then(() => open.call(this, sessionId));
+        await opened;
       });
       const harness = await createHarness();
       const footer: string[][] = [];
@@ -1423,7 +1424,10 @@ describe("OMP conversation-rules extension", () => {
         await harness.handlers.get("tool_call")!({ type: "tool_call", toolCallId: "write-1", toolName: "write", input: { path: "a.ts", content: "x" } }, harness.context);
         expect(indexingShown()).toBe(true);
 
+        // The open is a real one, which a slow runner can take past `vi.waitFor`'s second: the footer is read once it
+        // has ended, and the wait covers only the daemon's answer to the session that it has.
         opening.resolve();
+        await opened;
         await vi.waitFor(() => expect(indexingShown()).toBe(false));
       } finally {
         opening.resolve();
