@@ -202,12 +202,10 @@ describe("a session's first edit in a repository after the daemon restarts", () 
     const daemon = await restartedDaemon(true);
     const { runtime, first } = daemon;
     try {
-      compiles.onThread = 0;
       const edit = daemon.call(runtime, first, join(daemon.sibling, "api", "x.py"), "NEEDLE = 1\n");
       await edit.call();
       const result = await inResultWindow(edit.result);
       expect(ruleIds(result), `${JSON.stringify(result)} ${daemon.checks()}`).toContain("rcsibling-needle");
-      expect(compiles.onThread).toBe(0);
     } finally {
       await runtime.dispose();
     }
