@@ -9,6 +9,7 @@
  * `PoolMemory` so total `.rerail` memory stays bounded, and is evicted only after idle cross-file sessions. A worker
  * that fails or is killed is dropped and replaced lazily on the next check without locking out later checks.
  */
+import type { AuditMode } from "../audit/audit.js";
 import { localWorkerBudgets, localWorkerColdDeadlineMs, localWorkerCount } from "./rr-budgets.js";
 import type { ResidentRrSession, StartResidentSession } from "./rr-checkout-session.js";
 import { mib, told } from "./rr-repository-session.js";
@@ -79,9 +80,21 @@ class LocalWorker implements PoolMember {
   }
 }
 
+/** A session's queued edit keeps its turn after the audit's wait ends. Rebuild the check only at that turn. */
+export interface RrLocalEdit {
+  /** The record the edit's check belongs to: a newer write of a file in the same record takes the older one's turn. */
+  readonly owner: object;
+  /** The kind of audit it records: a newer check takes only the turn of one of its own kind, so of its own key. */
+  readonly mode: AuditMode;
+  expired(waited: RrWaited): { run(): void; leave(): void };
+}
+
 /** A file-local check waiting for a free worker. */
 interface QueuedLocal {
-  readonly request: RrLocalRequest;
+  request: RrLocalRequest;
+  readonly edit: RrLocalEdit | undefined;
+  /** Set once the edit's wait ended: the entry keeps its place, and this runs the edit's retry when its turn comes. */
+  retry?: ReturnType<RrLocalEdit["expired"]>;
   readonly policyKey: string;
   readonly cold: boolean;
   readonly resolve: (outcome: RrLocalOutcome) => void;
@@ -112,6 +125,8 @@ export class RrLocalPool {
   readonly #measured = new Map<string, number>();
   /** Checkouts share a warm-up by policy set, but only its starting checkout may run the second pass. */
   readonly #warming = new Map<string, { root: string; promise: Promise<void> }>();
+  /** While an expired edit's retry starts (`#retryAt`), where in the queue a check it asks for waits. */
+  #insertAt: number | undefined;
   #holders = 0;
 
   constructor(
@@ -235,9 +250,10 @@ export class RrLocalPool {
 
   /**
    * Runs `request` on an idle local worker (starting one lazily up to `limit`), or queues it until one frees up,
-   * bounded by its deadline. Never waits on `PROCESS_SLOTS`.
+   * bounded by its deadline. An edit's check (`queuedEdit`) that waits out its deadline keeps its place in the queue,
+   * and its retry runs there. Never waits on `PROCESS_SLOTS`.
    */
-  run(request: RrLocalRequest): Promise<RrLocalOutcome> {
+  run(request: RrLocalRequest, queuedEdit?: () => RrLocalEdit): Promise<RrLocalOutcome> {
     if (request.signal?.aborted === true) return Promise.resolve(LEFT_RUN);
     const policyKey = policySetKey(request.policies, request.options, request.policyFingerprint);
     const acquired = this.#acquireWorker(policyKey);
@@ -245,15 +261,6 @@ export class RrLocalPool {
     if (acquired.worker !== undefined) return this.#execute(acquired.worker, request, policyKey);
 
     const isCold = !this.#workers.some(worker => worker.live && worker.compiledPolicies.has(policyKey));
-    let waitMs: number;
-    try {
-      const waitingOnCold = isCold
-        || this.#workers.some(worker => worker.busy && worker.cold)
-        || this.#queue.some(queued => queued.cold);
-      waitMs = waitingOnCold ? this.#coldDeadlineMs() : this.#deadlineMs();
-    } catch (error) {
-      return Promise.resolve({ status: "failed", message: error instanceof Error ? error.message : String(error) });
-    }
     const askedAt = performance.now();
     const { promise, resolve } = Promise.withResolvers<RrLocalOutcome>();
     let settled = false;
@@ -271,17 +278,78 @@ export class RrLocalPool {
     const cleanup = (): void => {
       clearTimeout(timer);
       request.signal?.removeEventListener("abort", onAbort);
+      entry.retry?.leave();
     };
-    const entry: QueuedLocal = { request, policyKey, cold: isCold, resolve: outcome => { settled = true; resolve(outcome); }, cleanup };
+    const edit = queuedEdit?.();
+    const entry: QueuedLocal = { request, edit, policyKey, cold: isCold, resolve: outcome => { settled = true; resolve(outcome); }, cleanup };
+    // An edit's check can take an older check's turn or a retry's (`#enqueue`): it waits on a cold compile only where
+    // one runs, or waits ahead of that turn.
+    this.#enqueue(entry);
+    let waitMs: number;
+    try {
+      const waitingOnCold = isCold
+        || this.#workers.some(worker => worker.busy && worker.cold)
+        || this.#queue.slice(0, this.#queue.indexOf(entry)).some(queued => queued.cold);
+      waitMs = waitingOnCold ? this.#coldDeadlineMs() : this.#deadlineMs();
+    } catch (error) {
+      finish({ status: "failed", message: error instanceof Error ? error.message : String(error) });
+      return promise;
+    }
     request.signal?.addEventListener("abort", onAbort, { once: true });
     timer = setTimeout(() => {
       const waitedMs = Math.round(performance.now() - askedAt);
       const behind = this.#workers.filter(w => w.busy).length + Math.max(0, this.#queue.indexOf(entry));
-      finish({ status: "waited", waitedMs, waitMs, behind });
+      const waited: RrWaited = { status: "waited", waitedMs, waitMs, behind };
+      if (edit === undefined) finish(waited);
+      else {
+        entry.retry = edit.expired(waited);
+        // Only this attempt stops waiting: the abort listener stays until the entry leaves the queue.
+        resolve(waited);
+      }
     }, waitMs);
     timer.unref();
-    this.#queue.push(entry);
     return promise;
+  }
+
+  /**
+   * Queues `entry` at an expired edit's turn while its retry starts (`#insertAt`), else last, or, for an edit, at the
+   * earliest turn of the older checks of its files it replaces.
+   */
+  #enqueue(entry: QueuedLocal): void {
+    if (this.#insertAt !== undefined) {
+      this.#queue.splice(this.#insertAt, 0, entry);
+      this.#insertAt += 1;
+      return;
+    }
+    const at = entry.edit === undefined ? this.#queue.length : this.#replaceOlder(entry, entry.edit);
+    this.#queue.splice(at, 0, entry);
+  }
+
+  /**
+   * Removes the queued checks of the same record and kind that only `entry`'s files hold, and gives the place `entry`
+   * takes: a log audit's check never takes a write's, nor a write's a log audit's.
+   */
+  #replaceOlder(entry: QueuedLocal, edit: RrLocalEdit): number {
+    const paths = new Set(entry.request.inputFiles);
+    let at = this.#queue.length;
+    for (let i = this.#queue.length - 1; i >= 0; i -= 1) {
+      const prior = this.#queue[i]!;
+      if (prior.edit?.owner !== edit.owner || prior.edit.mode !== edit.mode || !this.#replaced(prior, paths)) continue;
+      prior.cleanup();
+      prior.resolve(LEFT_RUN);
+      this.#queue.splice(i, 1);
+      at = i;
+    }
+    return at;
+  }
+
+  /** Whether a newer write of `paths` replaces `prior` whole; one that also holds other files keeps only those. */
+  #replaced(prior: QueuedLocal, paths: ReadonlySet<string>): boolean {
+    if (!prior.request.inputFiles.some(path => paths.has(path))) return false;
+    const inputFiles = prior.request.inputFiles.filter(path => !paths.has(path));
+    if (inputFiles.length === 0) return true;
+    prior.request = { ...prior.request, inputFiles };
+    return false;
   }
 
   /** Returns an idle worker (preferring one warm for `policyKey`), spawns one if under limit, or reports a start error when no busy worker exists. */
@@ -347,10 +415,17 @@ export class RrLocalPool {
     }
   }
 
-  /** Starts queued checks while idle/available workers exist. */
+  /**
+   * Starts queued checks while idle/available workers exist. An expired edit's turn starts its retry instead
+   * (`#retryAt`).
+   */
   #drain(): void {
     while (this.#queue.length > 0) {
       const next = this.#queue[0]!;
+      if (next.retry !== undefined) {
+        this.#retryAt(next);
+        continue;
+      }
       const acquired = this.#acquireWorker(next.policyKey);
       if ("failed" in acquired) {
         this.#queue.shift();
@@ -362,6 +437,22 @@ export class RrLocalPool {
       this.#queue.shift();
       next.cleanup();
       void this.#execute(acquired.worker, next.request, next.policyKey).then(next.resolve);
+    }
+  }
+
+  /**
+   * Takes the expired edit at the head of the queue out and starts its retry, which asks for its check before this
+   * returns: the check takes a worker as any other does (`#drain` runs as one frees), records a worker that cannot
+   * start, or waits first in line.
+   */
+  #retryAt(expired: QueuedLocal): void {
+    this.#queue.shift();
+    expired.cleanup();
+    this.#insertAt = 0;
+    try {
+      expired.retry!.run();
+    } finally {
+      this.#insertAt = undefined;
     }
   }
 

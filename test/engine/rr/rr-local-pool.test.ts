@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
-import { RrLocalPool } from "../../../src/engine/rr/rr-local-pool.js";
+import { RrLocalPool, type RrLocalOutcome } from "../../../src/engine/rr/rr-local-pool.js";
 import type { RrRunOutcome } from "../../../src/engine/rr/rr-runner.js";
 import { PoolMemory, RrRunSlots } from "../../../src/engine/rr/rr-run-slots.js";
 
@@ -177,6 +177,74 @@ describe("RrLocalPool", () => {
       await p1;
     } finally {
       await pool.release();
+    }
+  });
+
+  it("runs an expired edit's retry at the turn it kept, before a check queued after it", async () => {
+    vi.useFakeTimers();
+    const held = Promise.withResolvers<RrRunOutcome>();
+    const worker = makeWorker(() => (worker.calls.length === 1 ? held.promise : Promise.resolve(OK)));
+    const pool = new RrLocalPool(() => worker.session, new PoolMemory(), () => 1, () => 1_000);
+    const request = (file: string) => ({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: [file] });
+    const retried: Promise<RrLocalOutcome>[] = [];
+    try {
+      const busy = pool.run(request("busy.ts"));
+      const edit = pool.run(request("a.ts"), () => ({ owner: {}, mode: "steer", expired: () => ({ run: () => void retried.push(pool.run(request("a.ts"))), leave: () => undefined }) }));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await edit).toMatchObject({ status: "waited" });
+      const later = pool.run(request("b.ts"));
+      held.resolve(OK);
+      await Promise.all([busy, later, ...retried]);
+      expect(worker.calls.map(call => call.inputFiles)).toEqual([["busy.ts"], ["a.ts"], ["b.ts"]]);
+    } finally {
+      await pool.closeAll();
+    }
+  });
+
+  it("drops an expired edit's kept turn at pool shutdown without checking it", async () => {
+    vi.useFakeTimers();
+    const held = Promise.withResolvers<RrRunOutcome>();
+    const pool = new RrLocalPool(() => makeWorker(() => held.promise).session, new PoolMemory(), () => 1, () => 1_000);
+    const request = { root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["a.ts"] };
+    const busy = pool.run(request);
+    const owner = {};
+    const retry = vi.fn();
+    const leave = vi.fn();
+    const edits = [pool.run(request, () => ({ owner, mode: "steer", expired: () => ({ run: retry, leave }) }))];
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(pool.queued).toBe(1);
+    await pool.closeAll();
+    held.resolve(OK);
+    await Promise.all([busy, ...edits]);
+    expect(pool.queued).toBe(0);
+    expect(retry).not.toHaveBeenCalled();
+    expect(leave).toHaveBeenCalledTimes(1);
+  });
+
+  // The agent writes a.ts again while its older check waits behind a warm run, and a cold compile waits after it.
+  it("waits on a cold compile only ahead of the turn a newer write takes from the older check it replaces", async () => {
+    vi.useFakeTimers();
+    const held = Promise.withResolvers<RrRunOutcome>();
+    const worker = makeWorker((_root, _policies, inputFiles) => (inputFiles?.[0] === "busy.ts" ? held.promise : Promise.resolve(OK)));
+    const pool = new RrLocalPool(() => worker.session, new PoolMemory(), () => 1, () => 1_000, () => 5_000);
+    const request = (policy: string, file: string) => ({ root: "/repo", policies: [policy], options: {}, inputFiles: [file] });
+    const owner = {};
+    const waits: number[] = [];
+    const write = () => pool.run(request("/a.rerail", "a.ts"), () => ({
+      owner, mode: "steer", expired: waited => { waits.push(waited.waitMs); return { run: () => undefined, leave: () => undefined }; },
+    }));
+    try {
+      await pool.run(request("/a.rerail", "warm.ts"));
+      const busy = pool.run(request("/a.rerail", "busy.ts"));
+      const older = write();
+      const cold = pool.run(request("/b.rerail", "b.ts"));
+      const newer = write();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(waits).toEqual([1_000]);
+      held.resolve(OK);
+      await Promise.all([busy, older, cold, newer]);
+    } finally {
+      await pool.closeAll();
     }
   });
 

@@ -1,7 +1,8 @@
 # 0781. `.rerail` checks end in bounded time with a true status, and a ready checkout's check goes before cold runs
 
 Status: built; §3 superseded and §5 revised by 0796 (Rerail turns an over-budget rule set off for the repository until
-the person acts, keeps that across restarts, and shows it on every surface). Builds on 0727 (a checkout's `.rerail` rules check each edit in a resident session, its runs taking
+the person acts, keeps that across restarts, and shows it on every surface); §2 revised by 0799 (a check whose turn
+did not come is checked again without another write). Builds on 0727 (a checkout's `.rerail` rules check each edit in a resident session, its runs taking
 turns in the process's pool, with runs after edits as the fallback), 0729 (a check is waited for where its last one
 ended within the boundary's wait) and 0780 (a removed checkout's work starts no child).
 

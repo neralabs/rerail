@@ -18,8 +18,9 @@ import { defaultRerailDatabasePath } from "../../../src/engine/storage/database.
 import { SqliteAuditStore } from "../../../src/engine/audit/audit-store.js";
 import type { CodeRuleEdit, SteerMetadata } from "../../../src/engine/code-rule/code-rule.js";
 import type { CodeRuleDslCatalog, RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
-import { AUDIT_MAX_SOURCE_BYTES, MAX_SOURCE_BYTES, modulePath, NativeCodeRuleEnforcer } from "../../../src/engine/code-rule/code-rule-enforcer.js";
+import { AUDIT_MAX_SOURCE_BYTES, MAX_PENDING_BYTES, MAX_SOURCE_BYTES, modulePath, NativeCodeRuleEnforcer } from "../../../src/engine/code-rule/code-rule-enforcer.js";
 import { SOURCE_LANGUAGES } from "../../../src/engine/code-rule/code-rule-languages.js";
+import * as generatedLines from "../../../src/engine/code-rule/edit-findings/generated-lines.js";
 import { bundledCodeRuleDslDirectory } from "../../../src/engine/code-rule/code-rule-compile.js";
 import { type CodeRule, codeRuleSchema } from "../../../src/engine/code-rule/code-rule-schema.js";
 import type { RuleMode } from "../../../src/engine/catalog/rule-mode.js";
@@ -29,6 +30,7 @@ import type {
   NativeRepositoryIndexOptions,
 } from "../../../src/engine/native/native.js";
 import { linkFolder } from "../../support/platform/links.js";
+import { droppedSteers } from "../../support/steers.js";
 import { fixturesPath } from "../../support/oracles.js";
 import { testCodeRuleCatalog } from "../../support/repository-rules.js";
 import { gateStorageAttachments } from "../support/storage-attach-gate.js";
@@ -168,15 +170,14 @@ function editableCodeRules(initial: readonly CodeRule[]) {
   };
 }
 
-async function fixture({ codeRules = [needleCodeRule(1)], undelivered, revised, ...options }: {
+async function fixture({ codeRules = [needleCodeRule(1)], revised, drops, ...options }: {
+  drops?: ReturnType<typeof droppedSteers>;
   scope?: "repository" | "touched-files" | "ai-output";
   mode?: "steer" | "log";
   audits?: AuditRecorder;
   codeRules?: readonly CodeRule[];
   timingLog?: (line: string) => void;
   steerShell?: "posix" | "git-bash" | "powershell";
-  /** The runtime's answer to whether a path's steer was dropped before delivery (`RuleSteerDelivery.undelivered`). */
-  undelivered?: (sessionId: string, path: string) => boolean;
   /** The runtime's side of a revised source's steers (`RuleSteerDelivery.revised`). */
   revised?: (sessionId: string, revision: number, paths: readonly string[]) => readonly string[];
 } = {}) {
@@ -190,7 +191,7 @@ async function fixture({ codeRules = [needleCodeRule(1)], undelivered, revised, 
   const requestSteer = vi.fn(async (_sessionId: string, _delivery: "steer", _content: string, _metadata?: SteerMetadata) => undefined);
   const enforcer = new NativeCodeRuleEnforcer(catalog, {
     workspaceRoot: root,
-    steerDelivery: { requestSteer, ...(undelivered === undefined ? {} : { undelivered }), ...(revised === undefined ? {} : { revised }) },
+    steerDelivery: { requestSteer, ...drops, ...(revised === undefined ? {} : { revised }) },
     ...options,
   });
   return { root, catalog, enforcer, requestSteer, rules };
@@ -317,13 +318,21 @@ function listingInOrder(directory: Dir, names: readonly string[]): Dir {
   return Object.defineProperty(directory, Symbol.asyncIterator, { value: entries });
 }
 
-/** Clean directories the shared content store records as complete, read in another process (`queryContentStore`). */
-function completedDirectories(): number {
+/**
+ * A content store of the case's own, the one its code rules open until `afterEach` unstubs it, beside the file's shared
+ * store and removed with it. A count of clean directories reads only what the case's checkout recorded there: the shared
+ * store holds every case's, under keys that name no checkout, and its collection removes them while other cases run.
+ */
+async function ownContentStore(): Promise<string> {
+  const store = join(await mkdtemp(join(dirname(process.env.RERAIL_CONTENT_STORE_PATH!), "own-")), "content.sqlite");
+  vi.stubEnv("RERAIL_CONTENT_STORE_PATH", store);
+  return store;
+}
+
+/** Clean directories the content store at `storePath` records as complete, read in another process (`queryContentStore`). */
+function completedDirectories(storePath: string): number {
   const space = createHash("sha256").update("rerail.workspace-directories/v1").digest("hex");
-  const [row] = queryContentStore(
-    process.env.RERAIL_CONTENT_STORE_PATH!,
-    `SELECT count(*) AS n FROM memo_entries WHERE space = x'${space}' AND framed = 1`,
-  );
+  const [row] = queryContentStore(storePath, `SELECT count(*) AS n FROM memo_entries WHERE space = x'${space}' AND framed = 1`);
   return typeof row?.n === "number" ? row.n : Number.NaN;
 }
 
@@ -1371,26 +1380,29 @@ describe("mechanical code rule regressions", () => {
   // The same check of several, where reading one log edit's findings throws: that edit alone is recorded failed, the
   // edits after it are finished as with no throw, and the revision goes out once the last is recorded.
   it("fails only the log edit whose findings could not be read in a check of several, and answers with every other", async () => {
-    const undelivered = (_sessionId: string, path: string): boolean => {
-      if (path === "api/l2.py") throw new Error("the runtime could not answer");
-      return false;
-    };
-    const { root, enforcer } = await fixture({ codeRules: [needleBudgetRule(), modeCodeRule("test:gamma", "GAMMA", "log")], undelivered });
-    const logged = [...LOGGED, "api/z_other.py"];
+    const { root, enforcer } = await fixture({ codeRules: [needleBudgetRule(), modeCodeRule("test:gamma", "GAMMA", "log")] });
+    const edits = [...LOGGED, "api/z_other.py"].map((path): CodeRuleEdit => ({ path, language: "python", generatedText: "GAMMA\n" }));
+    const select = generatedLines.editViolations;
+    const selection = vi.spyOn(generatedLines, "editViolations").mockImplementation((...args) => {
+      if (args[1].path === "api/l2.py") throw new Error("cannot tell which lines changed");
+      return select(...args);
+    });
     try {
-      for (const path of logged) await writeFile(join(root, path), "GAMMA\n");
+      for (const { path } of edits) await writeFile(join(root, path), "GAMMA\n");
       await enforcer.openWorkspace("fails-partway");
-      await enforcer.auditGeneratedEdits("fails-partway", {
-        revision: 1, checkpoints: ["edit"], mode: "log", edits: logged.map(path => ({ path, language: "python" as const, generatedText: "GAMMA\n" })),
-      });
+      await enforcer.auditGeneratedEdits("fails-partway", { revision: 1, checkpoints: ["edit"], mode: "log", edits });
       await enforcer.auditGeneratedEdits("fails-partway", {
         revision: 2, checkpoints: ["edit"], edits: [{ path: "api/a_own.py", language: "python", readError: "EACCES: permission denied" }],
       });
       const status = await settled(enforcer);
       // The last log edit is finished first in the unreadable edit's place, then the others in the order they came.
       expect(status.failures.map(failure => failure.path).toSorted()).toEqual(["api/a_own.py", "api/l2.py"]);
+      expect(status.failures.find(failure => failure.path === "api/l2.py")).toMatchObject({ stage: "evaluate", message: "cannot tell which lines changed" });
       expect(status.violations.map(violation => violation.path).toSorted()).toEqual(["api/l0.py", "api/l1.py", "api/l3.py", "api/l4.py", "api/z_other.py"]);
-    } finally { await enforcer.close(); }
+    } finally {
+      selection.mockRestore();
+      await enforcer.close();
+    }
   });
 
   // A check of several where the runtime refuses the tool call's steer: as `#check` does for one edit, the failure is
@@ -1413,11 +1425,43 @@ describe("mechanical code rule regressions", () => {
       expect([...logged, "api/a_own.py"].map(path => auditForPath(audits, path)?.result?.status)).toEqual([...logged, "own"].map(() => "completed"));
       expect(auditForPath(audits, "api/l0.py")?.result?.violations?.map(violation => violation.code)).toEqual(["GAMMA"]);
       expect(failures.filter(item => item.message.includes("injected steer failure")).map(item => item.path)).toEqual(["api/a_own.py"]);
-      // The evaluator goes on: the next tool call's edit is checked and steered.
+      // The next call carries both the refused steer and its own. None of the logged edits steers.
       await enforcer.auditGeneratedEdits("steer-refused", { revision: 3, checkpoints: ["edit"], edits: [{ path: "api/b_next.py", language: "python", generatedText: "NEEDLE\n" }] });
-      await settled(enforcer);
-      expect(requestSteer.mock.calls.map(([, , , metadata]) => metadata?.revision)).toEqual([2, 3]);
+      await enforcer.settleGeneratedEdits();
+      expect(requestSteer.mock.calls.map(([, , , metadata]) => [metadata?.revision, metadata?.scope]).toSorted()).toEqual([
+        [2, ["api/a_own.py"]], [2, ["api/a_own.py"]], [3, ["api/b_next.py"]],
+      ]);
     } finally { await enforcer.close(); }
+  });
+
+  it("checks the current file again if a dropped steer's recovery spool write fails", async () => {
+    const { recorder, audits } = recordingAudits();
+    const drops = droppedSteers();
+    const { root, enforcer, requestSteer } = await fixture({ audits: recorder, scope: "touched-files", drops });
+    const path = "api/a.py";
+    try {
+      await enforcer.openWorkspace("retry-spool");
+      await enforcer.auditGeneratedEdits("retry-spool", {
+        revision: 1, checkpoints: ["edit"], edits: [{ path, language: "python", generatedText: "NEEDLE\n" }],
+      });
+      await enforcer.settle();
+      drops.drop(requestSteer.mock.calls[0]![3], 2);
+      // A text past the bound the enforcer keeps in memory goes to the spool.
+      await writeFile(join(root, path), "x".repeat(MAX_PENDING_BYTES + 1));
+      vi.mocked(writeFile).mockRejectedValueOnce(new Error("spool full"));
+      enforcer.turnEnded();
+      await enforcer.settle();
+      expect([...audits.values()].at(-1)?.result).toMatchObject({ status: "failed", failures: [{ path, stage: "persistence", message: "spool full" }] });
+      await writeFile(join(root, path), "safe()\nNEEDLE\n");
+      enforcer.turnEnded();
+      await enforcer.settle();
+      expect(requestSteer.mock.calls.map(call => call[3])).toMatchObject([
+        { revision: 1 }, { revision: 2, scope: [path], generatedEdit: { violations: [{ ruleId: "test:needle", path, span: { startLine: 1 } }] } },
+      ]);
+    } finally {
+      vi.mocked(writeFile).mockReset();
+      await enforcer.close();
+    }
   });
 
   // A check of several where one log edit's stored text cannot be loaded: that edit alone fails, as `#check` fails it,
@@ -1427,11 +1471,12 @@ describe("mechanical code rule regressions", () => {
     const { enforcer } = await fixture({ audits: recorder, codeRules: [needleCodeRule(1), needleBudgetRule()] });
     const logged = [...LOGGED, "api/z_big.py"];
     // Past the bytes the evaluator keeps in memory, so it is stored on disk, and read back as it is checked.
-    const text = (path: string) => (path === "api/z_big.py" ? "x".repeat(9 * 1024 * 1024) : "safe()\n");
+    const text = (path: string) => (path === "api/z_big.py" ? "x".repeat(MAX_PENDING_BYTES + 1) : "safe()\n");
+    let spool: string;
     try {
       await enforcer.openWorkspace("lost-in-several");
       await settled(enforcer);
-      vi.mocked(readFile).mockRejectedValueOnce(new Error("Retained source is unavailable"));
+      const reads = vi.mocked(readFile).mockClear().mockRejectedValueOnce(new Error("Retained source is unavailable"));
       await enforcer.auditGeneratedEdits("lost-in-several", {
         revision: 1, checkpoints: ["edit"], mode: "log", edits: logged.map(path => ({ path, language: "python" as const, generatedText: text(path) })),
       });
@@ -1441,10 +1486,16 @@ describe("mechanical code rule regressions", () => {
       expect(auditForPath(audits, "api/z_big.py")).toMatchObject({
         result: { status: "failed", failures: [expect.objectContaining({ message: "Retained source is unavailable" })] },
       });
+      spool = String(reads.mock.calls[0]![0]);
+      const before = audits.size;
+      enforcer.turnEnded();
+      await enforcer.settleGeneratedEdits();
+      expect([...audits.values()].slice(before)).toMatchObject([{ paths: ["api/z_big.py"], mode: "log", result: { status: "completed" } }]);
     } finally {
       vi.mocked(readFile).mockReset();
       await enforcer.close();
     }
+    expect(existsSync(spool)).toBe(false);
   });
 
   // A check of several none of whose texts could be read ends the tool call's revision, whose first edit was checked
@@ -1472,6 +1523,10 @@ describe("mechanical code rule regressions", () => {
         ["api/own1.py", "completed"], ["api/l0.py", "failed"], ["api/own2.py", "failed"],
       ]);
       expect(failures.filter(item => item.message.includes("injected steer failure")).map(item => item.path)).toEqual(["api/own2.py"]);
+      // The unreadable edit ended the revision. Only its readable sibling had a finding to send again.
+      enforcer.turnEnded();
+      await enforcer.settleGeneratedEdits();
+      expect(requestSteer.mock.calls.map(([, , , metadata]) => metadata?.scope)).toEqual([["api/own1.py"], ["api/own1.py"]]);
     } finally { await enforcer.close(); }
   });
 
@@ -1695,6 +1750,7 @@ describe("mechanical code rule regressions", () => {
   });
 
   it("audits a Git checkout through the native repository index and records its clean directories for reuse", async () => {
+    const store = await ownContentStore();
     const { recorder, audits } = recordingAudits();
     const { root, enforcer } = await fixture({ audits: recorder });
     try {
@@ -1706,7 +1762,6 @@ describe("mechanical code rule regressions", () => {
       execFileSync("git", ["-c", "user.name=Rerail", "-c", "user.email=rerail@local", "commit", "--quiet", "-m", "seed"], { cwd: root });
       await writeFile(join(root, "api", "ignored.py"), "NEEDLE\n");
       await enforcer.openWorkspace("git-repository-audit");
-      const before = completedDirectories();
       const [auditId] = await enforcer.audit("git-repository-audit", { scope: "repository", mode: "log" });
       expect(audits.get(auditId!)?.result).toMatchObject({
         status: "completed",
@@ -1716,7 +1771,7 @@ describe("mechanical code rule regressions", () => {
         ],
         failures: [expect.objectContaining({ path: "api/binary.py", code: "source-incomplete", stage: "read" })],
       });
-      expect(completedDirectories()).toBeGreaterThan(before);
+      expect(completedDirectories(store)).toBeGreaterThan(0);
     } finally { await enforcer.close(); }
   });
 
@@ -2145,16 +2200,18 @@ describe("mechanical code rule regressions", () => {
     }
   }, 60_000);
 
-  it("reports the whole file when the edit it overtook had no known earlier text", async () => {
+  it.each(["earlier text", "stored edit"])("reports the whole file when the superseded edit's %s could not be read", async missing => {
     const { recorder, audits } = recordingAudits();
     const { enforcer } = await fixture({ scope: "ai-output", audits: recorder });
     try {
       await enforcer.openWorkspace("unknown-overtaken");
-      // A shell write whose earlier text is unknown, superseded before it was checked by an edit that knows its own.
+      // A large preimage puts the first edit on disk. Fail its read when the next write overtakes it.
+      const before = missing === "stored edit" ? { previousText: "x".repeat(MAX_PENDING_BYTES + 1) } : { previousReadError: "Source changed outside a tool" };
       const written = "NEEDLE\nsafe()\n";
       await enforcer.auditGeneratedEdits("unknown-overtaken", {
-        revision: 1, checkpoints: ["edit"], edits: [{ path: "api/shell.py", language: "python", previousReadError: "Source changed outside a tool", generatedText: written }],
+        revision: 1, checkpoints: ["edit"], edits: [{ path: "api/shell.py", language: "python", ...before, generatedText: written }],
       });
+      if (missing === "stored edit") vi.mocked(readFile).mockRejectedValueOnce(new Error("Retained source is unavailable"));
       await enforcer.auditGeneratedEdits("unknown-overtaken", {
         revision: 2, checkpoints: ["edit"], edits: [{ path: "api/shell.py", language: "python", previousText: written, generatedText: `${written}ok()\n` }],
       });
@@ -2162,6 +2219,7 @@ describe("mechanical code rule regressions", () => {
       const shell = [...audits.values()].filter(audit => audit.paths.includes("api/shell.py"));
       expect(shell.map(audit => [audit.revision, audit.result?.status, audit.result?.violations?.length])).toEqual([[1, "superseded", 0], [2, "completed", 1]]);
     } finally {
+      vi.mocked(readFile).mockReset();
       await enforcer.close();
     }
   });
@@ -2234,6 +2292,30 @@ describe("mechanical code rule regressions", () => {
       // The fix is a suggestion only: the source on disk is untouched.
       expect(await readFile(join(root, "web", "App.tsx"), "utf8")).toBe(source);
     } finally { await enforcer.close(); }
+  });
+
+  it("steers under the rules that replaced those checking the edit, without a second write", async () => {
+    const { recorder, audits } = firstResultAudits();
+    const { enforcer, rules, requestSteer } = await fixture({ audits: recorder });
+    const apply = vi.spyOn(native.loadNativeBinding().CodeRuleDslWorkspace.prototype, "tryApply");
+    try {
+      await enforcer.openWorkspace("replaced");
+      await settled(enforcer);
+      apply.mockImplementationOnce(() => {
+        rules.upsert(needleCodeRule(2, "FRESH", "FRESH"));
+        enforcer.refreshCodeRules();
+        return null;
+      });
+      await enforcer.auditGeneratedEdits("replaced", {
+        revision: 1, checkpoints: ["edit"], edits: [{ path: "api/a.py", language: "python", generatedText: "NEEDLE\nFRESH\n" }],
+      });
+      await enforcer.settleGeneratedEdits();
+      expect(requestSteer.mock.calls.map(([, , , meta]) => meta?.generatedEdit?.violations)).toMatchObject([[{ code: "FRESH", path: "api/a.py" }]]);
+      expect([...audits.values()].at(-1)?.ruleRevisions).toMatchObject([{ ruleId: "test:needle", revision: 2 }]);
+    } finally {
+      apply.mockRestore();
+      await enforcer.close();
+    }
   });
 
   it("records the replacement catalog that evaluates a queued edit", async () => {
@@ -2618,9 +2700,10 @@ describe("mechanical code rule regressions", () => {
   });
 
   it("records a Git checkout's clean directories while another process holds the store writer", async () => {
+    const store = await ownContentStore();
     const { recorder, audits } = recordingAudits();
     const { root, enforcer } = await fixture({ audits: recorder });
-    const holder = await storeWriterHolder(process.env.RERAIL_CONTENT_STORE_PATH!);
+    const holder = await storeWriterHolder(store);
     // Only a JavaScript thread left free while the reuse-cache write waits can hand the lock back.
     const binding = holdStoreWriterForCompletion(holder, () =>
       queueHostTurn(() => void holder.request("release").catch(() => undefined)));
@@ -2631,14 +2714,13 @@ describe("mechanical code rule regressions", () => {
       execFileSync("git", ["add", "--", ".gitignore", "api/a.py"], { cwd: root });
       execFileSync("git", gitCommit, { cwd: root });
       await enforcer.openWorkspace("busy-store-completion");
-      const before = completedDirectories();
       const [auditId] = await enforcer.audit("busy-store-completion", { scope: "repository", mode: "log" });
       expect(audits.get(auditId!)?.result).toMatchObject({
         status: "completed",
         violations: [expect.objectContaining({ path: "api/a.py", code: "NEEDLE" })],
         failures: [],
       });
-      expect(completedDirectories()).toBeGreaterThan(before);
+      expect(completedDirectories(store)).toBeGreaterThan(0);
     } finally {
       binding.mockRestore();
       await holder.close();
@@ -2681,9 +2763,10 @@ describe("mechanical code rule regressions", () => {
   }, 60_000);
 
   it("keeps a finished audit's violations when its reuse-cache write fails", async () => {
+    const store = await ownContentStore();
     const { recorder, audits } = recordingAudits();
     const { root, enforcer } = await fixture({ audits: recorder });
-    const holder = await storeWriterHolder(process.env.RERAIL_CONTENT_STORE_PATH!);
+    const holder = await storeWriterHolder(store);
     // The lock is the reuse-cache write's alone: freed once that write has failed, so a write the audit queues after it
     // (a tape, the memo) waits on no lock to its 120 s deadline (`JOB_DEADLINE`), which ran this case past its limit on Windows.
     const binding = holdStoreWriterForCompletion(holder, settled =>
@@ -2695,10 +2778,9 @@ describe("mechanical code rule regressions", () => {
       execFileSync("git", ["add", "--", ".gitignore", "api/a.py"], { cwd: root });
       execFileSync("git", gitCommit, { cwd: root });
       await enforcer.openWorkspace("failed-completion");
-      const before = completedDirectories();
       const [auditId] = await enforcer.audit("failed-completion", { scope: "repository", mode: "log" });
       await holder.request("release");
-      expect(completedDirectories()).toBe(before);
+      expect(completedDirectories(store)).toBe(0);
       expect(audits.get(auditId!)?.result).toMatchObject({
         status: "completed",
         violations: [expect.objectContaining({ path: "api/a.py", code: "NEEDLE" })],
@@ -2857,7 +2939,8 @@ describe("mechanical code rule regressions", () => {
   }, 30_000);
 
   it("ends a result's wait for the steering edits when the evaluator stops before checking them", async () => {
-    const { enforcer, rules } = await fixture();
+    const { root, enforcer, rules, requestSteer } = await fixture();
+    await writeFile(join(root, "api/own.py"), "TWO\n");
     const unpaged = () => { throw new Error("the workspace is never paged"); };
     const cannotApply = async () => { throw new Error("the replacement cannot apply"); };
     const failing = Object.assign(pagingWorkspace(unpaged), { applyAsync: cannotApply, applyBufferAsync: cannotApply });
@@ -2867,13 +2950,19 @@ describe("mechanical code rule regressions", () => {
       // A rule change makes the next check replace the workspace first, and the replacement fails: no edit is checked.
       rules.upsert(needleCodeRule(2, "TWO", "TWO"));
       await enforcer.auditGeneratedEdits("pump-fails", {
-        revision: 1, checkpoints: ["edit"], edits: [{ path: "api/own.py", language: "python", generatedText: "NEEDLE\n" }],
+        revision: 1, checkpoints: ["edit"], edits: [{ path: "api/own.py", language: "python", generatedText: "TWO\n" }],
       });
       const first = await Promise.race([
         enforcer.settleGeneratedEdits("steering").then(() => "the wait ended"),
         settled(enforcer).then(() => "the evaluator stopped"),
       ]);
       expect(first).toBe("the wait ended");
+      binding.mockRestore();
+      enforcer.refreshCodeRules();
+      await enforcer.settleGeneratedEdits();
+      expect(requestSteer.mock.calls.map(([, , , metadata]) => metadata?.generatedEdit?.violations)).toMatchObject([
+        [{ path: "api/own.py", code: "TWO" }],
+      ]);
     } finally {
       binding.mockRestore();
       await enforcer.close();

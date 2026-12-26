@@ -12,10 +12,10 @@
  * finding the edit caused elsewhere.
  *
  * A file whose text on disk is not the text its edit wrote, before or after the run (another writer changed it), is
- * left to the runs after edits, which wait for this session's next write of it; so are a check's files when the
- * session is lost while it runs, unless the checkout was removed meanwhile (`rr-removed-checkout.ts`): then they go
- * nowhere. A check whose rules passed a budget over the checkout, or whose turn did not come within its wait (decision
- * 0781), records each rule as a coverage gap that says why, and its files go to no run after edits, which would read
+ * left to the runs after edits, which check it at this session's next write of it or the turn's end, for the session's
+ * lines the file still holds; so are a check's files when the session is lost while it runs, unless the checkout was
+ * removed meanwhile (`rr-removed-checkout.ts`): then they go nowhere. A check whose wait expired asks the session for another turn. A check whose rules passed a budget over the
+ * checkout records each rule as a coverage gap, and its files go to no run after edits, which would read
  * the whole checkout cold too. A file the session could not read (another program held it) is recorded as a failure,
  * as the native check records it, and checked at the write or walk that reads it.
  */
@@ -24,10 +24,9 @@ import { resolve } from "node:path";
 import { type AuditFailure, type AuditMode, type AuditOwner, type AuditRecorder, type AuditResult, type AuditScope, isCoverageGap, isSourceGap } from "../audit/audit.js";
 import type { CodeRuleEdit, CodeRuleViolation } from "../code-rule/code-rule.js";
 import type { RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
-import { editViolations, type ReportBase } from "../code-rule/edit-findings/generated-lines.js";
-import { deliverSteer, steerSourceOf, type SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
+import type { SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
 import type { CheckoutRrSession, RrSessionCheck, RrSessionFindings } from "./rr-checkout-session.js";
-import { asWritten, reportScope, type Gathered } from "./rr-edit-runs.js";
+import { asWritten, type OwedAttempt, OwedEdits, type Gathered } from "./rr-edit-runs.js";
 import { ruleSetFingerprints } from "./rr-over-budget.js";
 import { rrRunOptions, rrRunPolicies } from "./rr-runner.js";
 import { unchangedRules } from "./rr-rule-files.js";
@@ -87,45 +86,79 @@ function ranRules(failures: RrSessionFindings["failures"], rules: readonly Rerai
   return new Set(rules.map(rule => rule.id).filter(id => !failed.includes(id)));
 }
 
+function stoppedForBudget(outcome: RrStopped): boolean {
+  return (outcome.status === "unrun" && outcome.overBudget) || (outcome.status === "killed" && outcome.reason !== "aborted");
+}
+
 export class RerailEditChecks {
   readonly #host: RerailEditChecksHost;
-  /** Per file (session edits only), the preimage of its oldest edit whose generated lines no check has reported yet. */
-  readonly #bases = new Map<string, ReportBase>();
-  /** Per file (session edits only), the revision of its newest check: an older check of it reports nothing for it. */
-  readonly #newest = new Map<string, number>();
-  /** Per file (repository edits only), the revision of its newest check. */
-  readonly #repoNewest = new Map<string, number>();
+  /** Per owner, the files' newest revisions and unreported preimages: a repository edit never supersedes a session check. */
+  readonly #owed: Record<AuditOwner, OwedEdits>;
   /** The checks whose audit was started and not yet recorded as ended. */
   readonly #open = new Set<Check>();
   #closed = false;
 
-  constructor(host: RerailEditChecksHost) {
+  /** `session` is the record of the runs after edits this lane hands files to, so a handed-over file stays current. */
+  constructor(host: RerailEditChecksHost, session: OwedEdits) {
     this.#host = host;
+    this.#owed = { session, repository: new OwedEdits(host.workspaceRoot) };
+  }
+
+  turnEnded(): void {
+    this.#owed.session.turnEnded();
+    this.#owed.repository.turnEnded();
+  }
+
+  /** The catalog read the rules: a check that waited for that reading, as a rule of it had changed, runs now. */
+  rulesChanged(): void {
+    this.#owed.session.rulesChanged(this.#host.catalogRevision());
+    this.#owed.repository.rulesChanged(this.#host.catalogRevision());
   }
 
   /**
    * Checks the files of `edits` (each taken by some rule) in the session; resolves once the check is recorded and its
    * steer, if any, delivered. Files whose text on disk is not their edit's go to the runs after edits at once. A
    * change no session made (`owner` `repository`) is recorded as the repository's and steers no one, and only the
-   * session's own files go to the runs after edits, as they run only for a session.
+   * session's own files go to the runs after edits, as they run only for a session. Such a change never supersedes a
+   * session check, and a session check of the file waiting to run again still runs. The session's next write of the
+   * file measures its lines from the text that change left (`OwedEdits.note`), so it reports the session's lines that
+   * survive there and none of the other writer's.
    */
   async check(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner = "session"): Promise<void> {
     if (this.#closed) return;
     this.#recordUnread(edits.filter(edit => edit.readError !== undefined), { revision, scope, mode }, owner);
-    const files = edits.filter(edit => edit.readError === undefined).map(edit => this.#gathered(edit, revision, scope, mode, owner));
+    const files = edits.filter(edit => edit.readError === undefined)
+      .map(edit => this.#owed[owner].note({ edit, base: edit, revision, scope, mode }, owner));
     const written = files.filter(file => asWritten(this.#host.workspaceRoot, file));
     this.#handOver(files.filter(file => !written.includes(file)), owner);
-    if (written.length === 0) return;
-    const check = this.#begin(written, owner);
-    if (check.rules.length === 0) return this.#finish(check, { status: "failed", violations: [], failures: [...check.changed] });
-    const ran = await this.#host.session.check({ policies: rrRunPolicies(check.rules), options: rrRunOptions(check.rules), fingerprints: ruleSetFingerprints(check.rules) });
-    await this.#settle(check, ran);
+    if (written.length > 0) await this.#runWritten(written, owner);
+  }
+
+  async #runWritten(written: readonly Gathered[], owner: AuditOwner): Promise<void> {
+    if (this.#closed) return;
+    const owed = this.#owed[owner];
+    let check: Check | undefined;
+    await owed.runAttempt(written, {
+      owner,
+      finish: result => this.#finish(check ?? this.#begin(written, owner, []), result),
+      retry: files => this.#runWritten(files, owner),
+    }, async attempt => {
+      const active = this.#host.rules().filter(isOn);
+      if (active.length === 0) return attempt.disabled();
+      check = this.#begin(written, owner, active);
+      if (owed.holds(check)) {
+        attempt.awaitRules(this.#host.catalogRevision(), { status: "failed", violations: [], failures: [...check.changed] });
+        return;
+      }
+      const ran = await this.#host.session.check({ policies: rrRunPolicies(check.rules), options: rrRunOptions(check.rules), fingerprints: ruleSetFingerprints(check.rules) });
+      await this.#settle(check, attempt, ran);
+    });
   }
 
   /** The files of `edits` the session could not read, each recorded as a failure to read it, none run. */
   #recordUnread(edits: readonly CodeRuleEdit[], at: Pick<Gathered, "revision" | "scope" | "mode">, owner: AuditOwner): void {
     if (edits.length === 0) return;
-    const check = this.#begin(edits.map(edit => ({ edit, base: edit, ...at })), owner);
+    const check = this.#begin(edits.map(edit => ({ edit, base: edit, ...at })), owner, this.#host.rules().filter(isOn));
     const failures = edits.map(edit => ({ clauseId: "source", code: "source-incomplete" as const, message: edit.readError!, path: edit.path, stage: "read" as const }));
     this.#finish(check, { status: "failed", violations: [], failures });
   }
@@ -145,42 +178,23 @@ export class RerailEditChecks {
    */
   close(): void {
     this.#closed = true;
-    this.#bases.clear();
+    this.#owed.session.close();
+    this.#owed.repository.close();
     for (const check of [...this.#open]) this.#finish(check, { status: "interrupted" });
   }
 
   /**
-   * `edit` as a check's file: session edits keep their oldest unreported preimage; repository edits never supersede a
-   * session check, and drop any kept session preimage when the external edit changed or deleted the file. Dropping the
-   * preimage prevents external lines from later being attributed to the session, at the trade-off that a subsequent
-   * session edit after a waited or superseded check does not carry forward unreported lines from before the external
-   * write (the repository check audits the external state).
-   */
-  #gathered(edit: CodeRuleEdit, revision: number, scope: AuditScope, mode: AuditMode, owner: AuditOwner): Gathered {
-    if (owner !== "session") {
-      this.#repoNewest.set(edit.path, revision);
-      if (edit.deleted === true || edit.generatedText !== edit.previousText) this.#bases.delete(edit.path);
-      return { edit, base: edit, revision, scope, mode };
-    }
-    const base = this.#bases.get(edit.path) ?? edit;
-    this.#bases.set(edit.path, base);
-    this.#newest.set(edit.path, revision);
-    return { edit, base, revision, scope, mode };
-  }
-
-  /**
-   * `files` no check reports: a session's go to the runs after edits, which report their lines from here on; the
-   * repository's go nowhere, as no run after edits is the repository's, and leave session preimages intact.
+   * `files` whose text on disk is not their edit's: a session's go to the runs after edits, which report their lines
+   * from here on; the repository's go nowhere, as the change that left another text there is checked as one of its own,
+   * and leave session preimages intact.
    */
   #handOver(files: readonly Gathered[], owner: AuditOwner): void {
-    if (owner !== "session") return;
-    for (const file of files) this.#bases.delete(file.edit.path);
-    this.#host.fallBack(files);
+    if (owner === "session") this.#host.fallBack(files);
   }
 
   /** The check of `files`, its audit started: every active rule, less those whose files changed since the catalog read them. */
-  #begin(files: readonly Gathered[], owner: AuditOwner): Check {
-    const { rules, failures } = unchangedRules(this.#host.rules().filter(isOn));
+  #begin(files: readonly Gathered[], owner: AuditOwner, active: readonly RerailRuleEntry[]): Check {
+    const { rules, failures } = unchangedRules(active);
     const check = { files, owner, rules, changed: failures, auditId: this.#startAudit(files, owner, rules) };
     this.#open.add(check);
     return check;
@@ -190,18 +204,21 @@ export class RerailEditChecks {
    * Records how `check`'s run ended and steers its findings. A file a newer check has taken reports there; one that
    * changed on disk while the run read it goes to the runs after edits.
    */
-  async #settle(check: Check, ran: RrSessionCheck): Promise<void> {
-    if (this.#closed) return;
-    const newest = check.owner === "session" ? this.#newest : this.#repoNewest;
-    const current = check.files.filter(file => newest.get(file.edit.path) === file.revision);
-    if (ran.outcome.status !== "completed")
-      return checkoutRemoved(this.#host.workspaceRoot) ? this.#removed(check, current) : this.#unchecked(check, current, ran.outcome);
+  async #settle(check: Check, attempt: OwedAttempt, ran: RrSessionCheck): Promise<void> {
+    if (this.#closed) {
+      attempt.terminal({ status: "interrupted" });
+      return;
+    }
+    const current = attempt.current();
+    if (ran.outcome.status !== "completed") {
+      this.#unchecked(check, attempt, ran.outcome);
+      return;
+    }
     const reported = current.filter(file => asWritten(this.#host.workspaceRoot, file));
     this.#handOver(current.filter(file => !reported.includes(file)), check.owner);
-    if (check.owner === "session") for (const file of reported) this.#bases.delete(file.edit.path);
     const found = rrViolations(ran.outcome.findings, check.rules, path => !insideAny(this.#host.nestedCheckouts(), path));
-    const own = reported.flatMap(file => editViolations(reportScope(file), file.edit, found, file.base));
-    const violations = [...own, ...this.#causedElsewhere(check, found, ran.before)];
+    const owed = this.#owed[check.owner];
+    const report = owed.checkoutReport(reported, found, this.#causedElsewhere(check, found, ran.before));
     const reportedPaths = new Set(reported.map(file => file.edit.path));
     const failures = [
       ...check.changed,
@@ -209,39 +226,27 @@ export class RerailEditChecks {
       ...rrSourceGapFailures(ran.outcome.sourceGaps, path => reportedPaths.has(path)),
     ];
     const status = current.length === 0 ? "superseded" : failures.some(item => !isCoverageGap(item) && !isSourceGap(item)) ? "failed" : "completed";
-    this.#finish(check, { status, violations, failures });
-    await this.#steer(check, reported, violations);
+    attempt.complete(
+      { status, violations: report.violations, failures },
+      { forget: reported.filter(file => !report.steering.includes(file)) },
+    );
+    if (check.owner === "session")
+      await owed.steerCheckout(this.#host.steerTarget, check.rules, report, files => this.#runWritten(files, "session"));
   }
 
-  /**
-   * The check's run gave no findings, and the checkout is still there. Where its rules are out of budget here (its run
-   * passed its deadline or memory cap, or a run of them did before, here or as the first over another checkout of the
-   * repository) or its turn did not come within its wait, each rule is a coverage gap and the check completes: its
-   * files go to no run after edits, which would read the whole checkout cold too, and a file whose wait passed keeps
-   * its oldest unreported edit, so the next check of it reports its lines unless a repository edit changes the file
-   * first (`#gathered`). Else the session was lost or let go: its
-   * files still current go to the runs after edits, and the check fails, saying why its rules did not run.
-   */
-  #unchecked(check: Check, current: readonly Gathered[], outcome: RrStopped): void {
+  /** A missed turn can use the resident session again. A repository budget stop forbids even a cold fallback. */
+  #unchecked(check: Check, attempt: OwedAttempt, outcome: RrStopped): void {
+    if (checkoutRemoved(this.#host.workspaceRoot)) return attempt.terminal(removedCheckoutResult(this.#host.workspaceRoot), true);
     const failures = [...check.changed, ...rrStoppedFailures(outcome, check.rules)];
-    const gap = outcome.status === "waited" || (outcome.status === "unrun" && outcome.overBudget) || (outcome.status === "killed" && outcome.reason !== "aborted");
-    if (!gap) {
-      this.#handOver(current, check.owner);
-      this.#finish(check, { status: outcome.status === "killed" ? "interrupted" : "failed", violations: [], failures });
-      return;
+    if (outcome.status === "waited") {
+      attempt.unrun(failures, "waited");
+    } else if (stoppedForBudget(outcome)) {
+      attempt.unrun(failures, "stop", true);
+    } else {
+      const result: AuditResult = { status: outcome.status === "killed" ? "interrupted" : "failed", violations: [], failures };
+      if (check.owner === "session") attempt.handOff(result, files => this.#host.fallBack(files));
+      else attempt.unrun(failures, "failed");
     }
-    if (check.owner === "session" && outcome.status !== "waited") for (const file of current) this.#bases.delete(file.edit.path);
-    const status = current.length === 0 ? "superseded" : failures.every(isCoverageGap) ? "completed" : "failed";
-    this.#finish(check, { status, violations: [], failures });
-  }
-
-  /**
-   * The check's run gave no findings, and the checkout was removed by then (a finished agent's worktree): its files
-   * go nowhere, as nothing is left there to check, and the check ends `interrupted`, saying the checkout was removed.
-   */
-  #removed(check: Check, current: readonly Gathered[]): void {
-    if (check.owner === "session") for (const file of current) this.#bases.delete(file.edit.path);
-    this.#finish(check, removedCheckoutResult(this.#host.workspaceRoot));
   }
 
   /**
@@ -256,23 +261,6 @@ export class RerailEditChecks {
     const ran = ranRules(before.failures, check.rules);
     return found.filter(({ id, ruleId, path }) =>
       ran.has(ruleId) && !own.has(path!) && before.paths.has(path!) && !known.has(id) && unwrittenSince(this.#host.workspaceRoot, path!, before.startedAt));
-  }
-
-  /**
-   * The steering findings of the check, as one steer at its newest revision: those of the files whose edit steers, and
-   * those it caused elsewhere where one of its files' edits steers. A file whose edit only logs steers nothing.
-   */
-  async #steer(check: Check, files: readonly Gathered[], violations: readonly CodeRuleViolation[]): Promise<void> {
-    const steering = files.filter(file => file.mode === "steer");
-    const logged = new Set(files.filter(file => file.mode !== "steer").map(file => file.edit.path));
-    const steered = violations.filter(violation => !logged.has(violation.path!));
-    if (check.owner !== "session" || steering.length === 0 || steered.length === 0) return;
-    const sourceOf = steerSourceOf(check.rules.map(rule => rule.provenance));
-    const revision = Math.max(...steering.map(file => file.revision));
-    const request = { revision, sourceScope: steering.map(file => file.edit.path), violations: steered, trigger: { kind: "edit" } as const, sourceOf, generatedEdit: true };
-    await deliverSteer(this.#host.steerTarget, request).catch((error: unknown) => {
-      process.stderr.write(`rerail: a .rerail steer was not delivered: ${error instanceof Error ? error.message : String(error)}\n`);
-    });
   }
 
   /** The audit of a check, started as it is asked for: whose change it is, the rules its run carries and its files. */

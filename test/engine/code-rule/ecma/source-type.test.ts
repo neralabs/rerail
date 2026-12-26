@@ -4,12 +4,14 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuditInput, AuditRecorder, AuditResult, AuditScope } from "../../../../src/engine/audit/audit.js";
-import type { CodeRuleEdit } from "../../../../src/engine/code-rule/code-rule.js";
+import type { CodeRuleEdit, RuleSteerDelivery } from "../../../../src/engine/code-rule/code-rule.js";
+import { droppedSteers } from "../../../support/steers.js";
 import { bundledCodeRuleDslDirectory } from "../../../../src/engine/code-rule/code-rule-compile.js";
 import { languageFor, NativeCodeRuleEnforcer, sourceFactsCache, sourceFileFacts } from "../../../../src/engine/code-rule/code-rule-enforcer.js";
 import { codeRuleSchema } from "../../../../src/engine/code-rule/code-rule-schema.js";
 import type { CodeRule } from "../../../../src/engine/code-rule/code-rule-schema.js";
 import { loadNativeBinding } from "../../../../src/engine/native/native.js";
+import { ENGINE_CALL_DEADLINE_MS } from "../../../../src/engine/native/engine-call-deadline.js";
 import { testCodeRuleCatalog } from "../../../support/repository-rules.js";
 import { linkFolder } from "../../../support/platform/links.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
@@ -59,7 +61,7 @@ function counted(violations: ReadonlyArray<{ path?: string | undefined; code: st
  * edits audited in `scope` (touched-files by default), and the three ways a file reaches the engine. `sources` holds
  * what edits and snapshots send for each path; `ecmaPaths` are the files they send.
  */
-async function enforcerFor(workspaceRoot: string, codeRule: CodeRule | (() => CodeRule), sources: Sources, scope?: AuditScope) {
+async function enforcerFor(workspaceRoot: string, codeRule: CodeRule | (() => CodeRule), sources: Sources, scope?: AuditScope, delivery?: RuleSteerDelivery) {
   const current = typeof codeRule === "function" ? codeRule : () => codeRule;
   const home = await directory("rerail-package-facts-catalog-");
   const capabilitiesPath = join(home, "capabilities.json");
@@ -80,7 +82,7 @@ async function enforcerFor(workspaceRoot: string, codeRule: CodeRule | (() => Co
   const revisions: Array<{ revision: number; paths: readonly string[] }> = [];
   const enforcer = new NativeCodeRuleEnforcer(testCodeRuleCatalog(() => [current()], capabilitiesPath), {
     workspaceRoot, audits: recorder, scope: scope ?? "touched-files",
-    steerDelivery: {
+    steerDelivery: delivery ?? {
       requestSteer: async (_session, _delivery, content, metadata) => {
         steers.push({ revision: metadata?.revision, scope: metadata?.scope ?? [], content });
         return undefined;
@@ -141,7 +143,7 @@ async function enforcerFor(workspaceRoot: string, codeRule: CodeRule | (() => Co
     return evaluate([...manifests, ...ecmaPaths.map(path => ({ path, language: languageFor(path), source: sources[path]! }))]);
   };
   return {
-    audit, edit, snapshot, derived, steers, revisions, enforcer,
+    audit, edit, snapshot, derived, steers, revisions, enforcer, audits,
     /** How many audits the enforcer started. */
     auditCount: () => audits.size,
     /** The violations the audits started after the first `before` reported, per path and code. */
@@ -149,6 +151,27 @@ async function enforcerFor(workspaceRoot: string, codeRule: CodeRule | (() => Co
     acceptsPath: (path: string) => enforcer.acceptsPath(path),
     close: () => enforcer.close(),
   };
+}
+
+async function timeOut(enforcer: NativeCodeRuleEnforcer, start: () => unknown) {
+  const workspace = loadNativeBinding().CodeRuleDslWorkspace.prototype;
+  const started = Promise.withResolvers<void>();
+  const inline = vi.spyOn(workspace, "tryApply").mockReturnValueOnce(null);
+  const pending = vi.spyOn(workspace, "applyBufferAsync").mockImplementationOnce(() => {
+    started.resolve();
+    return new Promise<string>(() => {});
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await start();
+    await Promise.race([started.promise, enforcer.settleGeneratedEdits()]);
+    await vi.advanceTimersByTimeAsync(ENGINE_CALL_DEADLINE_MS);
+  } finally {
+    vi.useRealTimers();
+    inline.mockRestore();
+    pending.mockRestore();
+  }
+  await enforcer.settleGeneratedEdits();
 }
 
 const MODES = [
@@ -185,6 +208,151 @@ describe("a JavaScript or TypeScript file's module system", () => {
   const UNSET = { "lib/plain.js REQUIRE": 1, "lib/s.cjs REQUIRE": 1, "lib/plain.ts REQUIRE": 1 };
   /** The root manifest says `module`: only the `.cjs` file is CommonJS. */
   const MODULE = { "lib/s.cjs REQUIRE": 1 };
+
+  it.each(["discarded", "failed"])("recovers the manifest edit's %s steer for another source without another write", async loss => {
+    const sources = { "package.json": '{ "type": "module" }\n', "a.js": "module.exports = require('x');\n" };
+    const root = await repository(false, sources);
+    const drops = droppedSteers();
+    const requestSteer = vi.fn<RuleSteerDelivery["requestSteer"]>().mockImplementationOnce(async (_s, _d, _text, meta) => {
+      if (loss === "failed") throw new Error("send failed");
+      drops.drop({ ...meta!, scope: ["a.js"] }, 3);
+      return "discarded";
+    });
+    const { edit, enforcer, close } = await enforcerFor(root, CODE_RULE, sources, "ai-output", { ...drops, requestSteer });
+    try {
+      enforcer.updateSettings({ scope: "ai-output", mode: "log" });
+      expect(await edit()).toEqual({});
+      // The manifest's check owns the warning, not the earlier log-only edit of a.js.
+      enforcer.updateSettings({ scope: "touched-files", mode: "steer" });
+      const manifest = '{ "type": "commonjs" }\n';
+      await writeFile(join(root, "package.json"), manifest);
+      await enforcer.auditGeneratedEdits("package-facts", {
+        revision: 2, checkpoints: ["edit"], edits: [{ path: "package.json", language: "json", generatedText: manifest }],
+      });
+      await enforcer.settle();
+      if (loss === "discarded") await writeFile(join(root, "a.js"), `// moved\n${sources["a.js"]}`);
+      enforcer.turnEnded();
+      await enforcer.settle();
+      const warning = (startLine: number) => ({ violations: [{ ruleId: "source-type:require", path: "a.js", span: { startLine } }] });
+      expect(requestSteer.mock.calls.map(call => call[3])).toMatchObject([
+        { revision: 2, generatedEdit: warning(0) },
+        { revision: loss === "failed" ? 2 : 3, scope: expect.arrayContaining(["a.js"]), generatedEdit: warning(loss === "failed" ? 0 : 1) },
+      ]);
+    } finally { await close(); }
+  });
+
+  it("steers a repackaged source when the rules change during the manifest edit", async () => {
+    const sources = {
+      "package.json": '{ "type": "commonjs" }\n', "lib/package.json": '{ "type": "module" }\n',
+      "lib/a.js": "module.exports = require('x');\n",
+    };
+    const root = await repository(false, sources);
+    let rule: CodeRule = { ...CODE_RULE, mode: "log" };
+    const { edit, snapshot, enforcer, steers, audits, close } = await enforcerFor(root, () => rule, sources);
+    const apply = vi.spyOn(loadNativeBinding().CodeRuleDslWorkspace.prototype, "tryApply");
+    try {
+      expect(await edit()).toEqual({});
+      // The source now inherits CommonJS from the parent package. Only a.js goes through tryApply.
+      await unlink(join(root, "lib/package.json"));
+      expect(await snapshot()).toEqual({ "lib/a.js REQUIRE": 1 });
+      apply.mockImplementationOnce(() => {
+        rule = { ...CODE_RULE, revision: 2 };
+        enforcer.refreshCodeRules();
+        return null;
+      });
+      await enforcer.auditGeneratedEdits("package-facts", {
+        revision: 2, checkpoints: ["edit"], edits: [{ path: "lib/package.json", language: "json", deleted: true }],
+      });
+      await enforcer.settle();
+      expect(steers).toMatchObject([{ revision: 2, scope: expect.arrayContaining(["lib/a.js"]) }]);
+      expect([...audits.values()].at(-1)?.result?.violations).toMatchObject([{ path: "lib/a.js", code: "REQUIRE" }]);
+      // A later rules change must not bring back an obligation the replacement already reported.
+      rule = { ...CODE_RULE, revision: 3 };
+      enforcer.refreshCodeRules();
+      await enforcer.settle();
+      await enforcer.auditGeneratedEdits("package-facts", {
+        revision: 3, checkpoints: ["edit"], edits: [{ path: "lib/package.json", language: "json", deleted: true }],
+      });
+      await enforcer.settle();
+      expect([...audits.values()].at(-1)?.result?.violations).toEqual([]);
+    } finally {
+      apply.mockRestore();
+      await close();
+    }
+  });
+
+  it.each(["reverses", "confirms"])("matches a fresh audit when a manifest edit %s a change read during replay", async action => {
+    const manifest = '{ "type": "commonjs" }\n';
+    const module = '{ "type": "module" }\n';
+    const reverses = action === "reverses";
+    const sources = { "package.json": reverses ? manifest : module, "a.js": "module.exports = require('x');\n" };
+    const root = await repository(false, sources);
+    let rule: CodeRule = { ...CODE_RULE, mode: "log" };
+    const { edit, enforcer, audits, close } = await enforcerFor(root, () => rule, sources);
+    try {
+      expect(await edit()).toEqual(reverses ? { "a.js REQUIRE": 1 } : {});
+      // Another writer changes the module system without a hook. Only the new workspace reads it.
+      await writeFile(join(root, "package.json"), reverses ? module : manifest);
+      rule = { ...CODE_RULE, revision: 2 };
+      enforcer.refreshCodeRules();
+      // Refresh prepares the replacement. A separate edit runs the replay before the manifest changes again.
+      await writeFile(join(root, "b.js"), "1;\n");
+      await edit([{ path: "b.js", language: "javascript", generatedText: "1;\n" }]);
+      await writeFile(join(root, "package.json"), manifest);
+      await edit([{ path: "package.json", language: "json", generatedText: manifest }]);
+      const incremental = [...audits.values()].at(-1)?.result;
+      const [full] = await enforcer.audit("package-facts", { scope: "repository", mode: "log" });
+      const result = audits.get(full!)?.result;
+      expect(result?.violations).toMatchObject([{ path: "a.js", code: "REQUIRE" }]);
+      expect(incremental?.violations).toEqual(result?.violations);
+    } finally { await close(); }
+  });
+
+  it("stops retrying an edit after its second deadline and records why", async () => {
+    const sources = { "a.js": "const a = 1;\n" };
+    const { enforcer, audits, close } = await enforcerFor(await repository(false, sources), CODE_RULE, sources);
+    try {
+      await enforcer.settle();
+      const before = audits.size;
+      await timeOut(enforcer, () => enforcer.auditGeneratedEdits("package-facts", {
+        revision: 1, checkpoints: ["edit"], edits: [{ path: "a.js", language: "javascript", generatedText: sources["a.js"] }],
+      }));
+      await timeOut(enforcer, () => enforcer.refreshCodeRules());
+      enforcer.turnEnded();
+      enforcer.refreshCodeRules();
+      await enforcer.settleGeneratedEdits();
+      const message = `the engine did not finish checking a.js within ${ENGINE_CALL_DEADLINE_MS / 1000} s, so it was stopped for this check; other repositories' checks go on`;
+      expect([...audits.values()].slice(before).map(a => a.result)).toMatchObject([
+        { status: "failed" }, { status: "failed", failures: [{ path: "a.js", message }] },
+      ]);
+    } finally { await close(); }
+  });
+
+  it("rechecks a timed-out edit with an unreported package.json change, like a fresh repository audit", async () => {
+    const sources = { "package.json": '{ "type": "module" }\n', "a.js": "const a = 1;\n" };
+    const root = await repository(false, sources);
+    const { edit, enforcer, audits, close } = await enforcerFor(root, CODE_RULE, sources);
+    const latest = () => [...audits.values()].at(-1)?.result;
+    try {
+      expect(await edit()).toEqual({});
+      const generatedText = "module.exports = require('x');\n";
+      await writeFile(join(root, "a.js"), generatedText);
+      await timeOut(enforcer, () => enforcer.auditGeneratedEdits("package-facts", {
+        revision: 2, checkpoints: ["edit"], edits: [{ path: "a.js", language: "javascript", generatedText }],
+      }));
+      expect(latest()?.status).toBe("failed");
+
+      // Another writer changes the module system without a hook. Only the two changes together violate the rule.
+      await writeFile(join(root, "package.json"), '{ "type": "commonjs" }\n');
+      enforcer.refreshCodeRules();
+      await enforcer.settleGeneratedEdits();
+      const retried = latest();
+      const [full] = await enforcer.audit("package-facts", { scope: "repository", mode: "log" });
+      const result = audits.get(full!)?.result;
+      expect(result?.violations).toMatchObject([{ path: "a.js", code: "REQUIRE" }]);
+      expect(retried?.violations).toEqual(result?.violations);
+    } finally { await close(); }
+  });
 
   it.each(MODES)("follows its package.json type alike through %s, an edit and a snapshot, and follows a type change", async (_name, git) => {
     const root = await repository(git, SOURCES);
@@ -438,6 +606,30 @@ describe("a package.json edit alone", () => {
       id: "budget", violation: { code: "BUDGET", anchor: "witness.span", message: "Too many files" },
       budget: { query: { evidence: { as: "n", query: { ast: { language: "typescript", rule: { kind: "program" } } }, project: { path: "file.path" } } }, count: { lte: 100 } },
     }],
+  });
+
+  it("checks the steering edit alone when the log edit in its batch times out again", async () => {
+    const sources = { "slow.js": "const x = 1;\n", "own.js": "const y = 2;\n" };
+    const { enforcer, audits, steers, close } = await enforcerFor(await repository(false, sources), CROSS_FILE, sources);
+    try {
+      await timeOut(enforcer, async () => {
+        await enforcer.auditGeneratedEdits("package-facts", {
+          revision: 1, checkpoints: ["edit"], mode: "log", edits: [{ path: "slow.js", language: "javascript", generatedText: sources["slow.js"] }],
+        });
+        await enforcer.auditGeneratedEdits("package-facts", {
+          revision: 2, checkpoints: ["edit"], edits: [{ path: "own.js", language: "javascript", generatedText: sources["own.js"] }],
+        });
+      });
+      expect([...audits.values()].map(a => a.result?.status)).toEqual(["failed", "failed"]);
+      await timeOut(enforcer, () => enforcer.refreshCodeRules());
+      enforcer.turnEnded();
+      await enforcer.settle();
+      expect(steers).toMatchObject([{ revision: 2, scope: ["own.js"] }]);
+      expect([...audits.values()].filter(a => a.paths.includes("own.js")).at(-1)?.result).toMatchObject({
+        status: "completed", violations: [{ path: "own.js", code: "PROGRAM" }],
+      });
+      expect([...audits.values()].filter(a => a.paths.includes("slow.js")).map(a => a.result?.status)).toEqual(["failed", "failed"]);
+    } finally { await close(); }
   });
 
   it("refreshes the sources below a walk's manifest edit checked in one engine call with a tool call's edit, where a rule counts across files", async () => {
