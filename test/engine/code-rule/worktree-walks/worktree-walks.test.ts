@@ -31,7 +31,7 @@ const OTHER_FILES = ["g0.py", "g1.py", "g2.py", "g3.py", "g4.py", "g5.py"];
 const UNREACHED_WAIT_MS = 600_000;
 /** Files under `src/` a command rewrites with the text they had: more than `UNCHANGED_ROOM` holds. */
 const UNCHANGED_FILES = Array.from({ length: 40 }, (_, index) => `u${index}.py`);
-/** Room for more texts than a walk reads at one time, whatever order it reads them in, and fewer than it reads in all. */
+/** Room for twice the sixteen files a walk reads at one time, in whatever order, and for fewer than it reads in all. */
 const UNCHANGED_ROOM = 32 * TWO_BRANCH_FILE_BYTES;
 
 describe("WorktreeWalks", () => {
@@ -245,7 +245,7 @@ describe("WorktreeWalks", () => {
       command: "writes and switches the branch of a worktree the session knows", known: true, others: [], read: [...TWO_BRANCH_FILES, ...COMMAND_FILES],
       run: worktree => git(worktree, "switch", "--quiet", "two"),
     },
-  ])("stays within two files' worth of text after a command $command, and judges each file as one walk would", async command => {
+  ])("reads no more than two files' worth of text the session has yet to take after a command $command, and judges each file as one walk would", async command => {
     const whole = await commandLook(command);
     const { held, reads, edits } = await commandLook(command, 2 * TWO_BRANCH_FILE_BYTES);
     expect(held).toBeGreaterThan(TWO_BRANCH_FILE_BYTES);
@@ -391,8 +391,7 @@ describe("WorktreeWalks", () => {
       },
     },
     {
-      writer: "the agent", change: "rewrites and commits a file",
-      whole: name => [{ path: `../w/src/${name}.py`, attribution: "writer", previousText: twoBranchText(name, 2), generatedText: twoBranchText(name, 1) }],
+      writer: "the agent", change: "rewrites and commits a file", switchedTextToo: true,
       judged: name => [{ path: `../w/src/${name}.py`, attribution: "writer", previousText: twoBranchText(name, 1), generatedText: twoBranchText(name, 2) }],
       run: async (worktree, name) => {
         const path = join(worktree, "src", `${name}.py`);
@@ -434,10 +433,8 @@ describe("WorktreeWalks", () => {
     const whole = await afterSwitch(change, two.name);
     const edits = change.judged(two.name);
     const total = TWO_BRANCH_FILES.length;
-    expect({ whole, two }).toStrictEqual({
-      whole: { name: two.name, total, first: total, edits: [...change.whole?.(two.name) ?? [], ...edits] },
-      two: { name: two.name, total, first: 2, edits },
-    });
+    const all = change.switchedTextToo === true ? { ...whole, edits: whole.edits.slice(-edits.length) } : whole;
+    expect({ all, two }).toStrictEqual({ all: { name: two.name, total, first: total, edits }, two: { name: two.name, total, first: 2, edits } });
   });
 
   // The evaluator still holds the text a session's edit left of a file in a worktree Git removed and added again at its
@@ -1015,8 +1012,11 @@ interface SwitchEdit {
 interface AfterSwitch {
   readonly writer: "the agent" | "another writer";
   readonly change: string;
-  /** What a walk that read the switch whole audits before `judged`: it takes the switched text for the agent's edit too, as without parts (#1956). */
-  readonly whole?: (name: string) => readonly SwitchEdit[];
+  /**
+   * A walk that read the switch whole may first take the switched text for the agent's edit too, as without parts
+   * (#1956). The case then compares its last edits alone, so a mend of #1956 passes it.
+   */
+  readonly switchedTextToo?: true;
   readonly judged: (name: string) => readonly SwitchEdit[];
   readonly run: (worktree: string, name: string) => Promise<void>;
 }
@@ -1124,10 +1124,10 @@ async function commandLook({ known, others, read, run }: CommandLook, textBytes?
 }
 
 /**
- * `walks` as a session sees them, measuring, once `count` names a folder, the most text of its files the walks held at
- * once: what the reads kept (`texts`) and no take has let go of. A take lets go of what was read before it began once it
- * ends, its audits done, so a part read while the part before is still being taken counts beside it. Read as each take
- * begins and ends.
+ * `walks` as a session sees them, measuring, once `count` names a folder, the most text of its files read and not yet
+ * taken at one time: what the reads kept (`texts`), less what was read before a take began once that take has ended, its
+ * audits done. So a part read while the part before is still being taken counts beside it. Read as each take begins and
+ * ends. It sees no text that something still refers to after its take: only a daemon's memory shows that.
  */
 function heldTexts(walks: WorktreeWalks): { walks: WorktreeWalks; count: (folder: string) => void; most: () => number } {
   const state = { folder: "", taken: 0, most: 0 };
