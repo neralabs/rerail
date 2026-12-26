@@ -32,6 +32,7 @@ import {
   GitReads,
   gitUnmergedReader,
   headMovedOnlyByCommits,
+  readGitBlobGroups,
   readGitBlobIds,
   readGitBlobs,
   type ChangedPathsListing,
@@ -333,7 +334,7 @@ interface GitVerdict {
 }
 /** What Git holds for a walk's changes in one checkout, as one reading of its verdicts finds it (`#gitVerdicts`). */
 interface GitBlobs {
-  /** Each change's blobs a verdict can read (`gitRevisions`). */
+  /** The blobs a verdict can read (`gitRevisions`) of each change in the group whose verdicts are made now (`readGitView`). */
   readonly blobs: ReadonlyMap<string, Buffer>;
   /** `HEAD` now. */
   readonly head: string;
@@ -356,29 +357,81 @@ interface GitView extends GitBlobs {
 }
 /** What a reading knows of a checkout's Git before it reads a blob: `HEAD`, how it moved, the unmerged entries. */
 type GitState = Omit<GitBlobs, "blobs" | "crlf">;
+/** What a reading's verdicts are made against but the blobs, which come a group at a time (`readGitView`). */
+type GitReadingView = Omit<GitBlobs, "blobs">;
 /** Which blobs a reading asks of each change (`gitRevisions`): the index's too once a merge is known stopped. */
 type BlobAsk = Pick<GitState, "committed" | "before"> & { readonly index: boolean };
+/** A change's verdict, from a view that holds its blobs; undefined where it has none (`#gitVerdict`). */
+type VerdictOf = (view: GitView, change: CheckoutEdit) => GitVerdict | undefined;
 /**
- * A reading of `checkout`'s Git for `named`, its changes there. The index's blobs are read only while a merge is
- * stopped: where the entries cannot say before the read (`stoppedByEntries`) and the blobs then show a merge stopped
- * (`stoppedByConflicts`), Git is read again with them, as one reading.
+ * How many bytes of blobs a reading of Git's verdicts holds before it makes their changes' verdicts and lets them go
+ * (`readGitBlobGroups`). Git's answers come through one process whatever this is, so it bounds memory, not time.
  */
-async function readGitView(discovery: SourceDiscovery, checkout: string, named: readonly CheckoutEdit[]): Promise<GitView | undefined> {
+const GIT_BLOB_GROUP_BYTES = 8 * 1024 * 1024;
+/**
+ * A reading of `checkout`'s Git for `named`, its changes there, with their verdicts (`verdictOf`), made from each group
+ * of blobs as Git answers it. The index's blobs are read only while a merge is stopped: where the entries cannot say
+ * before the read (`stoppedByEntries`), the verdicts are made as for no stop, and where the blobs show a conflict wrote
+ * a change (`conflictedByGit`), Git is read again with them, as one reading, and the conflicts that read shows choose
+ * between its verdicts as stopped or not.
+ */
+async function readGitView(
+  discovery: SourceDiscovery,
+  checkout: string,
+  named: readonly CheckoutEdit[],
+  verdictOf: VerdictOf,
+): Promise<VerdictReading | undefined> {
   const state = await readGitState(discovery, checkout);
   if (state === undefined) return undefined;
-  const paths = named.map(({ path }) => path);
+  // Each group's verdicts read the line endings, so they are known before the first blob.
+  const crlf = await discovery.git.run(signal => readGitCrlfPaths(checkout, named.map(({ path }) => path), { signal }));
+  const view = { ...state, crlf };
   const known = stoppedByEntries(state);
-  const [blobs, crlf] = await Promise.all([
-    askedBlobs(discovery, checkout, paths, { ...state, index: known === true }),
-    discovery.git.run(signal => readGitCrlfPaths(checkout, paths, { signal })),
-  ]);
-  const view = { ...state, blobs, crlf };
-  const stopped = known ?? stoppedByConflicts(view, named);
-  if (known !== undefined || !stopped) return { ...view, stopped };
-  // The first read's blobs go before the second's arrive, so a reading never holds two sets of them.
-  blobs.clear();
-  const again = { ...view, blobs: await askedBlobs(discovery, checkout, paths, { ...state, index: true }) };
-  return { ...again, stopped: stoppedByConflicts(again, named) };
+  const first = await groupVerdicts(discovery, checkout, named, { view, index: known === true, stops: [known ?? false], verdictOf });
+  if (known !== undefined || !first.conflicted) return { view, verdicts: first.verdicts[0]! };
+  // The first read's verdicts go before the second's are made, so a reading never holds two sets of them.
+  first.verdicts[0]!.clear();
+  const again = await groupVerdicts(discovery, checkout, named, { view, index: true, stops: [false, true], verdictOf });
+  return { view, verdicts: again.verdicts[again.conflicted ? 1 : 0]! };
+}
+/** What one read of a reading asks of Git and how its verdicts are made (`groupVerdicts`): a set of them for each of `stops`. */
+interface GroupAsk {
+  readonly view: GitReadingView;
+  readonly index: boolean;
+  readonly stops: readonly boolean[];
+  readonly verdictOf: VerdictOf;
+}
+/** The verdicts of a read for each of its stops, and whether a conflict wrote one of its changes (`conflictedByGit`). */
+interface GroupVerdicts {
+  readonly verdicts: Array<Map<string, GitVerdict>>;
+  conflicted: boolean;
+}
+/**
+ * The blobs `ask` names of each of `named` (`gitRevisions`), by one `git cat-file --batch`, and their verdicts, made
+ * from each group of them as it is read (`readGitBlobGroups`), so a reading holds one group's blobs at a time.
+ */
+async function groupVerdicts(discovery: SourceDiscovery, checkout: string, named: readonly CheckoutEdit[], ask: GroupAsk): Promise<GroupVerdicts> {
+  const made: GroupVerdicts = { verdicts: ask.stops.map(() => new Map<string, GitVerdict>()), conflicted: false };
+  let from = 0;
+  const take = (blobs: Map<string, Buffer>, answered: number): void => {
+    const views = ask.stops.map(stopped => ({ ...ask.view, blobs, stopped }));
+    for (const change of named.slice(from, answered)) addVerdicts(made, views, change, ask.verdictOf);
+    from = answered;
+  };
+  const blobAsk = { ...ask.view, index: ask.index };
+  const revisions = named.map(({ path }) => gitRevisions(path, blobAsk));
+  // A blob larger than a source could never match its digest: it is skipped, never read into memory.
+  const options = { maxBlobBytes: MAX_SOURCE_BYTES, groupBytes: GIT_BLOB_GROUP_BYTES };
+  await discovery.git.run(signal => readGitBlobGroups(checkout, revisions, take, { ...options, signal }));
+  return made;
+}
+/** Puts `change`'s verdict from each of `views` in the set of the same stop, and notes whether a conflict wrote it. */
+function addVerdicts(made: GroupVerdicts, views: readonly GitView[], change: CheckoutEdit, verdictOf: VerdictOf): void {
+  made.conflicted ||= conflictedByGit(views[0]!, change.path, change.prior);
+  views.forEach((view, at) => {
+    const verdict = verdictOf(view, change);
+    if (verdict !== undefined) made.verdicts[at]!.set(change.edit.path, verdict);
+  });
 }
 async function readGitState(discovery: SourceDiscovery, checkout: string): Promise<GitState | undefined> {
   const { git } = discovery;
@@ -390,12 +443,6 @@ async function readGitState(discovery: SourceDiscovery, checkout: string): Promi
   const committed = moved && await git.run(signal => headMovedOnlyByCommits(checkout, from, { signal }));
   const before = from === head ? undefined : from;
   return { head, moved, committed, before, ...unmerged };
-}
-/** The blobs `ask` names of each of `paths` (`gitRevisions`), by one `git cat-file --batch`. */
-function askedBlobs(discovery: SourceDiscovery, checkout: string, paths: readonly string[], ask: BlobAsk): Promise<Map<string, Buffer>> {
-  const revisions = paths.flatMap(path => gitRevisions(path, ask));
-  // A blob larger than a source could never match its digest: it is skipped, never read into memory.
-  return discovery.git.run(signal => readGitBlobs(checkout, revisions, { maxBlobBytes: MAX_SOURCE_BYTES, signal }));
 }
 /**
  * A checkout's unmerged entries now (`SourceDiscovery.readUnmerged`), read through the session's Git reads, which `close`
@@ -452,7 +499,7 @@ async function readUnmergedView(discovery: SourceDiscovery, checkout: string): P
  * its Git verdicts read. Only that reading leaves one, so each reading of a walk is judged from what the last walk saw,
  * never from an earlier reading's.
  */
-function keepFirstSnapshot(discovery: SourceDiscovery, checkout: string, view: GitBlobs): void {
+function keepFirstSnapshot(discovery: SourceDiscovery, checkout: string, view: GitReadingView): void {
   if (!discovery.heads.has(checkout)) discovery.heads.set(checkout, view.head);
   if (!discovery.unmerged.has(checkout) && view.unmerged !== undefined) discovery.unmerged.set(checkout, view.unmerged);
 }
@@ -461,18 +508,14 @@ function keepFirstSnapshot(discovery: SourceDiscovery, checkout: string, view: G
  * modify/delete conflict can leave its file as it was, so the walk's changes need not name what stopped Git. Undefined
  * with no entries to compare (Git could not list them, or no walk has read this checkout's yet, so a conflict older
  * than the session would read as new): the changes that a conflict wrote are then all there is to go by
- * (`stoppedByConflicts`).
+ * (`conflictedByGit`).
  */
 function stoppedByEntries({ unmerged, unmergedBefore }: Pick<GitState, "unmerged" | "unmergedBefore">): boolean | undefined {
   if (unmerged === undefined || unmergedBefore === undefined) return undefined;
   return [...unmerged].some(([path, entries]) => unmergedBefore.get(path) !== entries);
 }
-/** Whether a conflict wrote one of the walk's changes `named` (`conflictedByGit`). */
-function stoppedByConflicts(view: GitBlobs, named: ReadonlyArray<{ path: string; prior: string | undefined }>): boolean {
-  return named.some(({ path, prior }) => conflictedByGit(view, path, prior));
-}
 /** The commits that moved `HEAD` since the last walk: none when something else moved it, undefined when Git cannot list them. */
-async function commitsMade(git: GitReads, checkout: string, view: GitBlobs): Promise<string[] | undefined> {
+async function commitsMade(git: GitReads, checkout: string, view: GitReadingView): Promise<string[] | undefined> {
   if (!view.committed) return [];
   const { before, head } = view;
   const commits = before === undefined ? [head] : await git.run(signal => gitCommitsBetween(checkout, before, head, { signal }));
@@ -487,7 +530,7 @@ interface CheckoutEdit {
 /** One reading of a checkout's Git verdicts (`#gitVerdicts`), and the view of Git it was made from. */
 interface VerdictReading {
   readonly verdicts: Map<string, GitVerdict>;
-  readonly view: GitBlobs;
+  readonly view: GitReadingView;
 }
 /**
  * How many readings of a checkout's Git verdicts a walk makes at most, while each finds a change Git's and `HEAD` moved
@@ -6097,22 +6140,18 @@ export class CodeRuleBridge {
 
   /** One reading of `#gitVerdicts`, from Git as it is now; undefined where Git cannot say. */
   async #readGitVerdicts(discovery: SourceDiscovery, checkout: string, named: readonly CheckoutEdit[]): Promise<VerdictReading | undefined> {
-    const view = await readGitView(discovery, checkout, named);
-    if (view === undefined) return undefined;
-    const verdicts = new Map<string, GitVerdict>();
-    for (const { edit, path, prior } of named) {
-      const verdict = edit.readError === undefined ? this.#gitVerdict(view, edit, path, prior) : undefined;
-      if (verdict !== undefined) verdicts.set(edit.path, verdict);
-    }
-    await this.#addRestoredVerdicts(discovery.git, checkout, view, named, verdicts);
-    return { verdicts, view };
+    const reading = await readGitView(discovery, checkout, named, (view, { edit, path, prior }) =>
+      edit.readError === undefined ? this.#gitVerdict(view, edit, path, prior) : undefined);
+    if (reading === undefined) return undefined;
+    await this.#addRestoredVerdicts(discovery.git, checkout, reading.view, named, reading.verdicts);
+    return reading;
   }
 
   /** Of the changes Git has not explained, those restored from a branch are Git's, their text kept for the next edit. */
   async #addRestoredVerdicts(
     git: GitReads,
     checkout: string,
-    view: GitBlobs,
+    view: GitReadingView,
     named: ReadonlyArray<{ edit: CodeRuleEdit; path: string }>,
     verdicts: Map<string, GitVerdict>,
   ): Promise<void> {
@@ -6149,7 +6188,7 @@ export class CodeRuleBridge {
   async #restoredFromBranches(
     git: GitReads,
     checkout: string,
-    view: GitBlobs,
+    view: GitReadingView,
     named: ReadonlyArray<{ edit: CodeRuleEdit; path: string }>,
   ): Promise<string[]> {
     // Git names a blob by the SHA-1, or in a SHA-256 repository the SHA-256, of its header and bytes; `HEAD`'s id says which.

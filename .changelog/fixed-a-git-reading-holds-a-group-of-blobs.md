@@ -1,0 +1,1 @@
+When an agent switches branches, pulls or merges over many files, the daemon no longer holds Git's copy of every changed file at once while it decides which files Git wrote: it judges them in groups of about 8 MiB as Git answers, and lets each group go before it reads the next.

@@ -1,0 +1,118 @@
+import { rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { asyncGitCalls, blobGroups } from "./support/bridge-mocks.js";
+import { awaitClockAfter, git, modifyDeleteBranches, opened, registerBridgeCleanup, shell, twoBranches, workspace } from "./support/bridge-harness.js";
+
+vi.mock("../../../../src/engine/git-head-reader.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGitHeadReader(await importOriginal()));
+vi.mock("../../../../src/engine/git-crlf-reader.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGitCrlfReader(await importOriginal()));
+vi.mock("node:child_process", async importOriginal => (await import("./support/bridge-mocks.js")).mockChildProcess(await importOriginal()));
+vi.mock("node:fs/promises", async importOriginal => (await import("./support/bridge-mocks.js")).mockFsPromises(await importOriginal()));
+vi.mock("../../../../src/engine/code-rule/walk-read-buffers.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockWalkReadBuffers(await importOriginal()));
+vi.mock("../../../../src/engine/git.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGit(await importOriginal()));
+
+registerBridgeCleanup();
+
+/** A repository of `count` files, `src/m<n>.py`, each `main` on `main` and `other` on the branch `other`, `lines` lines each. */
+async function branchesOfMany(count: number, lines: number): Promise<{ root: string; files: string[] }> {
+  const root = await workspace();
+  const files = Array.from({ length: count }, (_, at) => join(root, "src", `m${at}.py`));
+  git(root, "init", "--quiet", "--initial-branch=main");
+  git(root, "config", "core.autocrlf", "false");
+  for (const file of files) await writeFile(file, "main\n".repeat(lines));
+  git(root, "add", ".");
+  git(root, "commit", "--quiet", "-m", "seed");
+  git(root, "switch", "--quiet", "-c", "other");
+  for (const file of files) await writeFile(file, "other\n".repeat(lines));
+  git(root, "commit", "--quiet", "-am", "other");
+  git(root, "switch", "--quiet", "main");
+  await awaitClockAfter(...files);
+  return { root, files };
+}
+
+/** `twoBranches` under `core.autocrlf=true`, as Git for Windows' installer sets it, its files checked out again in CRLF. */
+async function crlfBranches(): Promise<string> {
+  const root = await twoBranches();
+  git(root, "config", "core.autocrlf", "true");
+  await rm(join(root, "src", "a.py"));
+  await rm(join(root, "src", "gone.py"));
+  git(root, "checkout", "--", ".");
+  await awaitClockAfter(join(root, "src", "a.py"), join(root, "src", "gone.py"));
+  return root;
+}
+
+/** `modifyDeleteBranches` with `src/c.py` changed on both sides, so a merge of `other` stops on two conflicts. */
+async function conflictingBranches(): Promise<string> {
+  const root = await workspace();
+  await modifyDeleteBranches(root, true);
+  for (const side of ["other", "ours"]) {
+    git(root, "switch", "--quiet", side);
+    await writeFile(join(root, "src", "c.py"), `${side}\n`);
+    git(root, "add", "src/c.py");
+    git(root, "commit", "--quiet", "-m", side);
+  }
+  await awaitClockAfter(join(root, "src", "c.py"), join(root, "src", "both.py"));
+  return root;
+}
+
+/** A merge of `other` that stops on its conflicts, in a pass where Git cannot list the unmerged entries. */
+function mergeUnlisted(root: string): void {
+  asyncGitCalls.failing = "--unmerged";
+  try {
+    git(root, "merge", "--quiet", "other");
+  } catch { /* The conflict is the point. */ }
+}
+
+describe("CodeRuleBridge's readings of Git's blobs", () => {
+  it("holds a switch's blobs a group at a time, each closed at the first file past the bound, and audits none of the files", async () => {
+    const { root } = await branchesOfMany(20, 100);
+    const { bridge, auditGeneratedEdits } = await opened(root);
+    blobGroups.held.length = 0;
+    blobGroups.bytes = 1_000;
+    await expect(shell(bridge, () => git(root, "switch", "--quiet", "other"))).resolves.toEqual([]);
+    // Each file's blob at the new HEAD (600 bytes) and at the one before (500): one file a group.
+    expect(blobGroups.held).toEqual(new Array<number>(20).fill(1_100));
+    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+  });
+
+  // Each change is its own group here, so a verdict made from another change's blobs, or before Git answered its own,
+  // differs from the existing cases' one group.
+  it.each([
+    ["a switch", twoBranches, (root: string) => git(root, "switch", "--quiet", "other"), []],
+    ["a pull", twoBranches, (root: string) => git(root, "pull", "--quiet", "--ff-only", ".", "other"), []],
+    ["a merge stopped on conflicts in a pass where Git could not list the unmerged entries", conflictingBranches, mergeUnlisted, []],
+    ["a checkout that writes CRLF line breaks", crlfBranches, (root: string) => git(root, "checkout", "--quiet", "other"), []],
+    ["a switch and an edit in one command", twoBranches, async (root: string) => {
+      git(root, "switch", "--quiet", "other");
+      await writeFile(join(root, "src", "a.py"), "old\nviolation\nmine\n");
+    }, [{ path: "src/a.py", language: "python", previousText: "old\nviolation\n", generatedText: "old\nviolation\nmine\n" }]],
+  ])("gives the verdicts of one group to %s, read a file at a time", async (_name, setup, act, edits) => {
+    const root = await setup();
+    const { bridge, auditGeneratedEdits } = await opened(root);
+    blobGroups.bytes = 1;
+    try {
+      await shell(bridge, () => act(root));
+    } finally {
+      asyncGitCalls.failing = undefined;
+    }
+    expect(auditGeneratedEdits.mock.calls.flatMap(([, batch]) => batch.edits)).toEqual(edits);
+  });
+
+  // Git answers the next files as the reading makes a group's verdicts, so files of 200 kB, more than a pipe holds,
+  // leave Git to resolve HEAD for the later ones after the commit: those hold its blob, and the reading is made again.
+  it("audits each file its command committed between two groups of a reading, from the tree before the commit", async () => {
+    const { root, files } = await branchesOfMany(6, 40_000);
+    const { bridge, auditGeneratedEdits } = await opened(root);
+    blobGroups.bytes = 1;
+    await shell(bridge, async () => {
+      for (const file of files) await writeFile(file, `${"main\n".repeat(40_000)}mine\n`);
+      git(root, "add", ".");
+      blobGroups.between.push(() => git(root, "commit", "--quiet", "-m", "mine"));
+    });
+    expect(blobGroups.between).toEqual([]);
+    const edits = auditGeneratedEdits.mock.calls.flatMap(([, batch]) => batch.edits);
+    expect(edits.map(({ path, previousText, generatedText }) => [path, previousText?.length, generatedText?.length])).toEqual(
+      files.map((_, at) => [`src/m${at}.py`, 200_000, 200_005]),
+    );
+  });
+});
