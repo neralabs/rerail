@@ -39,9 +39,10 @@ describe("the packs with rules written in .rerail", () => {
     const files = readdirSync(join(dirname(fileURLToPath(import.meta.url)), "packs-rerail"));
     const parts = files.flatMap(file => rerailPackParts(rerailPackFile(new URL(`packs-rerail/${file}`, import.meta.url).href)));
     expect(files.sort(compareDeterministicStrings)).toEqual(Array.from({ length: RERAIL_PACK_FILES }, (_, at) => `share-${at + 1}.test.ts`).sort(compareDeterministicStrings));
-    expect(parts.filter(part => part.checks).map(part => part.id).sort(compareDeterministicStrings)).toEqual(packs.filter(id => rerailRuleCount(id) > 0));
-    const rerailRules = (id: string): string[] => listedRules(id).filter(rule => rule.document.endsWith(".rerail")).map(rule => `${id} ${rule.id}`);
-    expect(parts.flatMap(part => part.rules.map(rule => `${part.id} ${rule}`)).sort(compareDeterministicStrings)).toEqual(packs.flatMap(rerailRules).sort(compareDeterministicStrings));
+    const shared = packs.filter(id => rerailRuleCount(id) > 0);
+    expect(parts.filter(part => part.checks).map(part => part.id).sort(compareDeterministicStrings)).toEqual(shared);
+    const expected = shared.flatMap(id => listedRules(id).map(rule => `${id} ${rule.id}`));
+    expect(parts.flatMap(part => part.rules.map(rule => `${part.id} ${rule}`)).sort(compareDeterministicStrings)).toEqual(expected.sort(compareDeterministicStrings));
   });
 });
 

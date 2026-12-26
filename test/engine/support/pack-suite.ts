@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, test } from "vitest";
 import { z } from "zod";
-import { PACK_CHECKS, validatePack, type PackValidation } from "../../../conformance/pack-validation.js";
+import { PACK_CHECKS, validatePack, validateRerailRules, type PackValidation } from "../../../conformance/pack-validation.js";
 import { compareDeterministicStrings } from "../../../src/engine/stable-json.js";
 import { fileShare } from "../../support/shards/file-share.js";
 
@@ -62,8 +62,7 @@ export function rerailRuleCount(id: string): number {
 }
 
 /**
- * What one file validates of a pack with rules written in `.rerail`: the pack's id, those of its `.rerail` rules whose
- * own work it does, and whether it holds the pack's checks and its other rules.
+ * What one file validates of a pack: its id, the exact rule ids to declare as tests, and whether to assert the checks.
  */
 export interface PackPart {
   readonly id: string;
@@ -81,9 +80,14 @@ export function rerailPackParts(file: number): PackPart[] {
   const parts: PackPart[] = [];
   let dealt = 0;
   for (const id of packs) {
-    const rerail = listedRules(id).filter(rule => rule.document.endsWith(".rerail")).map(rule => rule.id);
+    const listed = listedRules(id);
+    const rerail = listed.filter(rule => rule.document.endsWith(".rerail")).map(rule => rule.id);
     const own = rerail.filter((_, at) => (dealt + at) % RERAIL_PACK_FILES === file - 1);
-    if (own.length > 0) parts.push({ id, rules: own, checks: dealt % RERAIL_PACK_FILES === file - 1 });
+    if (own.length > 0) {
+      const checks = dealt % RERAIL_PACK_FILES === file - 1;
+      if (checks) own.push(...listed.filter(rule => !rule.document.endsWith(".rerail")).map(rule => rule.id));
+      parts.push({ id, rules: own, checks });
+    }
     dealt += rerail.length;
   }
   return parts;
@@ -99,6 +103,7 @@ type PartResult = Pick<PackValidation, "rules"> & Partial<Pick<PackValidation, "
 
 export function validatePart(directory: string, part: Pick<PackPart, "checks" | "rules">): Promise<PartResult> {
   const rerailRules = new Set(part.rules);
+  if (!part.checks) return validateRerailRules(directory, rerailRules);
   return validatePack(directory, { fixtures: !FIXTURES_IN_CONFORMANCE, rerailRules });
 }
 
@@ -110,7 +115,6 @@ export function describePackParts(parts: readonly PackPart[]): void {
   describe.each(parts)("pack $id", ({ id, rules, checks }) => {
     let validation: Promise<PartResult> | undefined;
     const validated = (): Promise<PartResult> => (validation ??= validatePart(join(PACKS, id), { rules, checks }));
-    const held = listedRules(id).filter(rule => rules.includes(rule.id) || (checks && !rule.document.endsWith(".rerail")));
 
     if (checks) {
       it.each(PACK_CHECKS)("check $number: $name", { timeout: TIMEOUT }, async ({ name }) => {
@@ -118,7 +122,7 @@ export function describePackParts(parts: readonly PackPart[]): void {
       });
     }
 
-    test.for(held.map(rule => rule.id))("rule %s", { timeout: TIMEOUT }, async (ruleId, { skip }) => {
+    test.for([...rules])("rule %s", { timeout: TIMEOUT }, async (ruleId, { skip }) => {
       const rule = (await validated()).rules.find(entry => entry.id === ruleId);
       if (rule?.status === "not-supported-yet") skip(`not supported yet: ${rule.reason}`);
       expect(rule?.status, rule?.reason).toBe("ok");
