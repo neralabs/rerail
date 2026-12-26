@@ -1641,8 +1641,8 @@ const BRANCH_TIPS_MAX_BYTES = 16 * 1024 * 1024;
  * past {@link BRANCH_TIPS_MAX_BYTES}.
  */
 export async function gitBranchTips(cwd: string, options: GitReadOptions = {}): Promise<BranchTip[]> {
-  const format = ["for-each-ref", "--format=%(objectname) %(tree)", "refs/heads", "refs/remotes"];
-  const listed = (await gitStdout(cwd, format, options.signal, BRANCH_TIPS_MAX_BYTES, "read-history"))?.trim();
+  const args = ["for-each-ref", "--format=%(objectname) %(tree)", "refs/heads", "refs/remotes"];
+  const listed = (await gitStdout(cwd, args, options.signal, BRANCH_TIPS_MAX_BYTES, "read-history"))?.trim();
   if (listed === undefined || listed === "") return [];
   const tips = new Map(listed.split("\n").map(line => line.split(" ")).map(([commit = "", tree = ""]): [string, string] => [commit, tree]));
   return [...tips].map(([commit, tree]) => (tree === "" ? { commit } : { commit, tree }));

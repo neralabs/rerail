@@ -8,7 +8,7 @@ import { RepositoryClaims } from "../../../../src/engine/code-rule/attribution/c
 import type { CodeRuleEditBatch } from "../../../../src/engine/code-rule/code-rule.js";
 import { effectOf } from "../../../support/engine/tool-effects.js";
 import { asyncGitCalls, batchWrites, discovery } from "./support/bridge-mocks.js";
-import { auditor, awaitClockAfter, checkoutsAt, commitAll, createBridge, directories, git, gitReads, listsBranches, nestedCheckout, opened, passes, readsHead, registerBridgeCleanup, response, shell, twoBranches, whileVerdictsRead, workingIn, workspace } from "./support/bridge-harness.js";
+import { auditor, awaitClockAfter, checkoutsAt, commitAll, createBridge, directories, git, gitReads, listsBranches, modifyDeleteBranches, nestedCheckout, opened, passes, readsHead, registerBridgeCleanup, response, shell, twoBranches, whileVerdictsRead, workingIn, workspace } from "./support/bridge-harness.js";
 
 vi.mock("../../../../src/engine/git-head-reader.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGitHeadReader(await importOriginal()));
 vi.mock("../../../../src/engine/git-crlf-reader.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGitCrlfReader(await importOriginal()));
@@ -119,6 +119,12 @@ describe("CodeRuleBridge and Git's own writes under core.autocrlf", () => {
     }
   });
 });
+
+/** The blobs each `cat-file --batch` asked for so far, sorted, one list a process: the branch check's reads of trees left out. */
+function blobsAsked(): string[][] {
+  const asked = batchWrites().filter(({ form, writes }) => form === "--batch" && writes[0]?.[0]?.endsWith(":./") !== true);
+  return asked.map(({ writes }) => writes.flat().sort());
+}
 
 describe("CodeRuleBridge and Git's own writes", () => {
   it.each([
@@ -545,6 +551,30 @@ describe("CodeRuleBridge and Git's own writes", () => {
     expect(batch.edits).toEqual([{ path: "src/a.py", language: "python", previousText: "old\nours\n", generatedText: "old\nours\nmine\n" }]);
   });
 
+  // With no entries to go by, the conflict the merge wrote in `src/c.py` is what shows it stopped; the text it merged
+  // cleanly into `src/both.py`, which no branch holds, is its index blob alone.
+  it("audits nothing a merge wrote when it stopped on a conflict in a pass where Git could not list the unmerged entries", async () => {
+    const root = await workspace();
+    await modifyDeleteBranches(root, true);
+    for (const side of ["other", "ours"]) {
+      git(root, "switch", "--quiet", side);
+      await writeFile(join(root, "src", "c.py"), `${side}\n`);
+      git(root, "add", "src/c.py");
+      git(root, "commit", "--quiet", "-m", side);
+    }
+    await awaitClockAfter(join(root, "src", "c.py"), join(root, "src", "both.py"));
+    const { bridge, auditGeneratedEdits } = await opened(root);
+    asyncGitCalls.args.length = 0;
+    asyncGitCalls.failing = "--unmerged";
+    try {
+      await shell(bridge, () => { try { git(root, "merge", "--quiet", "other"); } catch { /* The conflict is the point. */ } });
+    } finally {
+      asyncGitCalls.failing = undefined;
+    }
+    expect(asyncGitCalls.args.some(args => args.includes("--no-such-option"))).toBe(true);
+    expect(auditGeneratedEdits).not.toHaveBeenCalled();
+  });
+
   it("takes a second conflict on a file still unmerged since the last walk as Git's", async () => {
     const root = await twoBranches();
     git(root, "switch", "--quiet", "-c", "second");
@@ -779,6 +809,36 @@ describe("CodeRuleBridge and Git's own writes", () => {
     });
     await bridge.settleWorktreeWalk();
     expect(auditGeneratedEdits.mock.calls.flatMap(([, batch]) => batch.edits.map(edit => edit.path))).toEqual(["wt/src/own.py"]);
+  });
+
+  // That walk judges each file of the worktree by Git's reading. Only commits moved `HEAD` and no merge stopped, so no
+  // verdict reads a file's index or `HEAD` blob: Git is asked only for the conflict stages, which hold no blob here.
+  it("asks Git for no file's index or HEAD blob in the first walk of a worktree the session adds and commits in", async () => {
+    const root = await twoBranches();
+    const worktree = join(root, "wt");
+    const checkouts = workingIn();
+    const { bridge } = await opened(root, checkoutsAt(root, [worktree]), { checkouts });
+    await shell(bridge, async () => {
+      git(root, "worktree", "add", "--quiet", "-b", "mine", "wt", "other");
+      await writeFile(join(worktree, "src", "own.py"), "mine\n");
+      git(worktree, "add", ".");
+      git(worktree, "commit", "--quiet", "-m", "mine");
+      checkouts.register(worktree);
+    });
+    await bridge.settleWorktreeWalk();
+    expect(blobsAsked().flat().sort()).toEqual([
+      ":2:./src/a.py", ":2:./src/new.py", ":2:./src/own.py", ":3:./src/a.py", ":3:./src/new.py", ":3:./src/own.py",
+    ]);
+  });
+
+  // The process that asks for the conflict stages is the verdict's; another looks for the text the session's edit replaced.
+  it("reads the verdict of a file a shell command wrote without its index blob where Git lists no unmerged entry", async () => {
+    const root = await twoBranches();
+    const { bridge } = await opened(root);
+    await shell(bridge, () => writeFile(join(root, "src", "a.py"), "old\nmine\n"));
+    expect(blobsAsked().filter(asked => asked.some(revision => revision.startsWith(":2:")))).toEqual([
+      [":2:./src/a.py", ":3:./src/a.py", "HEAD:./src/a.py"],
+    ]);
   });
 
   // Claude Code's layout: the session adds a worktree under its folder for a subagent. Git cannot vouch for a committed

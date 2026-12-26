@@ -333,7 +333,7 @@ interface GitVerdict {
 }
 /** What Git holds for a walk's changes in one checkout, as one reading of its verdicts finds it (`#gitVerdicts`). */
 interface GitBlobs {
-  /** Each change's index blob, its conflict stages, its `HEAD` blob and, when `HEAD` moved, its blob at `before`. */
+  /** Each change's blobs a verdict can read (`gitRevisions`). */
   readonly blobs: ReadonlyMap<string, Buffer>;
   /** `HEAD` now. */
   readonly head: string;
@@ -354,7 +354,33 @@ interface GitView extends GitBlobs {
   /** A merge, rebase or cherry-pick stopped on a conflict, having not moved `HEAD` for its work so far. */
   readonly stopped: boolean;
 }
-async function readGitView(discovery: SourceDiscovery, checkout: string, paths: readonly string[]): Promise<GitBlobs | undefined> {
+/** What a reading knows of a checkout's Git before it reads a blob: `HEAD`, how it moved, the unmerged entries. */
+type GitState = Omit<GitBlobs, "blobs" | "crlf">;
+/** Which blobs a reading asks of each change (`gitRevisions`): the index's too once a merge is known stopped. */
+type BlobAsk = Pick<GitState, "committed" | "before"> & { readonly index: boolean };
+/**
+ * A reading of `checkout`'s Git for `named`, its changes there. The index's blobs are read only while a merge is
+ * stopped: where the entries cannot say before the read (`stoppedByEntries`) and the blobs then show a merge stopped
+ * (`stoppedByConflicts`), Git is read again with them, as one reading.
+ */
+async function readGitView(discovery: SourceDiscovery, checkout: string, named: readonly CheckoutEdit[]): Promise<GitView | undefined> {
+  const state = await readGitState(discovery, checkout);
+  if (state === undefined) return undefined;
+  const paths = named.map(({ path }) => path);
+  const known = stoppedByEntries(state);
+  const [blobs, crlf] = await Promise.all([
+    askedBlobs(discovery, checkout, paths, { ...state, index: known === true }),
+    discovery.git.run(signal => readGitCrlfPaths(checkout, paths, { signal })),
+  ]);
+  const view = { ...state, blobs, crlf };
+  const stopped = known ?? stoppedByConflicts(view, named);
+  if (known !== undefined || !stopped) return { ...view, stopped };
+  // The first read's blobs go before the second's arrive, so a reading never holds two sets of them.
+  blobs.clear();
+  const again = { ...view, blobs: await askedBlobs(discovery, checkout, paths, { ...state, index: true }) };
+  return { ...again, stopped: stoppedByConflicts(again, named) };
+}
+async function readGitState(discovery: SourceDiscovery, checkout: string): Promise<GitState | undefined> {
   const { git } = discovery;
   const head = await git.run(signal => readGitHead(checkout, { signal }));
   if (head === undefined) return undefined;
@@ -363,12 +389,13 @@ async function readGitView(discovery: SourceDiscovery, checkout: string, paths: 
   const moved = from !== head;
   const committed = moved && await git.run(signal => headMovedOnlyByCommits(checkout, from, { signal }));
   const before = from === head ? undefined : from;
-  const [blobs, crlf] = await Promise.all([
-    // A blob larger than a source could never match its digest: it is skipped, never read into memory.
-    git.run(signal => readGitBlobs(checkout, paths.flatMap(path => gitRevisions(path, before)), { maxBlobBytes: MAX_SOURCE_BYTES, signal })),
-    git.run(signal => readGitCrlfPaths(checkout, paths, { signal })),
-  ]);
-  return { blobs, head, moved, committed, before, crlf, ...unmerged };
+  return { head, moved, committed, before, ...unmerged };
+}
+/** The blobs `ask` names of each of `paths` (`gitRevisions`), by one `git cat-file --batch`. */
+function askedBlobs(discovery: SourceDiscovery, checkout: string, paths: readonly string[], ask: BlobAsk): Promise<Map<string, Buffer>> {
+  const revisions = paths.flatMap(path => gitRevisions(path, ask));
+  // A blob larger than a source could never match its digest: it is skipped, never read into memory.
+  return discovery.git.run(signal => readGitBlobs(checkout, revisions, { maxBlobBytes: MAX_SOURCE_BYTES, signal }));
 }
 /**
  * A checkout's unmerged entries now (`SourceDiscovery.readUnmerged`), read through the session's Git reads, which `close`
@@ -431,14 +458,18 @@ function keepFirstSnapshot(discovery: SourceDiscovery, checkout: string, view: G
 }
 /**
  * Whether a merge, rebase or cherry-pick stopped on a conflict since the last walk: the unmerged entries changed. A
- * modify/delete conflict can leave its file as it was, so the walk's changes need not name what stopped Git. With no
- * entries to compare (Git could not list them, or no walk has read this checkout's yet, so a conflict older than the
- * session would read as new), the changes that a conflict wrote (`conflictedByGit`) are all there is to go by.
+ * modify/delete conflict can leave its file as it was, so the walk's changes need not name what stopped Git. Undefined
+ * with no entries to compare (Git could not list them, or no walk has read this checkout's yet, so a conflict older
+ * than the session would read as new): the changes that a conflict wrote are then all there is to go by
+ * (`stoppedByConflicts`).
  */
-function stoppedSince(view: GitBlobs, named: ReadonlyArray<{ path: string; prior: string | undefined }>): boolean {
-  const { unmerged, unmergedBefore } = view;
-  if (unmerged === undefined || unmergedBefore === undefined) return named.some(({ path, prior }) => conflictedByGit(view, path, prior));
+function stoppedByEntries({ unmerged, unmergedBefore }: Pick<GitState, "unmerged" | "unmergedBefore">): boolean | undefined {
+  if (unmerged === undefined || unmergedBefore === undefined) return undefined;
   return [...unmerged].some(([path, entries]) => unmergedBefore.get(path) !== entries);
+}
+/** Whether a conflict wrote one of the walk's changes `named` (`conflictedByGit`). */
+function stoppedByConflicts(view: GitBlobs, named: ReadonlyArray<{ path: string; prior: string | undefined }>): boolean {
+  return named.some(({ path, prior }) => conflictedByGit(view, path, prior));
 }
 /** The commits that moved `HEAD` since the last walk: none when something else moved it, undefined when Git cannot list them. */
 async function commitsMade(git: GitReads, checkout: string, view: GitBlobs): Promise<string[] | undefined> {
@@ -477,9 +508,17 @@ function findsGitWrite(verdicts: ReadonlyMap<string, GitVerdict>): boolean {
 async function headStill(discovery: SourceDiscovery, checkout: string, head: string): Promise<boolean> {
   return await discovery.git.run(signal => gitHead(checkout, { signal })) === head;
 }
-function gitRevisions(path: string, before: string | undefined): string[] {
-  const revisions = [`:./${path}`, `:2:./${path}`, `:3:./${path}`, `HEAD:./${path}`];
-  return before === undefined ? revisions : [...revisions, `${before}:./${path}`];
+/**
+ * The revisions of `path` whose blobs a reading's verdicts can read: the index's only while a merge is stopped
+ * (`ask.index`); both conflict stages, which hold a blob only for a path the index has unmerged, so asking costs a line
+ * of Git's output for any other; `HEAD`'s unless only commits moved it; and, when `HEAD` moved, its blob at `before`.
+ */
+function gitRevisions(path: string, ask: BlobAsk): string[] {
+  const revisions = ask.index ? [`:./${path}`] : [];
+  revisions.push(`:2:./${path}`, `:3:./${path}`);
+  if (!ask.committed) revisions.push(`HEAD:./${path}`);
+  if (ask.before !== undefined) revisions.push(`${ask.before}:./${path}`);
+  return revisions;
 }
 /** Whether a file at `path` whose bytes have `digest` holds the blob `revision` names, in either form (`heldAs`). */
 function holdsBlob(view: GitBlobs, path: string, revision: string, digest: string): boolean {
@@ -2225,7 +2264,7 @@ function keepWalkedGit(discovery: SourceDiscovery, walk: WalkStart, scan: Source
   const keeps = (root: string): boolean => walkKeeps(discovery, walk, root);
   keepEach(discovery.heads, walk.heads, keeps);
   keepEach(discovery.unmerged, walk.unmerged, keeps);
-  // Kept after the audit: a checkout this walk was the first to pass is judged as one no walk has read (`stoppedSince`).
+  // Kept after the audit: a checkout this walk was the first to pass is judged as one no walk has read (`stoppedByEntries`).
   keepEach(discovery.unmerged, scan.unmerged, root => keeps(root) && !discovery.unmerged.has(root));
 }
 /** Puts into `into` each entry of `from` whose root `keep` takes. */
@@ -6022,16 +6061,15 @@ export class CodeRuleBridge {
 
   /** One reading of `#gitVerdicts`, from Git as it is now; undefined where Git cannot say. */
   async #readGitVerdicts(discovery: SourceDiscovery, checkout: string, named: readonly CheckoutEdit[]): Promise<VerdictReading | undefined> {
-    const read = await readGitView(discovery, checkout, named.map(({ path }) => path));
-    if (read === undefined) return undefined;
+    const view = await readGitView(discovery, checkout, named);
+    if (view === undefined) return undefined;
     const verdicts = new Map<string, GitVerdict>();
-    const view: GitView = { ...read, stopped: stoppedSince(read, named) };
     for (const { edit, path, prior } of named) {
       const verdict = edit.readError === undefined ? this.#gitVerdict(view, edit, path, prior) : undefined;
       if (verdict !== undefined) verdicts.set(edit.path, verdict);
     }
     await this.#addRestoredVerdicts(discovery.git, checkout, view, named, verdicts);
-    return { verdicts, view: read };
+    return { verdicts, view };
   }
 
   /** Of the changes Git has not explained, those restored from a branch are Git's, their text kept for the next edit. */
