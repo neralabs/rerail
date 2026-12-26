@@ -380,10 +380,12 @@ async function readGitView(
   named: readonly CheckoutEdit[],
   verdictOf: VerdictOf,
 ): Promise<VerdictReading | undefined> {
-  const state = await readGitState(discovery, checkout);
-  if (state === undefined) return undefined;
   // Each group's verdicts read the line endings, so they are known before the first blob.
-  const crlf = await discovery.git.run(signal => readGitCrlfPaths(checkout, named.map(({ path }) => path), { signal }));
+  const [state, crlf] = await Promise.all([
+    readGitState(discovery, checkout),
+    discovery.git.run(signal => readGitCrlfPaths(checkout, named.map(({ path }) => path), { signal })),
+  ]);
+  if (state === undefined) return undefined;
   const view = { ...state, crlf };
   const known = stoppedByEntries(state);
   const first = await groupVerdicts(discovery, checkout, named, { view, index: known === true, stops: [known ?? false], verdictOf });
@@ -412,7 +414,7 @@ interface GroupVerdicts {
 async function groupVerdicts(discovery: SourceDiscovery, checkout: string, named: readonly CheckoutEdit[], ask: GroupAsk): Promise<GroupVerdicts> {
   const made: GroupVerdicts = { verdicts: ask.stops.map(() => new Map<string, GitVerdict>()), conflicted: false };
   let from = 0;
-  const take = (blobs: Map<string, Buffer>, answered: number): void => {
+  const take = (blobs: ReadonlyMap<string, Buffer>, answered: number): void => {
     const views = ask.stops.map(stopped => ({ ...ask.view, blobs, stopped }));
     for (const change of named.slice(from, answered)) addVerdicts(made, views, change, ask.verdictOf);
     from = answered;
@@ -2458,7 +2460,7 @@ async function recoverFromGit(
   });
   const crlf = await discovery.git.run(signal => readGitCrlfPaths(checkout, named.map(({ inCheckout }) => inCheckout), { signal }));
   let from = 0;
-  const take = (blobs: Map<string, Buffer>, answered: number): void => {
+  const take = (blobs: ReadonlyMap<string, Buffer>, answered: number): void => {
     for (const { path, inCheckout, revisions } of named.slice(from, answered)) {
       const digest = uncaptured.get(path);
       for (const revision of revisions) {

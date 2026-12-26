@@ -2541,14 +2541,15 @@ export async function readGitBlobs(
 }
 
 /** Takes a group of blobs ({@link readGitBlobGroups}), told how many of the changes, from the first, Git has answered whole. */
-export type BlobGroupTaker = (blobs: Map<string, Buffer>, answered: number) => void;
+export type BlobGroupTaker = (blobs: ReadonlyMap<string, Buffer>, answered: number) => void;
 
 /**
  * The blobs of each change's revisions in `changes` (as for {@link readGitBlobs}), by one `git cat-file --batch`, handed
  * to `take` a group at a time as the output streams: the blobs of whole changes, in their order, once they reach
  * `groupBytes` and a later change's blob comes, and the rest once Git is done, past its timeout or without Git too. A
- * group's blobs go once `take` returns, so the read holds at most `groupBytes` and one change's blobs at once. A throw
- * from `take` hands over no more groups, and the read rejects with it once Git is done.
+ * group's blobs go once `take` returns, so the read holds at most `groupBytes` and one change's blobs at once. The time
+ * `take` spends counts against the read's time limit: a blob Git had not printed by then is in no group, the last one
+ * included. A throw from `take` hands over no more groups, and the read rejects with it once Git is done.
  */
 export async function readGitBlobGroups(
   cwd: string,

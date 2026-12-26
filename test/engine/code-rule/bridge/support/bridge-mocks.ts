@@ -126,10 +126,10 @@ export const decodedReads = { count: 0 };
 /** Each buffer a file read filled while `watching`, by `readFile` or a file handle's `read`, for what a walk allocates. */
 export const readBuffers = { watching: false, seen: new Set<ArrayBufferLike>() };
 /**
- * For each read, the bytes handed over at once, in order: the whole answer of `readGitBlobs`, each group of
- * `readGitBlobGroups`. While `bytes` is set, a group of `readGitBlobGroups` holds that many before it is handed over,
- * in place of its caller's bound; `asked` is the largest bound a caller gave. Once a group's verdicts are made, the
- * first of `between` runs, as another process that acts on the checkout before Git answers the next group.
+ * For each read of `readGitBlobGroups`, the bytes of each group it handed over, in order. While `bytes` is set, a group
+ * holds that many before it is handed over, in place of its caller's bound; `asked` is the largest bound a caller gave.
+ * Once a group's verdicts are made, the first of `between` runs, as another process that acts on the checkout before
+ * Git answers the next group.
  */
 export const blobGroups = { bytes: undefined as number | undefined, asked: 0, held: [] as number[][], between: [] as Array<() => void> };
 
@@ -352,16 +352,12 @@ export function mockGit(actual: typeof Git): typeof Git {
         asked.answered = performance.now();
       }
     },
-    readGitBlobs: async (...args: Parameters<typeof actual.readGitBlobs>) => {
-      const blobs = await actual.readGitBlobs(...args);
-      blobGroups.held.push([blobBytes(blobs)]);
-      return blobs;
-    },
     readGitBlobGroups: (cwd, changes, take, options) => {
       const held: number[] = [];
       blobGroups.held.push(held);
       blobGroups.asked = Math.max(blobGroups.asked, options.groupBytes);
-      return actual.readGitBlobGroups(cwd, changes, (blobs, answered) => {
+      return actual.readGitBlobGroups(cwd, changes, (group, answered) => {
+        const blobs = new Map(group);
         held.push(blobBytes(blobs));
         take(blobs, answered);
         // The group is lent only for the call. A bridge that saves its map or its blobs to judge later finds neither.
