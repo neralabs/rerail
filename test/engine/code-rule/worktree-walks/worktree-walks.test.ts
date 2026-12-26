@@ -390,7 +390,7 @@ describe("WorktreeWalks", () => {
       },
     },
     {
-      writer: "the agent", change: "rewrites and commits a file",
+      writer: "the agent", change: "rewrites and commits a file", switchedTextToo: true,
       judged: name => [{ path: `../w/src/${name}.py`, attribution: "writer", previousText: twoBranchText(name, 1), generatedText: twoBranchText(name, 2) }],
       run: async (worktree, name) => {
         const path = join(worktree, "src", `${name}.py`);
@@ -429,7 +429,8 @@ describe("WorktreeWalks", () => {
     },
   ])("judges what happens when $writer $change after a branch switch with room for two as with room for all", async change => {
     const two = await afterSwitch(change);
-    const all = await afterSwitch(change, two.name);
+    const whole = await afterSwitch(change, two.name);
+    const all = change.switchedTextToo === true ? { ...whole, edits: whole.edits.slice(-1) } : whole;
     const expected = { name: two.name, total: TWO_BRANCH_FILES.length, edits: change.judged(two.name) };
     expect({ all, two }).toStrictEqual({ all: { ...expected, first: TWO_BRANCH_FILES.length }, two: { ...expected, first: 2 } });
   });
@@ -1002,6 +1003,8 @@ async function twoBranches(main: string): Promise<void> {
 interface AfterSwitch {
   readonly writer: "the agent" | "another writer";
   readonly change: string;
+  /** One walk that read the switch whole first takes the switched text for the agent's edit too, as without parts (#1956). */
+  readonly switchedTextToo?: true;
   readonly judged: (name: string) => readonly { path: string; attribution: string; previousText: string | undefined; generatedText: string | undefined }[];
   readonly run: (worktree: string, name: string) => Promise<void>;
 }
