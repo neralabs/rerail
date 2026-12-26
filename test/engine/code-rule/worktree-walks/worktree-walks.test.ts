@@ -291,13 +291,7 @@ describe("WorktreeWalks", () => {
     // Both watch `w2`, so each walk is for both; only the held one watches `w3`, so its reader alone hands what changes there.
     const first = await session(w1!, checkouts, walks, { works: [w1!, w2!] });
     const second = await session(main, checkouts, walks, { works: [main, w2!, w3!] });
-    const held = heldFirstAudit(second, []);
-    const input = { file_path: join(main, "src", "hook.py"), content: "hook = 1\n" };
-    await second.bridge.begin("write-1", effectOf("write", input), input);
-    await writeFile(input.file_path, input.content);
-    const hook = second.bridge.finish("write-1");
-    await held.entered;
-    second.auditGeneratedEdits.mockClear();
+    const finishWrite = await heldWrite(second, main);
     const theirs = await commandWrites(second, w3!, ["b0", "b1", "b2"]);
     await commandWrites(first, w2!, ["a0", "a1", "a2"]);
     // Each look of the first session ends once every walk it led to has read and been handed out.
@@ -311,8 +305,7 @@ describe("WorktreeWalks", () => {
     await awaitClockAfter(theirs.at(-1)!);
     expect(await within(look(), 20_000)).toBe(true);
     const beforeRelease = judged(first);
-    held.release();
-    await hook;
+    await finishWrite();
     await turn(second);
     expect({ first: beforeRelease, second: judged(second) }).toEqual({
       first: ["a0", "a1", "a2"].map(name => `../w2/src/${name}.py writer ${twoBranchText(name, 0)}`),
@@ -320,21 +313,26 @@ describe("WorktreeWalks", () => {
     });
   });
 
-  // Report the calls ahead of the first take as the bridge does. Of its 10 ms, 6 go on the first wait and none on its
-  // own 12 ms of work. A second wait therefore lets the next part read on after 4 ms, while the first take still holds two texts.
+  // The bridge reports a 6 ms wait behind a Write result. Even 12 ms into the take's audit, 4 ms of its 10 ms remain.
+  // Report another wait then and the next part reads on after 4 ms, while the first take still holds two texts.
   it.each([
     { queue: "one short wait", again: false, parts: 1, files: 2 },
     { queue: "two short waits", again: true, parts: 2, files: 3 },
   ])("counts only queue time with $queue in one take", async ({ again, parts, files }) => {
-    const { walks, watch, watcher, seer, worktree, takes, held } = await pacedLook();
+    const { walks, watch, watcher, seer, main, worktree, takes, held } = await pacedLook();
     const begun = vi.spyOn(watcher, "start");
     takes.hold();
     const paths = await commandWrites(seer, worktree, ["a0", "a1", "a2"]);
     await takes.entered;
-    const first = Promise.withResolvers<void>();
-    watch.queuedBehind(first.promise);
+    const finishWrite = await heldWrite(seer, main);
+    const audit = heldFirstAudit(seer, []);
+    const queued = vi.spyOn(watch, "queuedBehind");
+    takes.release();
+    // Wait for the take's reads to reach the queue without advancing the fake clock.
+    await vi.waitUntil(() => queued.mock.calls[0], { interval: 0, timeout: 10_000 });
     vi.advanceTimersByTime(6);
-    first.resolve();
+    await finishWrite();
+    await audit.entered;
     await vi.advanceTimersByTimeAsync(12);
     const second = Promise.withResolvers<void>();
     if (again) watch.queuedBehind(second.promise);
@@ -346,7 +344,7 @@ describe("WorktreeWalks", () => {
     if (again) await walks.idle();
     vi.advanceTimersByTime(2);
     second.resolve();
-    takes.release();
+    audit.release();
     await watch.settled();
     expect({ read: paths.map(path => reads.get(path)), held: held.most() })
       .toEqual({ read: [1, 1, 1], held: files * TWO_BRANCH_FILE_BYTES });
@@ -354,13 +352,9 @@ describe("WorktreeWalks", () => {
 
   // Three 10 ms parts run without a gap. The next look waits the whole 30 ms from the end of the third part.
   it("reads on in the next part of a look once the session took the one before, and waits out the gap after the last part", async () => {
-    const { walks, watch, watcher, seer, worktree } = await pacedLook();
+    const { walks, watch, watcher, seer, worktree, taking } = await pacedLook();
     const begun = vi.spyOn(watcher, "start");
-    const clock = watcher.clock;
-    vi.spyOn(watcher, "clock").mockImplementation(async () => {
-      vi.advanceTimersByTime(10);
-      return await clock();
-    });
+    taking.mockImplementation(() => { vi.advanceTimersByTime(10); });
     const paths = await commandWrites(seer, worktree, ["a0", "a1", "a2", "a3", "a4", "a5"]);
     await walks.idle();
     expect(paths.map(path => reads.get(path))).toEqual(paths.map(() => 1));
@@ -1148,10 +1142,26 @@ function judged({ auditGeneratedEdits }: Session): string[] {
   return auditGeneratedEdits.mock.calls.flatMap(([, batch]) => batch.edits.map(edit => `${edit.path} ${batch.attributed?.attribution} ${edit.generatedText}`)).sort();
 }
 
+/** Holds a Write on its audit until the returned function lets the result finish. Leave that audit out of `judged`. */
+async function heldWrite(seer: Session, folder: string): Promise<() => Promise<void>> {
+  const held = heldFirstAudit(seer, []);
+  const input = { file_path: join(folder, "src", "hook.py"), content: "hook = 1\n" };
+  await seer.bridge.begin("write-1", effectOf("write", input), input);
+  await writeFile(input.file_path, input.content);
+  const hook = seer.bridge.finish("write-1");
+  await held.entered;
+  seer.auditGeneratedEdits.mockClear();
+  return async () => {
+    held.release();
+    await hook;
+  };
+}
+
 /**
- * Hold each take before its first read from `hold` until `release`. `entered` resolves as the first take is held.
+ * Call `taking` as each take starts. Hold it before its first read from `hold` until `release`.
+ * `entered` resolves as the first take is held.
  */
-function heldTakes(walks: WorktreeWalks): { walks: WorktreeWalks; hold: () => void; entered: Promise<void>; release: () => void } {
+function heldTakes(walks: WorktreeWalks, taking?: () => void): { walks: WorktreeWalks; hold: () => void; entered: Promise<void>; release: () => void } {
   const entered = Promise.withResolvers<void>();
   const released = Promise.withResolvers<void>();
   releases.push(released.resolve);
@@ -1159,6 +1169,7 @@ function heldTakes(walks: WorktreeWalks): { walks: WorktreeWalks; hold: () => vo
   const held = (walk: WatcherWalk | undefined): WatcherWalk | undefined => walk === undefined ? undefined : {
     ...walk,
     take: async (taken, turn) => {
+      taking?.();
       if (state.holding) {
         entered.resolve();
         await released.promise;
@@ -1184,7 +1195,8 @@ async function pacedLook() {
   const walks = new WorktreeWalks({ gapMs: 5, textBytes: 2 * TWO_BRANCH_FILE_BYTES, takeWaitMs: 10 });
   const watching = vi.spyOn(walks, "watch");
   const held = heldTexts(walks);
-  const takes = heldTakes(held.walks);
+  const taking = vi.fn<() => void>();
+  const takes = heldTakes(held.walks, taking);
   const seer = await session(main, checkouts, takes.walks);
   await walks.idle();
   vi.advanceTimersByTime(5);
@@ -1192,7 +1204,7 @@ async function pacedLook() {
   held.count(worktree);
   const watcher = watching.mock.calls[0]![0];
   const watch = watching.mock.results.find(result => result.type === "return")!.value;
-  return { walks, watch, watcher, seer, worktree, takes, held };
+  return { walks, watch, watcher, seer, main, worktree, takes, held, taking };
 }
 
 /**
