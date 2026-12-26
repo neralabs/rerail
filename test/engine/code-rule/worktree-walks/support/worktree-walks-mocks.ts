@@ -90,9 +90,9 @@ export function mockGit(actual: typeof Git): typeof Git {
       around?.after();
       return listing;
     },
-    readGitBlobs: async (...args: Parameters<typeof actual.readGitBlobs>) => {
+    readGitBlobGroups: async (...args: Parameters<typeof actual.readGitBlobGroups>) => {
       counted.blobReads.set(args[0], (counted.blobReads.get(args[0]) ?? 0) + 1);
-      return await actual.readGitBlobs(...args);
+      await actual.readGitBlobGroups(...args);
     },
     // Each question of `HEAD` that starts Git: `gitHead`, or a `rev-parse` naming `HEAD`.
     gitHead: async (...args: Parameters<typeof actual.gitHead>) => {
