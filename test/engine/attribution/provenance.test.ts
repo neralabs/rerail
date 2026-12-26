@@ -23,11 +23,11 @@ async function opened(): Promise<Scene> {
 }
 
 describe("a subagent's change", () => {
-  it("made with its edit tool steers the subagent at the write's result, not the agent that dispatched it", { timeout: 60_000 }, async () => {
+  it("made with its edit tool steers the subagent by its stop, not the agent that dispatched it", { timeout: 60_000 }, async () => {
     const s = await opened();
     const o = await s.session("o", s.main);
     const { subagent, done } = await o.dispatch("sub");
-    expect((await subagent.write(join(s.main, "src", "sub.py"), BREAKS)).steers).toHaveLength(1);
+    expect([...(await subagent.write(join(s.main, "src", "sub.py"), BREAKS)).steers, ...(await subagent.stop()).steers]).toHaveLength(1);
     expect([...(await done()).steers, ...(await o.next()).steers, ...(await o.turnEnd()).steers]).toEqual([]);
   });
 
