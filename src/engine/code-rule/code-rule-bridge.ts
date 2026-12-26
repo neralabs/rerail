@@ -590,15 +590,16 @@ function heldAtFirstPart(view: GitBlobs, path: string, after: string): boolean {
   return view.firstPart === undefined || holdsBlob(view, path, `${view.firstPart}:./${path}`, after);
 }
 /**
- * The text the change was made from, when it held the file's blob at `before`: `HEAD`'s, unless only commits moved it,
- * else that one, in the line breaks the file held it in.
+ * When the file held its blob at `before`, measure the edit from the text Git put there, in the file's line breaks.
+ * A commit since the first part can make the edit itself `HEAD`'s text. Use that part's blob instead. When only
+ * commits moved `HEAD` since `before`, `gitRevisions` asks for neither blob and the edit starts at `before`.
  */
 function movedFromText(view: GitBlobs, path: string, prior: string | undefined): GitVerdict | undefined {
   if (view.before === undefined) return undefined;
-  const form = heldAs(view.blobs.get(`${view.before}:./${path}`), prior, view.crlf.get(path));
+  const before = view.blobs.get(`${view.before}:./${path}`);
+  const form = heldAs(before, prior, view.crlf.get(path));
   if (form === undefined) return undefined;
-  const earlier = view.committed ? undefined : view.blobs.get(`HEAD:./${path}`);
-  const previous = earlier ?? view.blobs.get(`${view.before}:./${path}`);
+  const previous = view.blobs.get(`${view.firstPart ?? "HEAD"}:./${path}`) ?? before;
   return previous === undefined ? undefined : { previousText: textAs(previous, form) };
 }
 /** The read error of a file too large to be a source or holding binary data, found once it was read. */

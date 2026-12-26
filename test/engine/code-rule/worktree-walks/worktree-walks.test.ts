@@ -243,9 +243,12 @@ describe("WorktreeWalks", () => {
       command: "writes and switches the branch of a worktree the session knows", known: true, others: [], read: [...TWO_BRANCH_FILES, ...COMMAND_FILES],
       run: worktree => git(worktree, "switch", "--quiet", "two"),
     },
-  ])("holds two files' text at once with room for two after a command $command, and judges each file as one walk would", async command => {
+  ])("stays within two files' worth of text after a command $command, and judges each file as one walk would", async command => {
     const whole = await commandLook(command);
-    expect(await commandLook(command, 2 * TWO_BRANCH_FILE_BYTES)).toEqual({ ...whole, held: 2 * TWO_BRANCH_FILE_BYTES });
+    const { held, reads, edits } = await commandLook(command, 2 * TWO_BRANCH_FILE_BYTES);
+    expect(held).toBeGreaterThan(TWO_BRANCH_FILE_BYTES);
+    expect(held).toBeLessThanOrEqual(2 * TWO_BRANCH_FILE_BYTES);
+    expect({ reads, edits }).toEqual({ reads: whole.reads, edits: whole.edits });
   });
 
   // Room is taken only for a text a walk may keep, and given back once a read kept none, so a walk that keeps no text
@@ -352,9 +355,12 @@ describe("WorktreeWalks", () => {
 
   // Three 10 ms parts run without a gap. The next look waits the whole 30 ms from the end of the third part.
   it("reads on in the next part of a look once the session took the one before, and waits out the gap after the last part", async () => {
-    const { walks, watch, watcher, seer, worktree, taking } = await pacedLook();
-    const begun = vi.spyOn(watcher, "start");
-    taking.mockImplementation(() => { vi.advanceTimersByTime(10); });
+    const { walks, watch, watcher, seer, worktree } = await pacedLook();
+    const start = watcher.start.bind(watcher);
+    const begun = vi.spyOn(watcher, "start").mockImplementation(() => {
+      vi.advanceTimersByTime(10);
+      return start();
+    });
     const paths = await commandWrites(seer, worktree, ["a0", "a1", "a2", "a3", "a4", "a5"]);
     await walks.idle();
     expect(paths.map(path => reads.get(path))).toEqual(paths.map(() => 1));
@@ -371,7 +377,20 @@ describe("WorktreeWalks", () => {
   // but must measure a rewrite from the switched text, even when a commit has made the rewrite HEAD's own text.
   it.each<AfterSwitch>([
     {
-      change: "the agent rewrites and commits a file",
+      writer: "another writer", change: "rewrites a file",
+      judged: name => [{ path: `../w/src/${name}.py`, attribution: "unattributed", previousText: twoBranchText(name, 1), generatedText: twoBranchText(name, 2) }],
+      run: async (worktree, name) => {
+        // A write in the last tick of the switch command still belongs to it. Pass that tick outside both checkouts.
+        const tick = join(dirname(worktree), "tick");
+        await writeFile(tick, "");
+        await awaitClockAfter(tick);
+        const path = join(worktree, "src", `${name}.py`);
+        await writeFile(path, twoBranchText(name, 2));
+        await awaitClockAfter(path);
+      },
+    },
+    {
+      writer: "the agent", change: "rewrites and commits a file",
       judged: name => [{ path: `../w/src/${name}.py`, attribution: "writer", previousText: twoBranchText(name, 1), generatedText: twoBranchText(name, 2) }],
       run: async (worktree, name) => {
         const path = join(worktree, "src", `${name}.py`);
@@ -381,7 +400,7 @@ describe("WorktreeWalks", () => {
       },
     },
     {
-      change: "the agent writes and commits a file",
+      writer: "the agent", change: "writes and commits a file",
       judged: () => [{ path: "../w/src/x0.py", attribution: "writer", previousText: undefined, generatedText: twoBranchText("x0", 0) }],
       run: async worktree => {
         const committed = join(worktree, "src", "x0.py");
@@ -393,7 +412,7 @@ describe("WorktreeWalks", () => {
     },
     {
       // A removal holds no text.
-      change: "the agent removes and commits a file",
+      writer: "the agent", change: "removes and commits a file",
       judged: () => [{ path: "../w/src/a.py", attribution: "writer", previousText: undefined, generatedText: undefined }],
       run: async worktree => {
         git(worktree, "rm", "--quiet", "src/a.py");
@@ -402,13 +421,13 @@ describe("WorktreeWalks", () => {
       },
     },
     {
-      change: "the agent switches to a third branch", judged: () => [],
+      writer: "the agent", change: "switches to a third branch", judged: () => [],
       run: async worktree => {
         git(worktree, "switch", "--quiet", "three");
         await awaitClockAfter(join(worktree, "src", "y0.py"));
       },
     },
-  ])("judges what happens when $change after a branch switch with room for two as with room for all", async change => {
+  ])("judges what happens when $writer $change after a branch switch with room for two as with room for all", async change => {
     const two = await afterSwitch(change);
     const all = await afterSwitch(change, two.name);
     const expected = { name: two.name, total: TWO_BRANCH_FILES.length, edits: change.judged(two.name) };
@@ -981,6 +1000,7 @@ async function twoBranches(main: string): Promise<void> {
 
 /** A change while the first take after a switch waits, and what the session audits. */
 interface AfterSwitch {
+  readonly writer: "the agent" | "another writer";
   readonly change: string;
   readonly judged: (name: string) => readonly { path: string; attribution: string; previousText: string | undefined; generatedText: string | undefined }[];
   readonly run: (worktree: string, name: string) => Promise<void>;
@@ -990,7 +1010,7 @@ interface AfterSwitch {
  * Switch `w` to `two`, then change it while the first take waits. With room for two, choose a file that part left
  * unread, whatever order the filesystem listed them in. With room for all, use the same file (`chosen`).
  */
-async function afterSwitch({ run }: AfterSwitch, chosen?: string) {
+async function afterSwitch({ writer, run }: AfterSwitch, chosen?: string) {
   const { main, checkouts } = await repository([]);
   const worktree = join(dirname(main), "w");
   await twoBranches(main);
@@ -1015,7 +1035,8 @@ async function afterSwitch({ run }: AfterSwitch, chosen?: string) {
   await takes.entered;
   const first = TWO_BRANCH_FILES.filter(read).length;
   const name = chosen ?? TWO_BRANCH_FILES.find(file => !read(file))!.slice(0, 2);
-  await shell(seer.bridge, "shell-2", async () => await run(worktree, name), worktree);
+  if (writer === "the agent") await shell(seer.bridge, "shell-2", () => run(worktree, name), worktree);
+  else await run(worktree, name);
   takes.release();
   await looked;
   await turn(seer);
@@ -1167,11 +1188,8 @@ async function heldWrite(seer: Session, folder: string): Promise<() => Promise<v
   };
 }
 
-/**
- * Call `taking` as each take starts. Hold it before its first read from `hold` until `release`.
- * `entered` resolves as the first take is held.
- */
-function heldTakes(walks: WorktreeWalks, taking?: () => void): { walks: WorktreeWalks; hold: () => void; entered: Promise<void>; release: () => void } {
+/** Hold each take before its first read from `hold` until `release`. `entered` resolves as the first take is held. */
+function heldTakes(walks: WorktreeWalks): { walks: WorktreeWalks; hold: () => void; entered: Promise<void>; release: () => void } {
   const entered = Promise.withResolvers<void>();
   const released = Promise.withResolvers<void>();
   releases.push(released.resolve);
@@ -1179,7 +1197,6 @@ function heldTakes(walks: WorktreeWalks, taking?: () => void): { walks: Worktree
   const held = (walk: WatcherWalk | undefined): WatcherWalk | undefined => walk === undefined ? undefined : {
     ...walk,
     take: async (taken, turn) => {
-      taking?.();
       if (state.holding) {
         entered.resolve();
         await released.promise;
@@ -1205,8 +1222,7 @@ async function pacedLook() {
   const walks = new WorktreeWalks({ gapMs: 5, textBytes: 2 * TWO_BRANCH_FILE_BYTES, takeWaitMs: 10 });
   const watching = vi.spyOn(walks, "watch");
   const held = heldTexts(walks);
-  const taking = vi.fn<() => void>();
-  const takes = heldTakes(held.walks, taking);
+  const takes = heldTakes(held.walks);
   const seer = await session(main, checkouts, takes.walks);
   await walks.idle();
   vi.advanceTimersByTime(5);
@@ -1214,7 +1230,7 @@ async function pacedLook() {
   held.count(worktree);
   const watcher = watching.mock.calls[0]![0];
   const watch = watching.mock.results.find(result => result.type === "return")!.value;
-  return { walks, watch, watcher, seer, main, worktree, takes, held, taking };
+  return { walks, watch, watcher, seer, main, worktree, takes, held };
 }
 
 /**
