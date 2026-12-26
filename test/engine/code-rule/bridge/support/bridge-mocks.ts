@@ -363,7 +363,8 @@ export function mockGit(actual: typeof Git): typeof Git {
       return actual.readGitBlobGroups(cwd, changes, (blobs, answered) => {
         held.push(blobBytes(blobs));
         take(blobs, answered);
-        // The group is lent only for the call. A bridge that saves its map to judge later must find no blobs.
+        // The group is lent only for the call. A bridge that saves its map or its blobs to judge later finds neither.
+        for (const blob of blobs.values()) blob.fill(0);
         blobs.clear();
         blobGroups.between.shift()?.();
       }, { ...options, groupBytes: blobGroups.bytes ?? options.groupBytes });

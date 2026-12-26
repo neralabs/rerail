@@ -38,6 +38,11 @@ function mergeUnlisted(root: string): void {
   } catch { /* The conflict is the point. */ }
 }
 
+/** Whether a reading looked for a file's text on the branches, which one that Git's own blobs explain never needs. */
+function looksOnBranches(): boolean {
+  return asyncGitCalls.args.flat().some(arg => arg.startsWith("--batch-check"));
+}
+
 describe("CodeRuleBridge's readings of Git's blobs", () => {
   it("holds a switch's blobs a group at a time, each closed at the first file past the bound, and audits none of the files", async () => {
     const { root } = await branchesOfMany(20, 100);
@@ -49,7 +54,7 @@ describe("CodeRuleBridge's readings of Git's blobs", () => {
     // Each file's blob at the new HEAD (600 bytes) and at the one before (500): one file a group.
     expect(blobGroups.held).toEqual([new Array<number>(20).fill(1_100)]);
     // A verdict made after the map is gone could still credit Git by looking up the files on other branches.
-    expect(asyncGitCalls.args.flat().some(arg => arg.startsWith("--batch-check"))).toBe(false);
+    expect(looksOnBranches()).toBe(false);
     expect(auditGeneratedEdits).not.toHaveBeenCalled();
   });
 
@@ -76,7 +81,7 @@ describe("CodeRuleBridge's readings of Git's blobs", () => {
   });
 
   // Each change is its own group here, so a verdict made from another change's blobs, or before Git answered its own,
-  // differs from the existing cases' one group.
+  // differs from the existing cases' one group, or is made up for by a look on the branches.
   it.each([
     ["a switch", twoBranches, (root: string) => git(root, "switch", "--quiet", "other"), []],
     ["a pull", twoBranches, (root: string) => git(root, "pull", "--quiet", "--ff-only", ".", "other"), []],
@@ -98,6 +103,7 @@ describe("CodeRuleBridge's readings of Git's blobs", () => {
       asyncGitCalls.failing = undefined;
     }
     expect(blobGroups.held[0]?.length).toBeGreaterThan(1);
+    if (edits.length === 0) expect(looksOnBranches()).toBe(false);
     if (act === mergeUnlisted) {
       expect(asyncGitCalls.args.some(args => args.includes("--no-such-option"))).toBe(true);
       expect(blobGroups.held[1]?.length).toBeGreaterThan(1);
