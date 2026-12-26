@@ -27,7 +27,7 @@ const MOST_SHARES = 2;
  * regenerates it, so a change that meets a file over the line seldom made it slow: it holds the file here, naming what
  * splits it, rather than split another's file.
  */
-const HELD = { "test/cli/headless-scan.test.ts": "an open pull request (#1744) changes it; its split follows that change" };
+const HELD = {};
 
 /** Each unit job of ci.yml by its key in SHARDS, and the platform its times are recorded under. */
 const JOBS = { linux: { job: "unit", platform: "linux" }, windows: { job: "unit-windows", platform: "win32" } };
