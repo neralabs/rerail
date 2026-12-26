@@ -4,6 +4,19 @@ Every notable change to this rule pack, latest first. Each release says how many
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. Below 1.0.0 a version's minor follows the Rerail line it needs (0.2.x needs Rerail 0.2 or newer), and a patch can add, change or remove rules, so read the notes before you update.
 
+## 0.3.3 (2026-12-26)
+
+33 rules, 16 of them on by default.
+
+### Changed
+
+- `clippy-inconsistent-digit-grouping-no-fractions` now starts off, so it does not duplicate `clippy-inconsistent-digit-grouping` out of the box.
+
+### Fixed
+
+- `clippy-redundant-at-rest-pattern` no longer reports slice patterns that include a `_` wildcard beside the rest binding, such as `[_, rest @ ..]` or `[rest @ .., _]`.
+- `clippy-unneeded-wildcard-pattern` now scopes struct-field traversal to struct patterns with both a rest pattern and a wildcard field, avoiding full-file sibling scans on large Rust codebases.
+
 ## 0.3.2 (2026-12-17)
 
 33 rules, 17 of them on by default.

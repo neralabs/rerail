@@ -4,6 +4,15 @@ Every notable change to this rule pack, latest first. Each release says how many
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. Below 1.0.0 a version's minor follows the Rerail line it needs (0.2.x needs Rerail 0.2 or newer), and a patch can add, change or remove rules, so read the notes before you update.
 
+## 0.3.2 (2026-12-26)
+
+86 rules, all on by default.
+
+### Added
+
+- `rerail-test-no-duplicate-blocks` (starts in Log): Extract blocks of 10 or more duplicated lines into one shared helper instead of copy-pasting them within or across files.
+- `rerail-test-no-hand-rolled-log-dedup` (starts in Log): Don't keep a flag, set or map only to stop an error log from repeating; log the failure plainly or use nameOnce.
+
 ## 0.3.1 (2026-12-16)
 
 84 rules, all on by default.

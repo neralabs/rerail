@@ -4,9 +4,42 @@ Every notable change to Rerail's core package, `@neralabs/rerail`, latest first.
 
 Versions are numbered as in [Semantic Versioning](https://semver.org/spec/v2.0.0.html), which promises nothing about compatibility below 1.0.0. A release is a patch unless it names a later version, and a patch can change or remove what you use, so read the notes before you update.
 
-## Unreleased
+## 0.3.4 (2026-12-26)
 
 0.3.4 makes rules easier to find and Rerail much faster. The dashboard groups rule packs by language, shows the risks each guards against before you add it, and Search rules finds any rule in the repository by word, risk, state or topic tag, which every pack rule now carries. Checks use this machine's GPU where Rerail ships kernels for it and reread only what changed, so hooks and pull request scans answer sooner. It comes with a breaking update to `.rerail`, the language rules are written in. Before you update: run `rerail packs update` right after, and port your own `.rerail` rules with docs/writing-rules.md.
+
+### Added
+
+- Added per-question and blocking vs non-blocking Git process start counts to the daemon's `/healthz` response and `rerail support-bundle`, and reduced redundant Git starts in `rerail status`, main-checkout lookup, and ignore/config file discovery.
+- `rerail migrate` shows what your computer's Rerail and the repository you run it in need after an update, and `rerail migrate --apply` applies your computer's part, with a backup first. Your repositories keep running as they are; `--repository-files` moves their files to the new formats once everyone who scans them runs this release.
+- Added a shared Rust rule library (`rust/testing.rerail`) to detect test-only items (`#[test]`, `#[tokio::test]`, `#[cfg(test)]`, `#[cfg(all(..., test, ...))]`), test paths, and out-of-line test modules while preserving production code such as `#[cfg(any(test, ...))]`, `#[cfg_attr(test, ...)]`, and `#[cfg(not(test))]`, and reused it in `rust/rerail-native.rerail`.
+
+### Changed
+
+- `rerail config migrate` finishes a move that stopped between its two files, sets a `core` that admits releases before 0.3.2 to `>=0.3.2-0`, and removes `.rerail/packs.json` only with `--every-scanner-updated`, since Rerail 0.2.x scans without the moved packs. `--dry-run` prints the diff; `--add-home-packs` lists the packs your machine runs in the repository.
+- Sped up the shared Rust pattern and literal libraries (`rust/syntax-patterns.rerail` and `rust/syntax-literals.rerail`) by demand-driving `bare_pat` and `unparen`, scoping wildcard indexing to patterns holding both `..` and `_`, and fast-pathing ungrouped numeric literals.
+- The first Claude Code hook starts the Rerail daemon faster and still returns the session's dashboard link. Later hooks load less code to reach the daemon over HTTP, and Windows tool hooks no longer verify the same daemon twice in quick succession.
+- New Rerail installations refresh installed packs on first use, keeping settings and channel intent. Offline refreshes stay pending without blocking commands whose required packs still load; explicit updates and migration apply report failure. Local folder/tarball packs use ordinary semver and per-rule checks, not the published-pack pre-0.3 range-overlap gate.
+
+### Fixed
+
+- When an agent adds a worktree, the daemon's first look at it holds the text only of the files a session still has to check, not of every file there at once: Git lists the worktree before the look reads its files. Once the agent has committed there, the look still holds every file's text.
+- Rerail stops guessing when Git cannot locate a checkout: set-up stops and names the failed Git command, pack suggestions leave it out, and `rules move --all` skips it on Enter, as it does a checkout Git cannot confirm clean and idle. Rerunning `rerail install` repairs a misplaced Claude Code status line, and failed submodule lookups are retried.
+- While a session's shell command ran, the daemon read again, at each look at another worktree the session works in, every file Git had changed there, on the thread that answers hooks, until the command ended. It now stops reading them again while the command runs, and reads each once after it ends.
+- When an agent adds a worktree and commits in it, the daemon no longer reads two copies of every file there from Git and holds them until its first look ends: Git's own files are judged without their contents, which only a stopped merge or a move other than a commit needs.
+- `rerail rules --help` (and `-h`) and other subcommands now print their command usage and exit 0 instead of failing with an unknown-action or unknown-option error.
+- Rerail no longer drops the violations of an agent's edit when another program changes the same file while that edit is being checked, so the agent is still steered.
+- `rerail feedback` now records a declined steer against the session that ran it (from `RERAIL_SESSION_ID` or `CODEX_THREAD_ID`, or the session last steered for the rule in the current checkout), instead of the session steered last anywhere in the repository.
+- Rerail follows links in Git paths as Git does: walks skip nested worktrees of the same repository, removed worktrees disappear, stashes match the right entry and walks stop ignoring files Git tracks. A rule set over its budget now stops in a checkout whose `.git` links to its Git folder or whose `commondir` changed.
+- Installing packs into an empty Rerail home now records the core's pack-refresh receipt so later commands do not stall offline re-checking npm; uninstall now recognizes Rerail's `backups`, `created-rules`, `rules`, `rules-conflicts`, and `rules-removed` folders; and file-local `.rerail` workers use a 5-minute cold-compile budget so large packs finish compiling on busy machines.
+- `rerail rules test` keeps its temporary stores and fixture folders separate for each user on Unix, so another user's private cache in a shared `/tmp` no longer prevents your rule tests from running. Existing private-directory checks remain in force.
+- Syntax and parse gaps no longer fail audits in any scope (`rerail scan --scope git-diff` and `--path`, session audits, and `.rerail` edit checks); `.rerail` rules now report unparseable or partially parsed files as per-file `source-incomplete` or `source-partial` gaps, `rerail rules test` lists `source-incomplete` repository files under `unchecked.files`, and `.test` blocks fail when a fixture is dropped as binary or unparsed.
+- Ending a coding-agent session no longer refreshes rules or starts queued scans first, so the daemon records the session's end sooner.
+- While a session's shell command ran, Rerail read again, at every tool call and turn there, each file in that session's folder changed since the command began, on the thread that answers hooks. A check that begins while the command runs now leaves those files unread, and the first check after the command reads each once.
+- Set-up no longer compiles every rule of every pack it can recommend each time it runs: it reuses the rules an earlier read already checked, so it finishes sooner.
+- In a repository with many branches, the daemon no longer runs out of memory checking files that Git restored from a branch or that a new worktree brings, and checks them far faster: it reads each distinct branch tree on the files' paths once, in small parts, and stops once every file is found.
+- Recording a hook event no longer clears the daemon's database cache. Its checks, dashboard and status line can reuse pages still in memory instead of reading them again from `rerail.sqlite`.
+- Rerail now sees edits even when a path gains a `.` or a doubled separator, or its Windows drive letter changes case. On the first run after upgrading, Rerail checks file stats once in folders it previously trusted through Watchman or FSEvents.
 
 ## 0.3.3 (2026-12-18)
 

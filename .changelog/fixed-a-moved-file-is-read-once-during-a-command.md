@@ -1,1 +1,0 @@
-While a session's shell command ran, the daemon read again, at each look at another worktree the session works in, every file Git had changed there, on the thread that answers hooks, until the command ended. It now stops reading them again while the command runs, and reads each once after it ends.
