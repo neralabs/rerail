@@ -222,21 +222,31 @@ describe("unit-test-times", () => {
     }]);
   });
 
-  // GitHub numbers runs in the order they start, so run 13 is the newest, in whatever order the runs are named.
+  // GitHub numbers runs in the order they start, so run 13 is the newest, in whatever order the runs are named. Run 12 is
+  // the first after both files changed: each takes its median from runs 12 and 13, the one that grew and the one split.
   it("weighs a file from the runs that ran as many of its tests as its newest run did", () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     const grown = "test/grown.test.ts";
-    const runs = { 11: { tests: 2, ms: 10 }, 12: { tests: 2, ms: 12 }, 13: { tests: 6, ms: 40 } };
-    const answers = new Map(Object.entries(runs).flatMap(([run, { tests, ms }]) => [
-      [`--paginate repos/{owner}/{repo}/actions/runs/${run}/jobs --jq .jobs[] | tojson`, jobsListing({ id: run, name: "Unit tests (1/1)", conclusion: "success" })],
-      [`repos/{owner}/{repo}/actions/jobs/${run}/logs --allow-escape-sequences`, selectionLog(grown, ms, tests)],
+    const split = "test/split.test.ts";
+    const runs = {
+      11: [selectionLog(grown, 10, 2), selectionLog(split, 100, 6)],
+      12: [selectionLog(grown, 30, 6), selectionLog(split, 12, 2)],
+      13: [selectionLog(grown, 40, 6), selectionLog(split, 16, 2)],
+    };
+    const answers = new Map(Object.entries(runs).flatMap(([run, logs]) => [
+      [
+        `--paginate repos/{owner}/{repo}/actions/runs/${run}/jobs --jq .jobs[] | tojson`,
+        jobsListing(...logs.map((_, shard) => ({ id: `${run}${shard}`, name: `Unit tests (${shard + 1}/2)`, conclusion: "success" }))),
+      ],
+      ...logs.map((log, shard) => [`repos/{owner}/{repo}/actions/jobs/${run}${shard}/logs --allow-escape-sequences`, log]),
     ]));
     const written = [];
-    const file = { read: () => timesFile({ linux: { firstShardExtraMs: 50, files: { [grown]: 10 } } }), write: (text) => written.push(text) };
+    const previous = { linux: { firstShardExtraMs: 50, files: { [grown]: 10, [split]: 100 } } };
+    const file = { read: () => timesFile(previous), write: (text) => written.push(text) };
 
-    main(["12", "13", "11"], (args) => answers.get(args.join(" ")), file, () => [grown]);
+    main(["11", "13", "12"], (args) => answers.get(args.join(" ")), file, () => [grown, split]);
 
-    expect(written.map(readTimes)).toEqual([{ linux: { firstShardExtraMs: 50, files: { [grown]: 40 } } }]);
+    expect(written.map(readTimes)).toEqual([{ linux: { firstShardExtraMs: 50, files: { [grown]: 35, [split]: 14 } } }]);
   });
 
   // The checkout has test/scripts/ensure-sqlite.test.mjs, and vitest.config.ts excludes it, so no run times it again.
