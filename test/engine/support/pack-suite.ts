@@ -94,20 +94,27 @@ export function describePacks(ids: readonly string[]): void {
   describePackParts(ids.map(id => ({ id, rules: listedRules(id).map(rule => rule.id), checks: true })));
 }
 
+/** The results this part's tests assert. Only the part with the pack's checks needs a result for each check. */
+type PartResult = Pick<PackValidation, "rules"> & Partial<Pick<PackValidation, "checks">>;
+
+export function validatePart(directory: string, part: Pick<PackPart, "checks" | "rules">): Promise<PartResult> {
+  const rerailRules = new Set(part.rules);
+  return validatePack(directory, { fixtures: !FIXTURES_IN_CONFORMANCE, rerailRules });
+}
+
 /**
  * Each part validated: `describe("pack <id>")`, a test per check where the part holds the pack's checks, and a test per
  * rule pack.json lists that the part holds, in that order: its `.rerail` rules, and the pack's others with its checks.
  */
 export function describePackParts(parts: readonly PackPart[]): void {
   describe.each(parts)("pack $id", ({ id, rules, checks }) => {
-    let validation: Promise<PackValidation> | undefined;
-    const rerailRules = new Set(rules);
-    const validated = (): Promise<PackValidation> => (validation ??= validatePack(join(PACKS, id), { fixtures: !FIXTURES_IN_CONFORMANCE, rerailRules }));
-    const held = listedRules(id).filter(rule => rerailRules.has(rule.id) || (checks && !rule.document.endsWith(".rerail")));
+    let validation: Promise<PartResult> | undefined;
+    const validated = (): Promise<PartResult> => (validation ??= validatePart(join(PACKS, id), { rules, checks }));
+    const held = listedRules(id).filter(rule => rules.includes(rule.id) || (checks && !rule.document.endsWith(".rerail")));
 
     if (checks) {
       it.each(PACK_CHECKS)("check $number: $name", { timeout: TIMEOUT }, async ({ name }) => {
-        expect((await validated()).checks[name]).toEqual([]);
+        expect((await validated()).checks?.[name]).toEqual([]);
       });
     }
 

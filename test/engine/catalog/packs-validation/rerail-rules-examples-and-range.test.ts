@@ -1,11 +1,13 @@
 /**
  * `validatePack` tests for rules written in `.rerail`: example/test-block failures and check 5 core-version range gating.
  */
+import { unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { validatePack, type PackCheckName } from "../../../../conformance/pack-validation.js";
+import { z } from "zod";
+import { PACK_CHECKS, validatePack, type PackCheckName } from "../../../../conformance/pack-validation.js";
 import { RERAIL_DOCUMENTS_SINCE } from "../../../../scripts/release/core.mjs";
-import { TIMEOUT } from "../../support/pack-suite.js";
+import { TIMEOUT, validatePart } from "../../support/pack-suite.js";
 import { ASSERT, editEntry, editJson, editRule, examples, failing, FIXTURES, fixturePackCopies, PASSES, UNPARSED } from "./support/rerail-pack-helpers.js";
 
 vi.mock("../../../../src/engine/code-rule/code-rule-language-registry.generated.js", async () =>
@@ -17,12 +19,37 @@ describe("validatePack", () => {
   const changed = fixturePackCopies();
 
   describe("rules written in .rerail", () => {
+    const print = "rr-sample-print-call";
+    const reason = "rr-sample-assert: the caught example (src/a.py) produces no A001 finding";
+    const twoRules = (): string => changed("rr-sample", directory => {
+      editJson(join(directory, "pack.json"), pack => ({ ...pack, rules: z.array(z.unknown()).parse(pack.rules).slice(0, 2) }));
+      unlinkSync(join(directory, "rules", "rr-sample-deprecated-call.rerail"));
+      editEntry(ASSERT, examples(PASSES, PASSES))(directory);
+    });
+
+    it("reports each pack check once and the other part's failure on its rule", { timeout: TIMEOUT }, async () => {
+      const directory = twoRules();
+      const owner = await validatePart(directory, { checks: true, rules: [print] });
+      const other = await validatePart(directory, { checks: false, rules: [ASSERT] });
+      expect([owner, other].flatMap(part => Object.keys(part.checks ?? {}))).toEqual(PACK_CHECKS.map(check => check.name));
+      expect(other.rules).toEqual([{ id: ASSERT, document: `rules/${ASSERT}.rerail`, status: "failed", reason }]);
+    });
+
+    it.each([
+      { selected: "only assert", options: { rerailRules: new Set([ASSERT]) }, fails: true },
+      { selected: "only print", options: { rerailRules: new Set([print]) }, fails: false },
+      { selected: "none", options: { rerailRules: new Set<string>() }, fails: false },
+      { selected: "all by default", options: {}, fails: true },
+    ])("checks the caught example for the selected rules: $selected", { timeout: TIMEOUT }, async ({ options, fails }) => {
+      const result = await validatePack(twoRules(), options);
+      expect(failing(result)).toEqual(fails ? { examples: [reason] } : {});
+      expect(result.rules.map(rule => [rule.id, rule.status, rule.reason])).toEqual([
+        [ASSERT, fails ? "failed" : "ok", fails ? reason : undefined], [print, "ok", undefined],
+      ]);
+      expect(result.pass).toBe(!fails);
+    });
+
     const rerailCases: [string, (directory: string) => void, Partial<Record<PackCheckName, unknown[]>>][] = [
-      [
-        "a caught example the rule does not catch",
-        editEntry(ASSERT, examples(PASSES, PASSES)),
-        { examples: ["rr-sample-assert: the caught example (src/a.py) produces no A001 finding"] },
-      ],
       [
         "a caught example whose only finding is in a file it is read with",
         editEntry(ASSERT, examples({ ...PASSES, with: [{ path: "src/b.py", text: "assert x\n" }] }, PASSES)),
