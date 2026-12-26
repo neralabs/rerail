@@ -222,16 +222,19 @@ describe("unit-test-times", () => {
     }]);
   });
 
-  // GitHub numbers runs in the order they start, so run 13 is the newest, in whatever order the runs are named. Run 12 is
-  // the first after both files changed: each takes its median from runs 12 and 13, the one that grew and the one split.
+  // GitHub numbers runs in the order they start, so run 14 is the newest, though it is named neither first nor last. Run
+  // 13 is the first after both files changed: each takes its median from runs 13 and 14, the one that grew and the one
+  // split, though more runs timed them as they were.
   it("weighs a file from the runs that ran as many of its tests as its newest run did", () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     const grown = "test/grown.test.ts";
     const split = "test/split.test.ts";
     const runs = {
-      11: [selectionLog(grown, 10, 2), selectionLog(split, 100, 6)],
-      12: [selectionLog(grown, 30, 6), selectionLog(split, 12, 2)],
-      13: [selectionLog(grown, 40, 6), selectionLog(split, 16, 2)],
+      10: [selectionLog(grown, 10, 2), selectionLog(split, 100, 6)],
+      11: [selectionLog(grown, 11, 2), selectionLog(split, 110, 6)],
+      12: [selectionLog(grown, 12, 2), selectionLog(split, 120, 6)],
+      13: [selectionLog(grown, 30, 6), selectionLog(split, 12, 2)],
+      14: [selectionLog(grown, 40, 6), selectionLog(split, 16, 2)],
     };
     const answers = new Map(Object.entries(runs).flatMap(([run, logs]) => [
       [
@@ -244,7 +247,7 @@ describe("unit-test-times", () => {
     const previous = { linux: { firstShardExtraMs: 50, files: { [grown]: 10, [split]: 100 } } };
     const file = { read: () => timesFile(previous), write: (text) => written.push(text) };
 
-    main(["11", "13", "12"], (args) => answers.get(args.join(" ")), file, () => [grown, split]);
+    main(["11", "14", "13", "10", "12"], (args) => answers.get(args.join(" ")), file, () => [grown, split]);
 
     expect(written.map(readTimes)).toEqual([{ linux: { firstShardExtraMs: 50, files: { [grown]: 35, [split]: 14 } } }]);
   });
