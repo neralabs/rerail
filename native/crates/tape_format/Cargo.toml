@@ -39,7 +39,7 @@ rerail-ukl-lanes = { path = "../ukl_lanes" }
 # The source text read by ast-grep's matchers in place (`Text` as its `Content`; the engine's `TapeDoc`).
 ast-grep-core = { version = "=0.51.0", optional = true }
 # The auxiliary index's builder's map of a leaf's text to its term (`aux_index::build`): SipHash was a sixth of it.
-rustc-hash = "=2.1.4"
+rustc-hash = "=2.1.5"
 
 [dev-dependencies]
 rerail-tape-format = { path = ".", features = ["test-hooks"] }

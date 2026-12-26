@@ -19,7 +19,7 @@ rerail-section = { path = "../section" }
 foldhash = "=0.2.0"
 rerail-prof = { path = "../prof" }
 rerail-rr-syntax = { path = "../rr_syntax" }
-rustc-hash = "=2.1.4"
+rustc-hash = "=2.1.5"
 serde_json = "1.0"
 sha2 = "0.11"
 
