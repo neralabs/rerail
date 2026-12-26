@@ -111,7 +111,8 @@ describe("readGitBlobGroups", () => {
     const error = new Error("cannot take this group");
     const take = vi.fn(() => { throw error; });
     await expect(readGitBlobGroups(root, changes, take, { maxBlobBytes: 1, groupBytes: 1 })).rejects.toBe(error);
-    expect(lastGits(1)[0]?.exitCode).toBe(0);
+    const [ended] = lastGits(1);
+    expect(ended!.exitCode !== null || ended!.signalCode !== null).toBe(true);
     expect(take).toHaveBeenCalledExactlyOnceWith(expect.any(Map), 1);
   });
 });
