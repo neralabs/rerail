@@ -56,6 +56,25 @@ fn writes_are_read_back_before_they_reach_sqlite() {
     assert_eq!(overlay.counters(), Counters { frozen: 1, written: 1, ..Counters::default() });
 }
 
+/// An overlay whose spill folder cannot be made (a file holds its name) fails naming that folder.
+#[test]
+fn a_spill_folder_that_cannot_be_made_is_named() {
+    let (store, spill) = store("unmade");
+    std::fs::write(&spill, b"").unwrap();
+    let made = std::fs::DirBuilder::new().recursive(true).create(&spill).unwrap_err();
+    let error = Overlay::new(store, limits(spill.clone(), usize::MAX, usize::MAX, usize::MAX, false)).err().expect("no overlay");
+    assert_eq!(error.to_string(), format!("content store I/O error: make folder {}: {made}", spill.display()));
+}
+
+/// A spilled layer whose file is not there, as after the writer removes it once a reader saw the layer, reads as no
+/// layer: SQLite holds its rows.
+#[test]
+fn a_spilled_layer_removed_under_a_reader_is_no_layer() {
+    let (store, spill) = store("removed");
+    let overlay = Overlay::new(store, limits(spill.clone(), usize::MAX, usize::MAX, usize::MAX, false)).unwrap();
+    assert!(matches!(overlay.shared.load(Resident::Spilled(spill.join("removed"))), Ok(None)));
+}
+
 #[test]
 fn a_full_top_freezes_spills_and_merges_into_sqlite() {
     let (store, spill) = store("spill");

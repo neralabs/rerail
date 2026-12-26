@@ -143,21 +143,23 @@ impl Runs {
     }
 
     fn encode(&self, path: &std::path::Path) -> StoreResult<()> {
-        let mut file = std::io::BufWriter::new(std::fs::File::create(path)?);
+        let write = StoreError::io("write", path);
+        let mut file = std::io::BufWriter::new(std::fs::File::create(path).map_err(StoreError::io("create", path))?);
         for run in [&self.bindings, &self.derivations, &self.inputs, &self.readers] {
-            run.encode(&mut file)?;
+            run.encode(&mut file).map_err(write)?;
         }
-        std::io::Write::flush(&mut file)?;
+        std::io::Write::flush(&mut file).map_err(write)?;
         Ok(())
     }
 
     fn decode(path: &std::path::Path) -> StoreResult<Self> {
-        let mut file = std::io::BufReader::new(std::fs::File::open(path)?);
+        let read = StoreError::io("read", path);
+        let mut file = std::io::BufReader::new(std::fs::File::open(path).map_err(StoreError::io("open", path))?);
         Ok(Runs {
-            bindings: Run::decode(&mut file)?,
-            derivations: Run::decode(&mut file)?,
-            inputs: Run::decode(&mut file)?,
-            readers: Run::decode(&mut file)?,
+            bindings: Run::decode(&mut file).map_err(read)?,
+            derivations: Run::decode(&mut file).map_err(read)?,
+            inputs: Run::decode(&mut file).map_err(read)?,
+            readers: Run::decode(&mut file).map_err(read)?,
         })
     }
 
@@ -241,7 +243,7 @@ impl Overlay {
     }
 
     fn with(store: StoreHandle, limits: Limits) -> StoreResult<Self> {
-        crate::content_store::prepare_cache_directory(&limits.spill)?;
+        crate::content_store::prepare_cache_directory(&limits.spill).map_err(StoreError::io("make folder", &limits.spill))?;
         let background = limits.background;
         let shared = Arc::new(Shared {
             store,
@@ -562,7 +564,7 @@ impl Shared {
             Resident::Spilled(path) => {
                 let runs = match Runs::decode(&path) {
                     Ok(runs) => runs,
-                    Err(StoreError::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                    Err(StoreError::File { error, .. }) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
                     Err(error) => return Err(error),
                 };
                 self.lock().counters.loaded += 1;

@@ -219,14 +219,14 @@ impl ContentStore {
             } else {
                 std::path::PathBuf::from(format!("{}{suffix}", self.database_path.display()))
             };
-            match fs::metadata(path) {
+            match fs::metadata(&path) {
                 Ok(metadata) => {
                     bytes = bytes.checked_add(metadata.len()).ok_or_else(|| {
                         StoreError::Corrupt("content store size overflow".to_owned())
                     })?;
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(StoreError::Io(error)),
+                Err(error) => return Err(StoreError::io("stat", &path)(error)),
             }
         }
         let beside: i64 = {
