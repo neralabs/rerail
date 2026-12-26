@@ -178,7 +178,8 @@ describe("a subagent's tool call still waiting when the main agent stops", () =>
       const atResult = await runtime.ingest({ kind: "result", eventId: "write-result", sessionId: "parent", toolCallId: "write", toolName: "Write", output: "" });
       const atStop = await runtime.ingest(subagentStop("parent"));
 
-      expect([...atResult, ...atStop]).toEqual([expect.objectContaining({ content: expect.stringContaining("No needle") })]);
+      expect([...atResult, ...atStop].map(delivery => delivery.content.split("\n")))
+        .toEqual([expect.arrayContaining(["- `a.py:1:1` — No needle [test:needle]"])]);
       expect(findings()).toEqual(["a.py"]);
     } finally {
       await runtime.dispose();
@@ -244,7 +245,8 @@ describe("a subagent's tool call still waiting when the main agent stops", () =>
       const atResult = await reopened.ingest({ kind: "result", eventId: "write-result", sessionId: "parent", toolCallId: "write", toolName: "Write", output: "" });
       const atStop = await reopened.ingest(subagentStop("parent"));
 
-      expect([...atResult, ...atStop]).toEqual([expect.objectContaining({ content: expect.stringContaining("No needle") })]);
+      expect([...atResult, ...atStop].map(delivery => delivery.content.split("\n")))
+        .toEqual([expect.arrayContaining(["- `a.py:1:1` — No needle [test:needle]"])]);
     } finally {
       await reopened.dispose();
     }

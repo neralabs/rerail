@@ -8,6 +8,7 @@ import { z } from "zod";
 import { auditSettings, audits, codeRuleSchema, NativeCodeRuleEnforcer, openRerailDatabase, recordCheckout, SqliteAuditControlStore } from "../../src/engine/index.js";
 import { RerailRuntime, type RerailRuntimeOptions } from "../../src/runtime/runtime.js";
 import { openRuntimeDatabase, SqliteSessionStore } from "../../src/runtime/session-store.js";
+import { inResultWindow } from "../support/engine/edit-result.js";
 import { temporaryDirectories, testEmbedder } from "../support/hook-events.js";
 import { testCodeRuleCatalog } from "../support/repository-rules.js";
 
@@ -682,7 +683,9 @@ describe.runIf(process.platform === "win32")("A session in a Windows folder outs
         effect: { kind: "edit", files: ["created.py"] },
       });
       await writeFile(join(stored, "created.py"), "NEEDLE = 1\n");
-      const deliveries = await runtime.ingest({ kind: "result", eventId: "result", sessionId: "spelled", toolCallId: "w1", toolName: "write", output: "written" });
+      const deliveries = await inResultWindow(() => runtime.ingest({
+        kind: "result", eventId: "result", sessionId: "spelled", toolCallId: "w1", toolName: "write", output: "written",
+      }));
       const reader = openRerailDatabase(databasePath);
       try {
         const modes = reader.select({ mode: audits.mode, violations: audits.violations }).from(audits).where(eq(audits.sessionId, "spelled")).all()
