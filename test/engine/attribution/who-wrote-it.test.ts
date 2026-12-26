@@ -26,11 +26,11 @@ async function opened(options?: SceneOptions): Promise<Scene> {
 }
 
 describe("a change made with an edit tool", () => {
-  it("steers its session at the write's result, from one audit of its own", { timeout: 60_000 }, async () => {
+  it("steers its session by its turn's end, from one audit of its own", { timeout: 60_000 }, async () => {
     const s = await opened();
     const a = await s.session("a", s.main);
     const file = join(s.main, "src", "own.py");
-    expect((await a.write(file, BREAKS)).steers).toHaveLength(1);
+    expect([...(await a.write(file, BREAKS)).steers, ...(await a.turnEnd()).steers]).toHaveLength(1);
     expect(s.auditsOf(file)).toEqual([expect.objectContaining({ sessionId: "a", mode: "steer" })]);
   });
 
@@ -40,7 +40,7 @@ describe("a change made with an edit tool", () => {
     const b = await s.session("b", s.main);
     const file = join(s.main, "src", "named.py");
     const command = await b.shell("sleep 8; echo done");
-    expect((await a.write(file, BREAKS)).steers).toHaveLength(1);
+    expect([...(await a.write(file, BREAKS)).steers, ...(await a.turnEnd()).steers]).toHaveLength(1);
     const told = [await command.end(), await b.turnEnd(), await b.next()];
     expect(told.flatMap(answer => answer.steers)).toEqual([]);
     expect(s.auditsOf(file)).toEqual([expect.objectContaining({ sessionId: "a", mode: "steer" })]);
@@ -52,7 +52,7 @@ describe("a change made with an edit tool", () => {
     const b = await s.session("b", s.main);
     const file = join(s.worktrees[0], "src", "named.py");
     const command = await b.shell("sleep 8; echo done", { cwd: s.worktrees[0] });
-    expect((await a.write(file, BREAKS)).steers).toHaveLength(1);
+    expect([...(await a.write(file, BREAKS)).steers, ...(await a.turnEnd()).steers]).toHaveLength(1);
     const told = [await command.end(), await b.turnEnd(), await b.next()];
     expect(told.flatMap(answer => answer.steers)).toEqual([]);
     expect(s.auditsOf(file)).toEqual([expect.objectContaining({ sessionId: "a", mode: "steer" })]);

@@ -49,9 +49,10 @@ describe("a change no session made", () => {
   after("figures", "unattributed")("stays out of the rule's figures, and is listed apart in its history", { timeout: 60_000 }, async () => {
     const s = await opened();
     const a = await s.session("a", s.main);
-    expect((await a.write(join(s.main, "src", "own.py"), BREAKS)).steers).toHaveLength(1);
+    const written = await a.write(join(s.main, "src", "own.py"), BREAKS);
     await s.personWrites(join(s.main, "src", "person.py"), BREAKS);
-    await a.turnEnd();
+    // A check that outlasts the write's one-second wait steers at the turn's end.
+    expect([...written.steers, ...(await a.turnEnd()).steers]).toHaveLength(1);
     await a.next();
     expect(s.activity()).toMatchObject({ violations: 1, loggedViolations: 0, sessions: 1, unattributedViolations: 1 });
     expect(s.history().map(entry => [entry.violation.path, entry.sessionId, entry.attribution]).sort()).toEqual([
