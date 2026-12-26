@@ -44,9 +44,12 @@ describe("CodeRuleBridge's readings of Git's blobs", () => {
     const { bridge, auditGeneratedEdits } = await opened(root);
     blobGroups.held.length = 0;
     blobGroups.bytes = 1_000;
+    asyncGitCalls.args.length = 0;
     await expect(shell(bridge, () => git(root, "switch", "--quiet", "other"))).resolves.toEqual([]);
     // Each file's blob at the new HEAD (600 bytes) and at the one before (500): one file a group.
     expect(blobGroups.held).toEqual([new Array<number>(20).fill(1_100)]);
+    // A verdict made after the map is gone could still credit Git by looking up the files on other branches.
+    expect(asyncGitCalls.args.flat().some(arg => arg.startsWith("--batch-check"))).toBe(false);
     expect(auditGeneratedEdits).not.toHaveBeenCalled();
   });
 

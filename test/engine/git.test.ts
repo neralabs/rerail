@@ -96,7 +96,7 @@ describe("readGitBlobs", () => {
 describe("readGitBlobGroups", () => {
   it("answers the same revision for two changes, skipping an oversize blob and a question with a newline", async () => {
     const root = await repository({ "a.py": "a", "big.py": "ab" });
-    const changes = [["HEAD:a.py", "HEAD:big.py"], ["HEAD:big.py\nHEAD:a.py", "HEAD:a.py"]];
+    const changes = [["HEAD:a.py", "HEAD:big.py"], ["HEAD:a.py\nHEAD:big.py", "HEAD:a.py"]];
     const groups: Array<[number, Map<string, Buffer>]> = [];
     await readGitBlobGroups(root, changes, (blobs, answered) => {
       groups.push([answered, new Map(blobs)]);
