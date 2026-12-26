@@ -149,7 +149,7 @@ describe("the daemon's personal rules", () => {
     };
     try {
       upsertLibraryRule(db, loadRuleCatalog(home), codeRule("local:daemon"), "code");
-      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
       const sync = startHomeRulesSync(path, { intervalMs: 10, log: line => messages.push(line) });
       try {
         await first.promise;
