@@ -29,8 +29,10 @@ const COMMAND_FILES = ["h0.py", "h1.py", "h2.py", "h3.py", "h4.py", "h5.py"];
 const OTHER_FILES = ["g0.py", "g1.py", "g2.py", "g3.py", "g4.py", "g5.py"];
 /** A queue wait past the file's `testTimeout`, so the next part has to wait for every take. */
 const UNREACHED_WAIT_MS = 600_000;
-/** Files under `src/` a walk reads one after another: each in a folder of its own, below the one before. */
-const CHAIN_FILES = ["c0/f6.py", "c0/c1/f7.py", "c0/c1/c2/f8.py"];
+/** Files under `src/` a command rewrites with the text they had: more than `UNCHANGED_ROOM` holds. */
+const UNCHANGED_FILES = Array.from({ length: 40 }, (_, index) => `u${index}.py`);
+/** Room for more texts than a walk reads at one time, whatever order it reads them in, and fewer than it reads in all. */
+const UNCHANGED_ROOM = 32 * TWO_BRANCH_FILE_BYTES;
 
 describe("WorktreeWalks", () => {
   it("holds one observation of each file of the worktrees its sessions watch, however many sessions watch them", async () => {
@@ -251,16 +253,15 @@ describe("WorktreeWalks", () => {
     expect({ reads, edits }).toEqual({ reads: whole.reads, edits: whole.edits });
   });
 
-  // Room is taken only for a text a walk may keep, and given back once a read kept none, so a walk that keeps no text
-  // reads a worktree whole however small its room. The second session's takes are held and the walks wait for every
-  // take, so a walk that left a file to the next would not end, and the next part would not read that file: the first
-  // walk of a worktree the sessions' commands make them watch reads files older than both at once, and a later one reads
-  // files a command rewrote with the text they had, one after another.
-  it("reads a worktree whole in each walk that keeps no text, with room for two files' text", async () => {
+  // A read gives its room back when it kept no text, so a walk that keeps none reads a worktree whole though its room is
+  // too small for all the files it reads. The second session's takes are held and the walks wait for every take, so a
+  // walk that left a file to the next would not end, and the next part would not read that file. The first walk reads
+  // files older than both sessions; a later one reads the files a command rewrote with the text they had.
+  it("reads a worktree whole in each walk that keeps no text, with room for fewer files than it reads", async () => {
     const { main, checkouts, worktrees: [worktree, other] } = await repository(["w", "v"]);
-    const files = [...TWO_BRANCH_FILES, ...CHAIN_FILES].map(name => join(worktree!, "src", name));
+    const files = [...TWO_BRANCH_FILES, ...UNCHANGED_FILES].map(name => join(worktree!, "src", name));
     await writeSame(files);
-    const walks = new WorktreeWalks({ gapMs: 0, textBytes: 2 * TWO_BRANCH_FILE_BYTES, takeWaitMs: UNREACHED_WAIT_MS });
+    const walks = new WorktreeWalks({ gapMs: 0, textBytes: UNCHANGED_ROOM, takeWaitMs: UNREACHED_WAIT_MS });
     const takes = heldTakes(walks);
     const first = await session(main, checkouts, walks, { works: [main] });
     const second = await session(other!, checkouts, takes.walks, { works: [other!] });
@@ -302,11 +303,11 @@ describe("WorktreeWalks", () => {
       await turn(first);
       await walks.idle();
     };
-    // A failure bound only: the hook stays held until both looks have finished.
-    expect(await within(look(), 20_000)).toBe(true);
+    // The hook stays held until both looks have finished: a look that waits for it runs into the case's time-out.
+    await look();
     for (const [index, path] of theirs.entries()) await writeFile(path, twoBranchText(`b${index}`, 1));
     await awaitClockAfter(theirs.at(-1)!);
-    expect(await within(look(), 20_000)).toBe(true);
+    await look();
     const beforeRelease = judged(first);
     await finishWrite();
     await turn(second);
@@ -390,7 +391,8 @@ describe("WorktreeWalks", () => {
       },
     },
     {
-      writer: "the agent", change: "rewrites and commits a file", switchedTextToo: true,
+      writer: "the agent", change: "rewrites and commits a file",
+      whole: name => [{ path: `../w/src/${name}.py`, attribution: "writer", previousText: twoBranchText(name, 2), generatedText: twoBranchText(name, 1) }],
       judged: name => [{ path: `../w/src/${name}.py`, attribution: "writer", previousText: twoBranchText(name, 1), generatedText: twoBranchText(name, 2) }],
       run: async (worktree, name) => {
         const path = join(worktree, "src", `${name}.py`);
@@ -430,9 +432,12 @@ describe("WorktreeWalks", () => {
   ])("judges what happens when $writer $change after a branch switch with room for two as with room for all", async change => {
     const two = await afterSwitch(change);
     const whole = await afterSwitch(change, two.name);
-    const all = change.switchedTextToo === true ? { ...whole, edits: whole.edits.slice(-1) } : whole;
-    const expected = { name: two.name, total: TWO_BRANCH_FILES.length, edits: change.judged(two.name) };
-    expect({ all, two }).toStrictEqual({ all: { ...expected, first: TWO_BRANCH_FILES.length }, two: { ...expected, first: 2 } });
+    const edits = change.judged(two.name);
+    const total = TWO_BRANCH_FILES.length;
+    expect({ whole, two }).toStrictEqual({
+      whole: { name: two.name, total, first: total, edits: [...change.whole?.(two.name) ?? [], ...edits] },
+      two: { name: two.name, total, first: 2, edits },
+    });
   });
 
   // The evaluator still holds the text a session's edit left of a file in a worktree Git removed and added again at its
@@ -999,13 +1004,20 @@ async function twoBranches(main: string): Promise<void> {
   git(main, "switch", "--quiet", "-");
 }
 
+interface SwitchEdit {
+  readonly path: string;
+  readonly attribution: string;
+  readonly previousText: string | undefined;
+  readonly generatedText: string | undefined;
+}
+
 /** A change while the first take after a switch waits, and what the session audits. */
 interface AfterSwitch {
   readonly writer: "the agent" | "another writer";
   readonly change: string;
-  /** One walk that read the switch whole first takes the switched text for the agent's edit too, as without parts (#1956). */
-  readonly switchedTextToo?: true;
-  readonly judged: (name: string) => readonly { path: string; attribution: string; previousText: string | undefined; generatedText: string | undefined }[];
+  /** What a walk that read the switch whole audits before `judged`: it takes the switched text for the agent's edit too, as without parts (#1956). */
+  readonly whole?: (name: string) => readonly SwitchEdit[];
+  readonly judged: (name: string) => readonly SwitchEdit[];
   readonly run: (worktree: string, name: string) => Promise<void>;
 }
 
