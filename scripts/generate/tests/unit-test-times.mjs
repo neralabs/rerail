@@ -1,11 +1,12 @@
 // Writes test/support/shards/unit-test-times.generated.ts: how long each unit test file takes in CI, per platform,
 // which the time-balanced sequencer (test/support/shards/time-balanced-sequencer.ts) splits the shards by. It reads the
 // logs of CI's unit test jobs (`Unit tests (k/n)` on Linux, `Unit tests (Windows, k/n)`), where vitest prints each
-// file's time (` ✓ test/… (12 tests) 3456ms`), and keeps each file's median over the runs. The first shard also runs a
-// step after the suite (the coverage gate, the hook integration test); its time is kept as `firstShardExtraMs`, scaled
-// to test-file time by how many files that shard's suite ran side by side. A file the runs did not run keeps the row
-// the table has, and the first shard's step keeps its time unless a run of every file gives it; files no unit run
-// collects (gone from the checkout, or excluded by vitest.config.ts) are left out. Needs the GitHub CLI, signed in.
+// file's time (` ✓ test/… (12 tests) 3456ms`), and keeps each file's median over the runs that ran it with as many
+// tests as the newest of them did, so a file split or grown takes its time from the runs since. The first shard also
+// runs a step after the suite (the coverage gate, the hook integration test); its time is kept as `firstShardExtraMs`,
+// scaled to test-file time by how many files that shard's suite ran side by side. A file the runs did not run keeps
+// the row the table has, and the first shard's step keeps its time unless a run of every file gives it; files no unit
+// run collects (gone from the checkout, or excluded by vitest.config.ts) are left out. Needs the GitHub CLI, signed in.
 // With no run ids it reads main's latest successful CI runs that ran unit tests (combining `workflow_dispatch` and
 // `push` on main and the merge queue's runs whose tree reached main, newest first).
 //   node scripts/generate/tests/unit-test-times.mjs [<run id>...]
@@ -28,7 +29,7 @@ const END_GROUP = "##[endgroup]";
 /** What the step that runs the sharded suite passes vitest, on some line of its command. */
 const SHARD_ARGUMENT = "--shard=";
 /** vitest's line for one test file: its mark, its path, its test count, and (unless every test skipped) its time. */
-const FILE_LINE = /^\s*[✓×❯↓]\s+(\S+\.(?:test|spec)\.[cm]?[jt]sx?)\s+\(\d+ tests?[^)]*\)(?:\s+(\d+(?:\.\d+)?)(ms|s))?\s*$/u;
+const FILE_LINE = /^\s*[✓×❯↓]\s+(\S+\.(?:test|spec)\.[cm]?[jt]sx?)\s+\((\d+) tests?[^)]*\)(?:\s+(\d+(?:\.\d+)?)(ms|s))?\s*$/u;
 /** vitest's summary line of a run's wall time. */
 const DURATION_LINE = /^\s*Duration\s+(\d+(?:\.\d+)?)(ms|s)\b/u;
 /** The timestamp the Actions log puts before each line. */
@@ -84,17 +85,18 @@ function vitestMs(lines) {
 }
 
 /**
- * What one unit test job's log says: each file's milliseconds in the sharded suite, the suite's wall time, the wall
- * time of the vitest runs of the steps after it (zero when there are none), and whether the suite ran a selection of
- * the files rather than every one.
+ * What one unit test job's log says: each file's milliseconds in the sharded suite and its count of tests, the suite's
+ * wall time, the wall time of the vitest runs of the steps after it (zero when there are none), and whether the suite
+ * ran a selection of the files rather than every one.
  */
 export function parseUnitLog(log) {
   const cut = steps(log);
   const suite = cut.findIndex(runsSuite);
-  if (suite === -1) return { files: new Map(), suiteMs: 0, extraMs: 0 };
+  if (suite === -1) return { files: new Map(), tests: new Map(), suiteMs: 0, extraMs: 0 };
   const fileLines = cut[suite].map((line) => FILE_LINE.exec(line)).filter((match) => match !== null);
   return {
-    files: new Map(fileLines.map((match) => [match[1], match[2] === undefined ? 0 : milliseconds(match[2], match[3])])),
+    files: new Map(fileLines.map((match) => [match[1], match[3] === undefined ? 0 : milliseconds(match[3], match[4])])),
+    tests: new Map(fileLines.map((match) => [match[1], Number(match[2])])),
     suiteMs: vitestMs(cut[suite]),
     extraMs: cut.slice(suite + 1).reduce((sum, lines) => sum + vitestMs(lines), 0),
     selected: command(cut[suite]).some((line) => SELECTED.test(line)),
@@ -108,15 +110,29 @@ function median(values) {
 }
 
 /**
- * Each file's median milliseconds over the jobs, or the row `before` has for a file they did not run, for the files
- * `exists` says a unit run collects.
+ * Each file's milliseconds in the jobs of the runs that ran it with as many tests as the newest of them did. A file
+ * split or grown since an older run is not the file that run timed, and its count of tests tells the two apart, so
+ * its time comes from the runs since the change alone. GitHub numbers runs in the order they start: the newest run is
+ * the one with the highest id, whatever order the runs were named in.
+ */
+function fileSamples(jobs) {
+  const samples = new Map();
+  for (const { log } of [...jobs].sort((a, b) => Number(b.run) - Number(a.run))) {
+    for (const [path, ms] of log.files) {
+      const newest = samples.get(path) ?? { tests: log.tests.get(path), ms: [] };
+      if (newest.tests === log.tests.get(path)) samples.set(path, { ...newest, ms: [...newest.ms, ms] });
+    }
+  }
+  return [...samples].map(([path, { ms }]) => [path, ms]);
+}
+
+/**
+ * Each file's median milliseconds over the jobs that fileSamples keeps, or the row `before` has for a file they did not
+ * run, for the files `exists` says a unit run collects.
  */
 function fileMedians(jobs, exists, before) {
-  const samples = new Map();
-  for (const { log } of jobs) {
-    for (const [path, ms] of log.files) samples.set(path, [...(samples.get(path) ?? []), ms]);
-  }
-  const times = { ...before, ...Object.fromEntries([...samples].map(([path, ms]) => [path, Math.round(median(ms))])) };
+  const medians = fileSamples(jobs).map(([path, ms]) => [path, Math.round(median(ms))]);
+  const times = { ...before, ...Object.fromEntries(medians) };
   return Object.fromEntries(Object.keys(times).filter(exists).sort().map((path) => [path, times[path]]));
 }
 
@@ -134,10 +150,10 @@ function firstShardExtraMs(jobs, before) {
 }
 
 /**
- * The times file from parsed unit test jobs (`{ platform, shard, log }` with `log` from parseUnitLog) over the times it
- * replaces (`previous`, as readTimes gives them), keeping only the files `exists` says a unit run collects. Throws
- * when a platform's jobs give no such file's time, whatever `previous` holds: their logs were not understood, and the
- * old times would be written again under the new runs' ids.
+ * The times file from parsed unit test jobs (`{ platform, shard, run, log }`: `run` the id of the job's CI run, `log`
+ * from parseUnitLog) over the times it replaces (`previous`, as readTimes gives them), keeping only the files `exists`
+ * says a unit run collects. Throws when a platform's jobs give no such file's time, whatever `previous` holds: their
+ * logs were not understood, and the old times would be written again under the new runs' ids.
  */
 export function unitTestTimes(jobs, exists, previous = {}) {
   const platforms = [...new Set([...jobs.map((job) => job.platform), ...Object.keys(previous)])].sort();
@@ -234,10 +250,10 @@ export function latestUnitRuns(count, gh = callGh) {
   return matched;
 }
 
-/** The successful unit test jobs of a run, each with its platform, shard and parsed log. */
+/** The successful unit test jobs of a run, each with its platform, shard, run and parsed log. */
 function unitJobs(run, gh, prelisted) {
   const listed = prelisted ?? runJobs(run, gh);
-  return listed.map(({ id, unit }) => ({ ...unit, log: parseUnitLog(jobLog(id, gh)) }));
+  return listed.map(({ id, unit }) => ({ ...unit, run, log: parseUnitLog(jobLog(id, gh)) }));
 }
 
 /** The times file of the checkout, which a run reads and then writes again. */
