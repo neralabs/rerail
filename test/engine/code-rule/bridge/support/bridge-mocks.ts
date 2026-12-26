@@ -125,6 +125,13 @@ export const heldGit = { reads: 0, started: undefined as (() => void) | undefine
 export const decodedReads = { count: 0 };
 /** Each buffer a file read filled while `watching`, by `readFile` or a file handle's `read`, for what a walk allocates. */
 export const readBuffers = { watching: false, seen: new Set<ArrayBufferLike>() };
+/**
+ * For each read of `readGitBlobGroups`, the bytes of each group it handed over, in order. While `bytes` is set, a group
+ * holds that many before it is handed over, in place of its caller's bound; `asked` is the largest bound a caller gave.
+ * Once a group's verdicts are made, the first of `between` runs, as another process that acts on the checkout before
+ * Git answers the next group.
+ */
+export const blobGroups = { bytes: undefined as number | undefined, asked: 0, held: [] as number[][], between: [] as Array<() => void> };
 
 /** The nanoseconds `lstat` with `bigint` gives for a time it gives without as `ms`: its whole seconds, then the rest. */
 function nanosecondsOf(ms: number): bigint {
@@ -345,7 +352,25 @@ export function mockGit(actual: typeof Git): typeof Git {
         asked.answered = performance.now();
       }
     },
+    readGitBlobGroups: (cwd, changes, take, options) => {
+      const held: number[] = [];
+      blobGroups.held.push(held);
+      blobGroups.asked = Math.max(blobGroups.asked, options.groupBytes);
+      return actual.readGitBlobGroups(cwd, changes, (group, answered) => {
+        const blobs = new Map(group);
+        held.push(blobBytes(blobs));
+        take(blobs, answered);
+        // The group is lent only for the call. A bridge that saves its map or its blobs to judge later finds neither.
+        for (const blob of blobs.values()) blob.fill(0);
+        blobs.clear();
+        blobGroups.between.shift()?.();
+      }, { ...options, groupBytes: blobGroups.bytes ?? options.groupBytes });
+    },
   };
+}
+
+function blobBytes(blobs: ReadonlyMap<string, Buffer>): number {
+  return [...blobs.values()].reduce((sum, blob) => sum + blob.length, 0);
 }
 
 export function resetBridgeMocks(): void {
@@ -378,4 +403,8 @@ export function resetBridgeMocks(): void {
   batchInputs.length = 0;
   readBuffers.watching = false;
   readBuffers.seen.clear();
+  blobGroups.bytes = undefined;
+  blobGroups.asked = 0;
+  blobGroups.held.length = 0;
+  blobGroups.between.length = 0;
 }

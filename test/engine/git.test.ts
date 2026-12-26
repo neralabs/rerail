@@ -16,7 +16,7 @@ import { endProcessTree } from "../../src/engine/child-process.js";
 import {
   askedInThread, findGit, gitBehindLauncher, gitBranchTips, gitCandidates, gitCommitsBetween, gitCrlfPaths, gitExcludeFiles, gitExecutable, gitHead, gitHome, gitIgnoreAndConfigFiles, gitStartCounts,
   gitInstalled, gitLook, gitModifiedOrUntrackedListing, gitModifiedOrUntrackedPaths, GitReads, GitUnavailableError, gitUnmergedReader,
-  gitHeldAtTips, gitStartEnvironment, headMovedOnlyByCommits, ProcessGit, readGitBlobIds, readGitBlobs, runGit, runGitAsync, searchGitFrom,
+  gitHeldAtTips, gitStartEnvironment, headMovedOnlyByCommits, ProcessGit, readGitBlobGroups, readGitBlobIds, readGitBlobs, runGit, runGitAsync, searchGitFrom,
 } from "../../src/engine/git.js";
 import { resetGitStartCounts } from "../../src/engine/git-start.js";
 import type { BranchTip, GitPathProbe, GitProbe } from "../../src/engine/git.js";
@@ -90,6 +90,30 @@ describe("readGitBlobs", () => {
     const { clone, oid } = await partialClone();
     expect(await readGitBlobs(clone, ["HEAD:./a.py"], { maxBlobBytes: 1_000 })).toEqual(new Map());
     expect(partialCloneLacks(clone, oid)).toBe(true);
+  });
+});
+
+describe("readGitBlobGroups", () => {
+  it("answers the same revision for two changes, skipping an oversize blob and a question with a newline", async () => {
+    const root = await repository({ "a.py": "a", "big.py": "ab" });
+    const changes = [["HEAD:a.py", "HEAD:big.py"], ["HEAD:a.py\nHEAD:big.py", "HEAD:a.py"]];
+    const groups: Array<[number, Map<string, Buffer>]> = [];
+    await readGitBlobGroups(root, changes, (blobs, answered) => {
+      groups.push([answered, new Map(blobs)]);
+    }, { maxBlobBytes: 1, groupBytes: 1 });
+    const onlyA = new Map([["HEAD:a.py", Buffer.from("a")]]);
+    expect(groups).toEqual([[1, onlyA], [2, onlyA]]);
+  });
+
+  it("rejects with the taker's first error once Git exits and hands over no further groups", async () => {
+    const root = await repository({ "a.py": "a", "b.py": "b" });
+    const changes = [[":a.py"], [":b.py"], ["HEAD:a.py"], ["HEAD:b.py"]];
+    const error = new Error("cannot take this group");
+    const take = vi.fn(() => { throw error; });
+    await expect(readGitBlobGroups(root, changes, take, { maxBlobBytes: 1, groupBytes: 1 })).rejects.toBe(error);
+    const [ended] = lastGits(1);
+    expect(ended!.exitCode !== null || ended!.signalCode !== null).toBe(true);
+    expect(take).toHaveBeenCalledExactlyOnceWith(expect.any(Map), 1);
   });
 });
 
@@ -396,6 +420,22 @@ async function launchedGit(file: string): Promise<number> {
   }, { timeout: 10_000, interval: 20 });
 }
 
+/**
+ * Has the next Git a read streams from print `output`, then stay running with its output open until it is ended, as a
+ * Git still at work does. Resolves once that output has reached the read.
+ */
+function streamingGitThatStays(output: string): Promise<void> {
+  const printed = Promise.withResolvers<void>();
+  vi.mocked(spawn).mockImplementationOnce((_git, args, options) => {
+    const script = `process.stdout.write(${JSON.stringify(output)}); setTimeout(() => {}, 30_000)`;
+    const child = actualChildProcess.spawn(process.execPath, ["-e", script, "--", ...args], options);
+    // Ahead of the read's own listener, which has the chunk by the time this is awaited.
+    child.stdout?.once("data", () => printed.resolve());
+    return child;
+  });
+  return printed.promise;
+}
+
 describe("GitReads", () => {
   it("answers a read it stopped as without Git, and starts no Git once stopped", async () => {
     const root = await repository({ "a.py": "1\n" });
@@ -412,22 +452,6 @@ describe("GitReads", () => {
     await expect(reads.run(signal => gitModifiedOrUntrackedPaths(root, { signal }))).resolves.toBeUndefined();
     await expect(new GitReads().run(signal => gitModifiedOrUntrackedPaths(root, { signal }))).resolves.toEqual(["b.py"]);
   });
-
-  /**
-   * Has the next Git a read streams from print `output`, then stay running with its output open until it is ended, as a
-   * Git still at work does. Resolves once that output has reached the read.
-   */
-  function streamingGitThatStays(output: string): Promise<void> {
-    const printed = Promise.withResolvers<void>();
-    vi.mocked(spawn).mockImplementationOnce((_git, args, options) => {
-      const script = `process.stdout.write(${JSON.stringify(output)}); setTimeout(() => {}, 30_000)`;
-      const child = actualChildProcess.spawn(process.execPath, ["-e", script, "--", ...args], options);
-      // Ahead of the read's own listener, which has the chunk by the time this is awaited.
-      child.stdout?.once("data", () => printed.resolve());
-      return child;
-    });
-    return printed.promise;
-  }
 
   it("stops a read still streaming from its Git at once, with the blobs it had read", async () => {
     const root = await repository({ "a.py": "1\n" });
@@ -723,6 +747,23 @@ describe("Git reads and their time limit", () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     clock.ahead = 0;
+  });
+
+  it("hands over the complete blobs of the last group when readGitBlobGroups reaches its time limit", async () => {
+    const root = await repository({ "a.py": "a", "b.py": "bb" });
+    fakeReadTimers();
+    vi.mocked(endProcessTree).mockClear();
+    const printed = streamingGitThatStays(`${blobId("a")} blob 1\na\n${blobId("bb")} blob 2\nb`);
+    const groups: Array<[number, Map<string, Buffer>]> = [];
+    const read = readGitBlobGroups(root, [[":a.py"], [":b.py"]], (blobs, answered) => {
+      groups.push([answered, new Map(blobs)]);
+    }, { maxBlobBytes: 2, groupBytes: 8 });
+    await printed;
+    clockAhead(10_000);
+    vi.advanceTimersByTime(1_000);
+    await read;
+    expect(endProcessTree).toHaveBeenCalledTimes(1);
+    expect(groups).toEqual([[2, new Map([[":a.py", Buffer.from("a")]])]]);
   });
 
   it("answers with what Git printed when the event loop stalls past the time limit after Git finished", async () => {
