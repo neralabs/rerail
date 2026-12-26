@@ -229,9 +229,10 @@ describe("WorktreeWalks", () => {
   // A walk keeps each text a session may take until every session has taken it, and a session takes every file of a
   // worktree Git added since it opened once a command commits there, and every file a branch switch rewrote. With room
   // for two files' text, the walk reads two, leaves the rest unread for the next walk, which begins once the session has
-  // taken this one, and the session judges each part from the HEAD it judged the first from, its first sight of a new
-  // worktree open until the last: each file is read once and judged as one walk with room for all judges it, the files
-  // the command wrote and committed as its own, those another writer wrote before it as that writer's first sight.
+  // taken this one, however long a take that began lasts, and the session judges each part from the HEAD it judged the
+  // first from, its first sight of a new worktree open until the last: each file is read once and judged as one walk with
+  // room for all judges it, the files the command wrote and committed as its own, those another writer wrote before it as
+  // that writer's first sight.
   it.each<CommandLook>([
     {
       command: "writes and commits in a worktree Git added since the session opened", known: false, others: OTHER_FILES,
@@ -995,7 +996,8 @@ interface CommandLook {
 /**
  * What the session meets after `command`, with walks that take change notices as the daemon's do and whose room for text
  * is `textBytes` (the default when none): the most text the walks held at once (`heldTexts`), how many times each file
- * of `read` was read, and each edit the session audited, by path.
+ * of `read` was read, and each edit the session audited, by path. The walks wait no time for a take to begin, so each
+ * take of a part lasts longer than that wait.
  */
 async function commandLook({ known, others, read, run }: CommandLook, textBytes?: number) {
   const { main, checkouts } = await repository([]);
@@ -1008,7 +1010,7 @@ async function commandLook({ known, others, read, run }: CommandLook, textBytes?
   if (known) added();
   const watch = new StampTreeWatch();
   const notices = new WorktreeNotices({ treeWatch: watch, platform: "darwin" });
-  const walks = new WorktreeWalks({ gapMs: 0, notices, takeWaitMs: UNREACHED_WAIT_MS, ...(textBytes === undefined ? {} : { textBytes }) });
+  const walks = new WorktreeWalks({ gapMs: 0, notices, takeWaitMs: 0, ...(textBytes === undefined ? {} : { textBytes }) });
   const held = heldTexts(walks);
   const seer = await session(main, checkouts, held.walks);
   if (!known) added();
