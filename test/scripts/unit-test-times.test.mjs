@@ -50,8 +50,11 @@ function jobsListing(...jobs) {
   return `${jobs.map((job) => JSON.stringify(job)).join("\n")}\n`;
 }
 
-/** A first shard's log of a run that select-tests gave some files: the suite ran `file` alone, then the coverage gate. */
-function selectionLog(file, ms) {
+/**
+ * A first shard's log of a run that select-tests gave some files: the suite ran `file` alone, with `tests` tests, then
+ * the coverage gate.
+ */
+function selectionLog(file, ms, tests = 2) {
   return actionsLog([
     '##[group]Run read -ra tests <<< "$TESTS"',
     'npm test -- "${some[@]}" --shard=1/1 "${tests[@]}"',
@@ -59,7 +62,7 @@ function selectionLog(file, ms) {
     `  TESTS: ${file}`,
     "  UNIT: some",
     "##[endgroup]",
-    ` \u001b[32m✓\u001b[39m ${file} \u001b[2m(2 tests)\u001b[22m ${ms}ms`,
+    ` \u001b[32m✓\u001b[39m ${file} \u001b[2m(${tests} tests)\u001b[22m ${ms}ms`,
     "\u001b[2m   Duration \u001b[22m 1.00s",
     "##[group]Run npm run test:coverage:lint-config",
     "\u001b[2m   Duration \u001b[22m 9.00s",
@@ -219,6 +222,23 @@ describe("unit-test-times", () => {
     }]);
   });
 
+  // GitHub numbers runs in the order they start, so run 13 is the newest, in whatever order the runs are named.
+  it("weighs a file from the runs that ran as many of its tests as its newest run did", () => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const grown = "test/grown.test.ts";
+    const runs = { 11: { tests: 2, ms: 10 }, 12: { tests: 2, ms: 12 }, 13: { tests: 6, ms: 40 } };
+    const answers = new Map(Object.entries(runs).flatMap(([run, { tests, ms }]) => [
+      [`--paginate repos/{owner}/{repo}/actions/runs/${run}/jobs --jq .jobs[] | tojson`, jobsListing({ id: run, name: "Unit tests (1/1)", conclusion: "success" })],
+      [`repos/{owner}/{repo}/actions/jobs/${run}/logs --allow-escape-sequences`, selectionLog(grown, ms, tests)],
+    ]));
+    const written = [];
+    const file = { read: () => timesFile({ linux: { firstShardExtraMs: 50, files: { [grown]: 10 } } }), write: (text) => written.push(text) };
+
+    main(["12", "13", "11"], (args) => answers.get(args.join(" ")), file, () => [grown]);
+
+    expect(written.map(readTimes)).toEqual([{ linux: { firstShardExtraMs: 50, files: { [grown]: 40 } } }]);
+  });
+
   // The checkout has test/scripts/ensure-sqlite.test.mjs, and vitest.config.ts excludes it, so no run times it again.
   it("drops the row of a file the checkout has but no unit run collects", () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
@@ -264,7 +284,7 @@ describe("unit-test-times", () => {
 
   it("refuses a platform whose jobs give no test file's time, rather than writing it with none", () => {
     const jobs = [
-      { platform: "linux", shard: 1, log: { files: new Map([["a.test.ts", 5]]), suiteMs: 5, extraMs: 0 } },
+      { platform: "linux", shard: 1, log: { files: new Map([["a.test.ts", 5]]), tests: new Map([["a.test.ts", 1]]), suiteMs: 5, extraMs: 0 } },
       { platform: "win32", shard: 1, log: { files: new Map(), suiteMs: 0, extraMs: 0 } },
     ];
     expect(() => unitTestTimes(jobs, () => true)).toThrow(/win32/u);
@@ -277,7 +297,9 @@ describe("unit-test-times", () => {
   });
 
   it("keeps each file's median per platform, the files the checkout has, and the extra step as test-file time", () => {
-    const log = (files, suiteMs = 0, extraMs = 0) => ({ files: new Map(Object.entries(files)), suiteMs, extraMs });
+    const log = (files, suiteMs = 0, extraMs = 0) => ({
+      files: new Map(Object.entries(files)), tests: new Map(Object.keys(files).map((path) => [path, 1])), suiteMs, extraMs,
+    });
     const jobs = [
       { platform: "linux", shard: 1, log: log({ "a.test.ts": 30, "gone.test.ts": 5 }, 20, 10) },
       { platform: "linux", shard: 2, log: log({ "a.test.ts": 10, "b.test.ts": 7 }) },
