@@ -118,8 +118,8 @@ describe("a walk of the other worktrees with change notices", () => {
   // then `git stash pop`), is one Git names as holding that text, though the kept read and the file hold the command's.
   // The command still runs as the session first sees the worktree, so no walk of the session answered for it before.
   // The kept read begins once the filesystem clock has passed the command's write, so it holds a stamp older than its
-  // start: only the file's stamp after the listing shows the put-back. Taken for `HEAD`'s text at that first sight, the
-  // file is recorded a second time by the walk after, as no one's.
+  // start: only the file's stamp after the listing shows the put-back. Were it taken for `HEAD`'s text at that first
+  // sight, the walk after would record it a second time, as no one's.
   it("records once a file its command changed in a worktree it first sees from a kept read, put back for the walk's listing and written again", async () => {
     const { main, worktrees, checkouts } = await repository(["w1"]);
     const walks = noticedWalks();

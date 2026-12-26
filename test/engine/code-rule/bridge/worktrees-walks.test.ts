@@ -718,16 +718,19 @@ describe("CodeRuleBridge and every worktree of the repository", () => {
     const { bridge, auditGeneratedEdits, worktree, named } = await worktreeAddedLater();
     const file = join(worktree, "src", "a.py");
     let putBack = false;
+    let writing: Promise<void> | undefined;
     await shellInWorktree(bridge, async () => {
       await writeFile(file, "old\nviolation\nmine\n");
       const written = await lstat(file);
-      void readEnded(file).then(() => {
+      writing = readEnded(file).then(() => {
         holdTimes(file, written);
         writeFileSync(file, "old\nviolation\n");
         putBack = true;
       });
     }, worktree);
-    expect({ putBack, edits: editPaths(auditGeneratedEdits) }).toEqual({ putBack: true, edits: expect.arrayContaining([named("src/a.py")]) });
+    const beforeTake = putBack;
+    await writing;
+    expect({ beforeTake, edits: editPaths(auditGeneratedEdits) }).toEqual({ beforeTake: true, edits: expect.arrayContaining([named("src/a.py")]) });
   });
 
   // Only a newest move of `HEAD` known to be no commit lets a first sight take the listings for Git's verdicts: a commit

@@ -214,6 +214,8 @@ export interface WorktreeScan {
 /**
  * Git's listing of a worktree's own checkout for the sessions a read shows the worktree first, asked before the read
  * takes the bytes of a file that may be a session's write, so the read keeps the text only of a file a session takes.
+ * What comes between the two is not seen as before: an edit put back to `HEAD`'s text while Git lists goes unseen, and a
+ * file a session's evaluator starts to hold after the ask (`firstSightTakes` is read then) is read again as it takes it.
  */
 export interface FirstListing {
   /** When the earliest session seeing the worktree first opened: a file stamped since may be its write (`stampedSince`). */
