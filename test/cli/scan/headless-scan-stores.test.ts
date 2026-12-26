@@ -112,7 +112,7 @@ describe("headless rerail scan", () => {
         run.finish(publish);
       }
       process.exit(0);
-    `, new URL("../../src/engine/native/analysis-scope.ts", import.meta.url).href, root, database, first, second]);
+    `, new URL("../../../src/engine/native/analysis-scope.ts", import.meta.url).href, root, database, first, second]);
     const registry = database + ".analysis-stores.sqlite";
     expect(queryContentStore(registry, "SELECT path FROM analysis_named_acquisition")).toHaveLength(2);
     const away = first + ".away";
@@ -160,7 +160,7 @@ describe("headless rerail scan", () => {
       const run = acquireNamedAnalysisRun(process.argv[2], "interrupted", process.argv[3], "one");
       run.selectSource(process.argv[4]);
       process.kill(process.pid, "SIGKILL");
-    `, new URL("../../src/engine/native/analysis-scope.ts", import.meta.url).href, database, store, root]);
+    `, new URL("../../../src/engine/native/analysis-scope.ts", import.meta.url).href, database, store, root]);
     expect(child.error).toBeUndefined();
     const registry = database + ".analysis-stores.sqlite";
     // What the killed run leaves of its hold on the scope: its lease beside the store, unlocked (decision 0494: a

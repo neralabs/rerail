@@ -782,7 +782,7 @@ Seen(@place("git",1),c) :- git_root_repo(r), analysis_named_scope("readonly",s),
         const [repo, policy, databasePath] = process.argv.slice(2);
         console.log(JSON.stringify(await runHeadlessScan({ repo, scope:"repository", packs:[], version:"test", databasePath,
           revision:"HEAD", analysisScope:"lookup", rr:[policy] })));
-      `, new URL("../../src/cli/headless-scan.ts", import.meta.url).href, root, policy, join(home, "rerail.sqlite")], { encoding: "utf8" }));
+      `, new URL("../../../src/cli/headless-scan.ts", import.meta.url).href, root, policy, join(home, "rerail.sqlite")], { encoding: "utf8" }));
       expect(next.repository.key).toBe(first.repository.key);
       expect(next.violations.map(d => d.message)).toEqual([git(root, "rev-parse", "HEAD")]);
       expect(existsSync(marker)).toBe(true);
