@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { CodeRuleBridge, codeRuleSchema, NativeCodeRuleEnforcer, SqliteAuditStore } from "../../src/engine/index.js";
 import { RerailRuntime } from "../../src/runtime/index.js";
+import { inResultWindow } from "../support/engine/edit-result.js";
 import { temporaryDirectories, testEmbedder } from "../support/hook-events.js";
 import { testCodeRuleCatalog } from "../support/repository-rules.js";
 import { startTestRepository } from "../support/started-repository.js";
@@ -164,17 +165,17 @@ describe("a tool call whose result never comes", () => {
 // subagent in the background: the main agent may stop while a subagent's write still waits for its result.
 describe("a subagent's tool call still waiting when the main agent stops", () => {
   const subagentWrite = (root: string, sessionId: string) => ({ ...writeCall(root, sessionId), agentId: "agent-a" });
-  // A result waits up to a second for its call's checks (`HOOK_EDIT_CHECK_MS`); the subagent's stop waits for every check
-  // of the session, so a slower one steers the subagent by then.
+  // The result's wait for its call's checks (`HOOK_EDIT_CHECK_MS`) stands still, so a slow runner's check still steers
+  // the subagent there, and its stop has nothing left to say.
   const subagentStop = (sessionId: string) => ({ kind: "agent-stop" as const, eventId: "agent-stop", sessionId, agentId: "agent-a" });
-  /** The whole steer on `a.py`: in the result it was waited for in, or late, at the subagent's stop. */
-  const needleSteer = (inResult: boolean) => [
-    inResult ? "Rerail found 1 problem in your last edit:" : "Rerail finished checking your earlier edits after you moved on:",
+  /** The whole steer on `a.py`, in the result that waited for its check. */
+  const needleSteer = [
+    "Rerail found 1 problem in your last edit:",
     "- `a.py:1:1` — No needle [test:needle]",
     steerLatitude("claude-code", "test:needle"),
   ].join("\n");
 
-  it("is checked at its own result, which comes after the main agent's stop, and steers by the subagent's stop", async () => {
+  it("is checked at its own result, which comes after the main agent's stop, and steers there", async () => {
     const { root, open, findings } = await checkout();
     const runtime = await open("parent");
     try {
@@ -182,10 +183,11 @@ describe("a subagent's tool call still waiting when the main agent stops", () =>
       await runtime.ingest({ kind: "turn-end", eventId: "turn-1", sessionId: "parent", text: "" });
       await writeFile(join(root, "a.py"), "NEEDLE\n");
 
-      const atResult = await runtime.ingest({ kind: "result", eventId: "write-result", sessionId: "parent", toolCallId: "write", toolName: "Write", output: "" });
+      const atResult = await inResultWindow(() => runtime.ingest({ kind: "result", eventId: "write-result", sessionId: "parent", toolCallId: "write", toolName: "Write", output: "" }));
       const atStop = await runtime.ingest(subagentStop("parent"));
 
-      expect([...atResult, ...atStop].map(delivery => delivery.content)).toEqual([needleSteer(atResult.length > 0)]);
+      expect(atResult.map(delivery => delivery.content)).toEqual([needleSteer]);
+      expect(atStop).toEqual([]);
       expect(findings()).toEqual(["a.py"]);
     } finally {
       await runtime.dispose();
@@ -248,10 +250,11 @@ describe("a subagent's tool call still waiting when the main agent stops", () =>
     const reopened = await open("parent");
     try {
       await writeFile(join(root, "a.py"), "NEEDLE\n");
-      const atResult = await reopened.ingest({ kind: "result", eventId: "write-result", sessionId: "parent", toolCallId: "write", toolName: "Write", output: "" });
+      const atResult = await inResultWindow(() => reopened.ingest({ kind: "result", eventId: "write-result", sessionId: "parent", toolCallId: "write", toolName: "Write", output: "" }));
       const atStop = await reopened.ingest(subagentStop("parent"));
 
-      expect([...atResult, ...atStop].map(delivery => delivery.content)).toEqual([needleSteer(atResult.length > 0)]);
+      expect(atResult.map(delivery => delivery.content)).toEqual([needleSteer]);
+      expect(atStop).toEqual([]);
     } finally {
       await reopened.dispose();
     }
