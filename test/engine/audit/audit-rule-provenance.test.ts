@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
-import { mkdir, mkdtemp } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import Database from "better-sqlite3";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { isUnreadableList, SqliteAuditReader, SqliteAuditStore } from "../../../src/engine/audit/audit-store.js";
 import type {
   AuditFailure, AuditInput, AuditRecord, AuditRuleProvenance, LegacyAuditRuleProvenance, RepositoryAuditRuleProvenance,
@@ -17,6 +17,7 @@ import {
   moveRuleProvenances, moveRuleProvenancesInWorker, type RuleProvenanceMoveOptions,
 } from "../../../src/engine/storage/rule-provenance-move.js";
 import { tableColumns } from "../../../src/engine/storage/table-probe.js";
+import { unsyncedWriter } from "../../support/engine/unsynced-writer.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 import { SqliteAuditStore as MainAuditStore, type MainAuditRecord } from "../support/main-audit-store.js";
 
@@ -26,9 +27,9 @@ afterEach(async () => {
   await Promise.all(temporaryDirectories.splice(0).map(path => removeFolder(path)));
 });
 
-async function temporaryDatabase(): Promise<string> {
+async function temporaryDatabase(kept = temporaryDirectories): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "rerail-rule-provenance-"));
-  temporaryDirectories.push(root);
+  kept.push(root);
   const path = join(root, "home", "rerail.sqlite");
   await mkdir(dirname(path), { recursive: true });
   return path;
@@ -101,9 +102,9 @@ const INLINE_AUDIT = `INSERT INTO audits (audit_id, session_id, workspace_root, 
  */
 function writeInlineAudits(path: string, provenances: readonly AuditRuleProvenance[][], from = 0): { auditId: string; text: string }[] {
   const written = provenances.map((provenance, index) => ({ auditId: `older-${index}`, text: JSON.stringify(provenance) }));
-  const older = new Database(path);
+  const older = unsyncedWriter(path);
   try {
-    // One transaction: one sync for hundreds of audits.
+    // One transaction: one commit for hundreds of audits.
     older.transaction(() => {
       written.forEach(({ auditId, text }, index) => older.prepare(INLINE_AUDIT).run(auditId, "session-a", "/home/dev/app", text, from + index, from + index + 1));
     })();
@@ -145,7 +146,7 @@ function auditsNamingNoCopy(path: string): number {
 
 /** An audit an older Rerail sharing the file records at `now` (epoch ms), its provenance in its row; when it began. */
 function recordAsOlder(path: string, auditId: string, provenance: readonly AuditRuleProvenance[], now = Date.now()): number {
-  const older = new Database(path);
+  const older = unsyncedWriter(path);
   try {
     older.prepare(INLINE_AUDIT).run(auditId, "session-a", "/home/dev/app", JSON.stringify(provenance), now, now + 1);
     return now;
@@ -162,7 +163,7 @@ function recordAsOlder(path: string, auditId: string, provenance: readonly Audit
  */
 function upgradeAt(path: string, stepAt: number): void {
   openRerailDatabase(path).$client.close();
-  const database = new Database(path);
+  const database = unsyncedWriter(path);
   try {
     database.prepare("UPDATE schema_migrations SET applied_at = ? WHERE id = ?").run(stepAt, RULE_PROVENANCE_STEP);
   } finally {
@@ -172,7 +173,7 @@ function upgradeAt(path: string, stepAt: number): void {
 
 /** Dates audit `auditId` as begun at `at` (epoch ms), as a clock that read `at` when it was recorded did. */
 function beganAt(path: string, auditId: string, at: number): void {
-  const database = new Database(path);
+  const database = unsyncedWriter(path);
   try {
     database.prepare("UPDATE audits SET started_at = ? WHERE audit_id = ?").run(at, auditId);
   } finally {
@@ -182,7 +183,7 @@ function beganAt(path: string, auditId: string, at: number): void {
 
 /** Runs `statement` on the file, as a file in that state was written. */
 function rewrite(path: string, statement: string): void {
-  const database = new Database(path);
+  const database = unsyncedWriter(path);
   try {
     database.exec(statement);
   } finally {
@@ -208,7 +209,7 @@ function stepAppliedAt(path: string): number {
 function recordMany(path: string, { prefix, count, from, text, provenanceId = null }: {
   prefix: string; count: number; from: number; text: string; provenanceId?: number | null;
 }): void {
-  const database = new Database(path);
+  const database = unsyncedWriter(path);
   try {
     database.prepare(`WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < ?)
       INSERT INTO audits (audit_id, session_id, workspace_root, scope, mode, revision, catalog_revision, rule_revisions_json,
@@ -222,7 +223,7 @@ function recordMany(path: string, { prefix, count, from, text, provenanceId = nu
 
 /** The id of the stored copy of `[]`, which this build's store names for every audit that ran no rules, stored first. */
 function storedEmptyProvenance(path: string): number {
-  const database = new Database(path);
+  const database = unsyncedWriter(path);
   try {
     const digest = createHash("sha256").update("[]").digest("hex");
     database.prepare("INSERT OR IGNORE INTO audit_rule_provenances (digest, rule_provenance_json) VALUES (?, '[]')").run(digest);
@@ -399,7 +400,7 @@ const WAITS_FOR_OLDER = "moving the rule provenance of audits recorded before th
  * JSON array, as only a damaged file or a hand edit can.
  */
 function damageProvenance(path: string, auditId: string, text: string): void {
-  const database = new Database(path);
+  const database = unsyncedWriter(path);
   try {
     database.pragma("ignore_check_constraints = ON");
     database.prepare("UPDATE audits SET rule_provenance_json = ? WHERE audit_id = ?").run(text, auditId);
@@ -499,11 +500,31 @@ async function laterStart(path: string, clock: () => number): Promise<LaterStart
 /** The step that keeps each provenance once, and what it adds to a file. */
 const STEP = RULE_PROVENANCE_STEP;
 
+/**
+ * A database file `make` writes once, before the file's first case, and at each call a copy of it at a new temporary
+ * path, so no case waits while an older build's file is made: a dozen syncs, which a slow disk makes seconds.
+ */
+function copiesOf(make: (path: string) => void): () => Promise<string> {
+  const folders: string[] = [];
+  let made = "";
+  beforeAll(async () => {
+    made = await temporaryDatabase(folders);
+    make(made);
+  });
+  afterAll(async () => {
+    await Promise.all(folders.splice(0).map(path => removeFolder(path)));
+  });
+  return async () => {
+    const path = await temporaryDatabase();
+    await copyFile(made, path);
+    return path;
+  };
+}
+
 /** A file in the shape the build before this change wrote: this build's, without what `STEP` adds or its record of it. */
-async function fileOfTheBuildBefore(): Promise<string> {
-  const path = await temporaryDatabase();
+const fileOfTheBuildBefore = copiesOf(path => {
   openRerailDatabase(path).$client.close();
-  const database = new Database(path);
+  const database = unsyncedWriter(path);
   try {
     database.exec("DROP TRIGGER IF EXISTS audits_rule_provenance_delete; DROP INDEX IF EXISTS audits_rule_provenance");
     if (tableColumns(database, "audits").includes("rule_provenance_id")) database.exec("ALTER TABLE audits DROP COLUMN rule_provenance_id");
@@ -516,21 +537,18 @@ async function fileOfTheBuildBefore(): Promise<string> {
   } finally {
     database.close();
   }
-  return path;
-}
+});
 
 /** A file created at the migration baseline (0.1.0's shape), before any step. */
-async function fileAtTheBaseline(): Promise<string> {
-  const path = await temporaryDatabase();
-  const database = new Database(path);
+const fileAtTheBaseline = copiesOf(path => {
+  const database = unsyncedWriter(path);
   try {
     for (const statement of RERAIL_BASELINE_SCHEMA_STATEMENTS) database.exec(statement);
     database.pragma(`user_version = ${RERAIL_BASELINE_SCHEMA_VERSION}`);
   } finally {
     database.close();
   }
-  return path;
-}
+});
 
 describe("audit rule provenance", () => {
   it("keeps one copy of a rule provenance however many audits record it", async () => {
@@ -619,7 +637,7 @@ describe("audit rule provenance", () => {
       // An older Rerail sharing the file writes its provenance inline still, and it reads back the same. A later move
       // leaves it there, where the older Rerail reads it too. It began a millisecond after the step, whatever the clock
       // read meanwhile.
-      const sharing = new Database(path);
+      const sharing = unsyncedWriter(path);
       try {
         const after = stepAppliedAt(path) + 1;
         sharing.prepare(INLINE_AUDIT).run("older-after", "session-a", "/home/dev/app", JSON.stringify(worktree), after, after + 1);
@@ -685,7 +703,7 @@ describe("audit rule provenance", () => {
 
     // Another process writing that never waits for the lock: between two batches it is free. It records sessions, since
     // an older Rerail's audit would stop the move.
-    const writer = new Database(path, { timeout: 0 });
+    const writer = unsyncedWriter(path, { timeout: 0 });
     const store = new SqliteAuditStore(path);
     try {
       let pauses = 0;
@@ -1070,7 +1088,7 @@ describe("audit rule provenance", () => {
     expect(await move(path)).toBe(1);
 
     // Another connection holds the write lock: a move that took it would wait out its 5 s busy timeout, then fail.
-    const writer = new Database(path);
+    const writer = unsyncedWriter(path);
     try {
       writer.exec("BEGIN IMMEDIATE");
       expect(await move(path)).toBe(0);
@@ -1331,7 +1349,7 @@ describe("audit rule provenance", () => {
     const path = await fileOfTheBuildBefore();
     writeInlineAudits(path, Array.from({ length: 30 }, () => provenanceOf("/home/dev/app", 20)));
     openRerailDatabase(path).$client.close();
-    const writer = new Database(path);
+    const writer = unsyncedWriter(path);
     writer.exec("BEGIN IMMEDIATE");
     const stop = new AbortController();
     stop.abort();
@@ -1382,7 +1400,7 @@ describe("audit rule provenance", () => {
   it("ends with what it moved once a stop comes while a batch waits for another connection's write lock, and a later run moves the rest", async () => {
     const path = await fileOfTheBuildBefore();
     const written = writeInlineAudits(path, Array.from({ length: 30 }, () => provenanceOf("/home/dev/app", 200)));
-    const writer = new Database(path);
+    const writer = unsyncedWriter(path);
     const stop = new AbortController();
     let pauses = 0;
     try {
@@ -1418,7 +1436,7 @@ describe("audit rule provenance", () => {
   it("waits as long as another connection holds the write lock before a batch, then moves the rest", async () => {
     const path = await fileOfTheBuildBefore();
     const written = writeInlineAudits(path, Array.from({ length: 30 }, () => provenanceOf("/home/dev/app", 20)));
-    const writer = new Database(path);
+    const writer = unsyncedWriter(path);
     let pauses = 0;
     try {
       // After the first batch another connection takes the write lock and holds it for 100 of the move's pauses, past
@@ -1682,7 +1700,7 @@ function sixAudits(path: string): { auditIds: string[]; expected: Map<string, Au
  * issue's steps do by hand: only a damaged file or a hand edit leaves such text.
  */
 function damageAuditRow(path: string, auditId: string, text: string): void {
-  const database = new Database(path);
+  const database = unsyncedWriter(path);
   try {
     database.pragma("ignore_check_constraints = ON");
     database.prepare("UPDATE audits SET rule_provenance_json = ?, rule_provenance_id = NULL WHERE audit_id = ?").run(text, auditId);
@@ -1693,7 +1711,7 @@ function damageAuditRow(path: string, auditId: string, text: string): void {
 
 /** Writes `text` over the stored copy of the provenance `auditId` names, past its CHECK; the copy's id. */
 function damageStoredCopy(path: string, auditId: string, text: string): number {
-  const database = new Database(path);
+  const database = unsyncedWriter(path);
   try {
     database.pragma("ignore_check_constraints = ON");
     const copy = database.prepare("SELECT rule_provenance_id FROM audits WHERE audit_id = ?").pluck().get(auditId) as number;
@@ -1850,7 +1868,7 @@ function threeAudits(path: string): string[] {
  */
 function damageList(path: string, auditId: string, list: StoredList, text: string): void {
   const { column } = STORED_LISTS[list];
-  const database = new Database(path);
+  const database = unsyncedWriter(path);
   try {
     database.pragma("ignore_check_constraints = ON");
     const triggers = database.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'audits' AND sql LIKE ?")
