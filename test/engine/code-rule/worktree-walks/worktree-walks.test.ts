@@ -229,7 +229,7 @@ describe("WorktreeWalks", () => {
   // A walk keeps each text a session may take until every session has taken it, and a session takes every file of a
   // worktree Git added since it opened once a command commits there, and every file a branch switch rewrote. With room
   // for two files' text, the walk reads two, leaves the rest unread for the next walk, which begins once the session has
-  // taken this one, however long a take that began lasts, and the session judges each part from the HEAD it judged the
+  // taken this one, however long its own work lasts, and the session judges each part from the HEAD it judged the
   // first from, its first sight of a new worktree open until the last: each file is read once and judged as one walk with
   // room for all judges it, the files the command wrote and committed as its own, those another writer wrote before it as
   // that writer's first sight.
@@ -308,10 +308,11 @@ describe("WorktreeWalks", () => {
       await turn(first);
       await walks.idle();
     };
-    await look();
+    // A failure bound only: the hook stays held until both looks have finished.
+    expect(await within(look(), 20_000)).toBe(true);
     for (const [index, path] of theirs.entries()) await writeFile(path, twoBranchText(`b${index}`, 1));
     await awaitClockAfter(theirs.at(-1)!);
-    await look();
+    expect(await within(look(), 20_000)).toBe(true);
     const beforeRelease = judged(first);
     held.release();
     await hook;
