@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Pull request 1951 report</title>
+<title>Pull request report</title>
 <style>
 /* Base: the team page's tokens, type, layout, figures and tables. */
 /* Layout: a contents rail beside one reading column; every idea is a figure with a caption that says what to notice. */
@@ -320,16 +320,16 @@ td .src { display: block; font-size: 13px; color: var(--muted); margin-top: 3px;
 </nav>
 <main>
 <header class="hero" id="decision">
-  <div class="eyebrow">Decision report &middot; Rerail pull request #1951</div>
+  <div class="eyebrow">Decision report &middot; Rerail pull request, not opened yet</div>
   <h1>Daemon: a new worktree with no commit costs far less memory</h1>
   <div class="q"><div class="ql">1. The one question</div>
   <p>Should a new worktree&#x27;s first look ask Git&#x27;s listing before it reads the files, and keep the text only of those a session takes?</p>
   </div>
   <p class="rec"><b>We recommend:</b> yes; an edit undone while Git lists the worktree goes unseen, and after a commit every text is still held.</p>
   <div class="big">
-    <div><b class="w">360 lines</b><span>in 8 files. 185 ship, 175 are tests and text.</span></div><div><b class="w">Bug fix review</b><span>No high-risk path; performance with no visible change.</span></div><div><b class="w">Waits on Nothing</b><span>The first part of #1914 is in main.</span></div><div><b class="w">3 not verified</b><span><a href="#gaps">Part 8</a> lists each.</span></div>
+    <div><b class="w">365 lines</b><span>in 8 files. 187 ship, 178 are tests and text.</span></div><div><b class="w">Bug fix review</b><span>No high-risk path; performance with no visible change.</span></div><div><b class="w">Waits on Nothing</b><span>The first part of #1914 is in main.</span></div><div><b class="w">3 not verified</b><span><a href="#gaps">Part 8</a> lists each.</span></div>
   </div>
-  <p class="state">Read from <a href="https://github.com/neralabs/rerail/pull/1951">GitHub</a> on 25 December 2026, at head dbcb5a88dfe0.</p>
+  <p class="state">Read from <a href="https://github.com/neralabs/rerail/tree/JeanFrancoisGagne/a-first-look-keeps-the-texts-it-takes">GitHub</a> on 25 December 2026, at head 9643bdf8fe89.</p>
 </header>
 <section id="intent"><h2>2. Intent, and the gap</h2>
 <figure class="fg flat"><table class="tc it"><colgroup><col style="width:15%"><col style="width:25%"><col style="width:29%"><col style="width:31%"></colgroup><thead><tr><th>Change</th><th>Intended</th><th>Found</th><th>Now</th></tr></thead><tbody><tr><td class="k"><b>Texts a look holds</b></td><td class="in" data-l="Intended">A walk keeps the text only of a file that may be an edit: the others&#x27; text is a string per file nothing reads. <span class="tagx">code comment</span></td><td class="fo" data-l="Found">Every file of a worktree an agent added kept its text until Git&#x27;s listing, made after the read, left most to the snapshot: 279 to 802 MB. <span class="tagx">Linux probe, #1914</span></td><td class="now" data-l="Now"><b>Closes the gap</b> by asking Git&#x27;s listing before the read, and keeping no text of a file it names as holding <code>HEAD</code>&#x27;s text, unwritten since the look began, that no session takes anyway.</td></tr></tbody></table>

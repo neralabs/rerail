@@ -1,6 +1,6 @@
 # Daemon: a new worktree with no commit costs far less memory
 
-For [pull request #1951](https://github.com/neralabs/rerail/pull/1951), head dbcb5a88dfe0. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/a-first-look-keeps-the-texts-it-takes`, not opened yet, head 9643bdf8fe89. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For [pull request #1951](https://github.com/neralabs/rerail/pull/1951), head dbc
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 360 lines in 8 files: 185 ship, 175 are tests and text | Bug fix. No high-risk path; performance with no visible change. | Nothing. The first part of #1914 is in main. | 3 |
+| 365 lines in 8 files: 187 ship, 178 are tests and text | Bug fix. No high-risk path; performance with no visible change. | Nothing. The first part of #1914 is in main. | 3 |
 
 ## 2. Intent, and the gap
 
