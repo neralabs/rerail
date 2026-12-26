@@ -2576,7 +2576,9 @@ export async function readGitBlobGroups(
  * and the blobs after it are dropped.
  */
 function blobGroups(asked: ReadonlyArray<readonly string[]>, bytes: number, take: BlobGroupTaker) {
-  const changeOf = new Map(asked.flatMap((revisions, change) => revisions.map(revision => [revision, change] as const)));
+  const revisions = asked.flat();
+  const changeAt = asked.flatMap((questions, change) => questions.map(() => change));
+  let next = 0;
   let blobs = new Map<string, Buffer>();
   let held = 0;
   let last = 0;
@@ -2590,7 +2592,10 @@ function blobGroups(asked: ReadonlyArray<readonly string[]>, bytes: number, take
   return {
     set(revision: string, blob: Buffer): void {
       if (failed !== undefined) return;
-      const change = changeOf.get(revision)!;
+      // Git answers in the order asked, so a blob is its revision's next question from the last blob's on, even where
+      // two changes ask the same revision.
+      next = revisions.indexOf(revision, next) + 1;
+      const change = changeAt[next - 1]!;
       try {
         if (change !== last && held >= bytes) hand(change);
       } catch (error) {
