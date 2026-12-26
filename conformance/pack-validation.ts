@@ -107,6 +107,13 @@ export interface ValidatePackOptions {
    * Default: the repository's package.json version.
    */
   coreVersion?: string;
+  /**
+   * The pack.json rules written in `.rerail` whose own part of checks 2 and 3 runs (their suppression proof, their
+   * examples and their `.test` blocks), by id. Default: every one. Each such rule takes seconds, so the pack tests
+   * validate a large pack's rules in several files, which CI's shards run side by side, and each file names its own;
+   * every other check runs whole, and a rule this leaves out passes those two checks unread.
+   */
+  rerailRules?: ReadonlySet<string>;
 }
 
 /** Validation material: kept in the repository, never published. */
@@ -1176,12 +1183,13 @@ function rerailDocumentsNamed(rule: ListedRule, result: Extract<Compiled, { kind
 /**
  * Checks 2 and 3 on the rules written in `.rerail`: each document of one sets `suppress` lines only as a port of the
  * tool whose comments they are, and carries a `.test` block; its examples, run through the `.rerail` runner with every
- * document of the rule, catch and pass as they say; and every document's `.test` blocks pass.
+ * document of the rule, catch and pass as they say; and every document's `.test` blocks pass. Only for the rules
+ * `options.rerailRules` names, when it names some.
  */
-async function checkRerailRules({ directory, fail }: Validation, { pack, compiled }: ReadPack, loaded: LoadedPack | undefined): Promise<void> {
+async function checkRerailRules({ directory, options, fail }: Validation, { pack, compiled }: ReadPack, loaded: LoadedPack | undefined): Promise<void> {
   for (const rule of pack?.rules ?? []) {
     const result = compiled.get(rule.id);
-    if (result?.kind !== "rerail") continue;
+    if (result?.kind !== "rerail" || options.rerailRules?.has(rule.id) === false) continue;
     const port = portOfDocument(loaded, rule.document);
     const documents = rerailDocumentsNamed(rule, result);
     for (const failure of documents.flatMap(({ name, described }) => rerailProofFailures(name, described, port))) fail("proof", failure, rule.id);

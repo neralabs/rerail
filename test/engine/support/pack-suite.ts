@@ -9,10 +9,11 @@
  * A rule written in `.rerail` takes seconds to validate, where a JSON rule takes milliseconds: the engine compiles it
  * and runs it over each example's repository and its `.test` blocks' cases. In one test file the packs holding such
  * rules took 13 minutes on CI's Windows runner, past its unit shard's 15 with the shard's set-up, and CI's shards split
- * by test file. So those packs are validated in `RERAIL_PACK_FILES` files of their own (packs-rerail/share-<n>.test.ts),
- * each a share balanced by their count of `.rerail` rules, which the time-balanced shards place apart; every other
- * pack is validated in packs.test.ts. `npx vitest run test/engine/catalog/packs -t "pack <id>"` runs one pack's,
- * wherever it is.
+ * by test file, and one file's cases run one after another. A single pack's such rules took longer than a unit job's
+ * share of one worker. So those packs' `.rerail` rules are validated in `RERAIL_PACK_FILES` files of their own
+ * (packs-rerail/share-<n>.test.ts), dealt to the files in turn (`rerailPackParts`), which the time-balanced shards
+ * place apart; every other pack is validated in packs.test.ts. `npx vitest run test/engine/catalog/packs -t "pack <id>"`
+ * runs one pack's, wherever it is.
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -28,7 +29,7 @@ export const TIMEOUT = 4_200_000;
 const FIXTURES_IN_CONFORMANCE = process.env.RERAIL_PACK_FIXTURES_IN_CONFORMANCE === "1";
 
 /** How many test files (test/engine/catalog/packs-rerail/share-<n>.test.ts) validate the packs with `.rerail` rules. */
-export const RERAIL_PACK_FILES = 8;
+export const RERAIL_PACK_FILES = 16;
 
 /** The share the file at `url` (its `import.meta.url`) validates, by its name, `share-<n>.test.ts` (`fileShare`). */
 export const rerailPackFile = (url: string): number => fileShare(url, RERAIL_PACK_FILES, n => `share-${n}.test.ts`);
@@ -61,44 +62,56 @@ export function rerailRuleCount(id: string): number {
 }
 
 /**
- * Relative validation cost of pack `id`'s `.rerail` rules: each example pair starts two isolated Git repositories and
- * engine child runs, so example pairs dominate validation time over plain ported rules.
+ * What one file validates of a pack with rules written in `.rerail`: the pack's id, those of its `.rerail` rules whose
+ * own work it does, and whether it holds the pack's checks and its other rules.
  */
-function rerailValidationWeight(id: string): number {
-  const rerail = listedRules(id).filter(rule => rule.document.endsWith(".rerail"));
-  const parts = rerail.reduce((sum, rule) => sum + (rule.parts?.length ?? 0), 0);
-  const examples = rerail.filter(rule => rule.examples !== undefined).length;
-  return rerail.length + parts + examples * 20;
+export interface PackPart {
+  readonly id: string;
+  readonly rules: readonly string[];
+  readonly checks: boolean;
 }
 
 /**
- * The share of the packs with rules written in `.rerail` that file `file` (1 to `RERAIL_PACK_FILES`) validates: the
- * packs, heaviest validation work first and then by id, each to the share with the least work so far, the lowest on a tie.
+ * The parts of the packs with rules written in `.rerail` that file `file` (1 to `RERAIL_PACK_FILES`) validates: every
+ * such rule, the packs in id order and each pack's in pack.json order, dealt to the files in turn, the deal running on
+ * from one pack to the next; a pack's checks and its other rules go with its first `.rerail` rule. Each file so holds
+ * about one file's share of every large pack, whatever its rules cost, and a pack that grows spreads over the files.
  */
-export function rerailPackShare(file: number): string[] {
-  const counted = packs.map(id => ({ id, weight: rerailValidationWeight(id) })).filter(pack => pack.weight > 0);
-  counted.sort((a, b) => b.weight - a.weight || compareDeterministicStrings(a.id, b.id));
-  const loads = Array.from({ length: RERAIL_PACK_FILES }, () => 0);
-  const shares: string[][] = loads.map(() => []);
-  for (const pack of counted) {
-    const lightest = loads.indexOf(Math.min(...loads));
-    loads[lightest]! += pack.weight;
-    shares[lightest]!.push(pack.id);
+export function rerailPackParts(file: number): PackPart[] {
+  const parts: PackPart[] = [];
+  let dealt = 0;
+  for (const id of packs) {
+    const rerail = listedRules(id).filter(rule => rule.document.endsWith(".rerail")).map(rule => rule.id);
+    const own = rerail.filter((_, at) => (dealt + at) % RERAIL_PACK_FILES === file - 1);
+    if (own.length > 0) parts.push({ id, rules: own, checks: dealt % RERAIL_PACK_FILES === file - 1 });
+    dealt += rerail.length;
   }
-  return (shares[file - 1] ?? []).sort(compareDeterministicStrings);
+  return parts;
 }
 
-/** Each of `ids` validated: `describe("pack <id>")`, a test per check and per rule pack.json lists. */
+/** Each of `ids` validated whole: `describe("pack <id>")`, a test per check and per rule pack.json lists. */
 export function describePacks(ids: readonly string[]): void {
-  describe.each(ids)("pack %s", id => {
+  describePackParts(ids.map(id => ({ id, rules: listedRules(id).map(rule => rule.id), checks: true })));
+}
+
+/**
+ * Each part validated: `describe("pack <id>")`, a test per check where the part holds the pack's checks, and a test per
+ * rule pack.json lists that the part holds, in that order: its `.rerail` rules, and the pack's others with its checks.
+ */
+export function describePackParts(parts: readonly PackPart[]): void {
+  describe.each(parts)("pack $id", ({ id, rules, checks }) => {
     let validation: Promise<PackValidation> | undefined;
-    const validated = (): Promise<PackValidation> => (validation ??= validatePack(join(PACKS, id), { fixtures: !FIXTURES_IN_CONFORMANCE }));
+    const rerailRules = new Set(rules);
+    const validated = (): Promise<PackValidation> => (validation ??= validatePack(join(PACKS, id), { fixtures: !FIXTURES_IN_CONFORMANCE, rerailRules }));
+    const held = listedRules(id).filter(rule => rerailRules.has(rule.id) || (checks && !rule.document.endsWith(".rerail")));
 
-    it.each(PACK_CHECKS)("check $number: $name", { timeout: TIMEOUT }, async ({ name }) => {
-      expect((await validated()).checks[name]).toEqual([]);
-    });
+    if (checks) {
+      it.each(PACK_CHECKS)("check $number: $name", { timeout: TIMEOUT }, async ({ name }) => {
+        expect((await validated()).checks[name]).toEqual([]);
+      });
+    }
 
-    test.for(listedRules(id).map(rule => rule.id))("rule %s", { timeout: TIMEOUT }, async (ruleId, { skip }) => {
+    test.for(held.map(rule => rule.id))("rule %s", { timeout: TIMEOUT }, async (ruleId, { skip }) => {
       const rule = (await validated()).rules.find(entry => entry.id === ruleId);
       if (rule?.status === "not-supported-yet") skip(`not supported yet: ${rule.reason}`);
       expect(rule?.status, rule?.reason).toBe("ok");
