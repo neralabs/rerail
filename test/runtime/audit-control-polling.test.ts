@@ -686,9 +686,11 @@ describe.runIf(process.platform === "win32")("A session in a Windows folder outs
         effect: { kind: "edit", files: ["created.py"] },
       });
       await writeFile(join(stored, "created.py"), "NEEDLE = 1\n");
-      const deliveries = await runtime.ingest({ kind: "result", eventId: "result", sessionId: "spelled", toolCallId: "w1", toolName: "write", output: "written" });
-      // The result can answer before the audit is recorded. Log edits need not hold the result at all.
+      const atResult = await runtime.ingest({ kind: "result", eventId: "result", sessionId: "spelled", toolCallId: "w1", toolName: "write", output: "written" });
+      // The result can answer before the audit is recorded. Log edits need not hold the result at all, so a steer
+      // one of them wrongly sent would come with the turn's end.
       await enforcer!.settleGeneratedEdits();
+      const deliveries = [...atResult, ...await runtime.ingest({ kind: "turn-end", eventId: "turn", sessionId: "spelled", text: "done" })];
       const reader = openRerailDatabase(databasePath);
       try {
         const modes = reader.select({ mode: audits.mode, violations: audits.violations }).from(audits).where(eq(audits.sessionId, "spelled")).all()

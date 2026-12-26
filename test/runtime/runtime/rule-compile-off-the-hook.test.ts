@@ -228,7 +228,7 @@ describe("a session's first edit in a repository after the daemon restarts", () 
       await edit.call();
       expect({ onThread: compiles.onThread, offThread: compiles.offThread }).toEqual({ onThread: 0, offThread: 0 });
       expect(ruleIds(await inResultWindow(edit.result))).toContain("rcsibling-needle");
-      expect(compiles.onThread).toBe(0);
+      expect({ onThread: compiles.onThread, offThread: compiles.offThread }).toEqual({ onThread: 0, offThread: 0 });
     } finally {
       await runtime.dispose();
     }
@@ -312,7 +312,7 @@ describe("a session's first edit in a started repository kept inside its folder"
         kind: "result", eventId: "w-result", sessionId: session.sessionId, session, toolCallId: "w", toolName: "Write", output: "ok",
       }));
       expect(ruleIds(result)).toContain("rcnested-needle");
-      expect(compiles.onThread).toBe(0);
+      expect({ onThread: compiles.onThread, offThread: compiles.offThread }).toEqual({ onThread: 0, offThread: 0 });
     } finally {
       await runtime.dispose();
     }

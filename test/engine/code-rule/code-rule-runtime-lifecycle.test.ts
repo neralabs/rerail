@@ -275,10 +275,10 @@ describe("source-scoped steers", () => {
       });
       await writeFile(join(root, "edited.py"), "NEEDLE\n");
       const deliveries = [
-        ...await runtime.ingest({
+        ...await inResultWindow(() => runtime.ingest({
           kind: "result", eventId: "result", sessionId: session.sessionId,
           toolCallId: "write", toolName: "write", output: "written",
-        }),
+        })),
         ...await runtime.ingest({ kind: "turn-end", eventId: "turn", sessionId: session.sessionId, text: "done" }),
       ];
       expect(deliveries).toEqual([expect.objectContaining({ content: expect.stringContaining("- `edited.py:1:1` — No needle [") })]);
