@@ -2540,11 +2540,85 @@ export async function readGitBlobs(
   return blobs;
 }
 
+/** Takes a group of blobs ({@link readGitBlobGroups}), told how many of the changes, from the first, Git has answered whole. */
+export type BlobGroupTaker = (blobs: ReadonlyMap<string, Buffer>, answered: number) => void;
+
+/**
+ * The blobs of each change's revisions in `changes` (as for {@link readGitBlobs}), by one `git cat-file --batch`, handed
+ * to `take` a group at a time as the output streams: the blobs of whole changes, in their order, once they reach
+ * `groupBytes` and a later change's blob comes, and the rest once Git is done, past its timeout or without Git too. A
+ * group's blobs go once `take` returns, so the read holds at most `groupBytes` and one change's blobs at once. The time
+ * `take` spends counts against the read's time limit: a blob Git had not printed by then is in no group, the last one
+ * included. A throw from `take` hands over no more groups, and the read rejects with it once Git is done.
+ */
+export async function readGitBlobGroups(
+  cwd: string,
+  changes: ReadonlyArray<readonly string[]>,
+  take: BlobGroupTaker,
+  options: GitReadOptions & { maxBlobBytes: number; groupBytes: number },
+): Promise<void> {
+  const asked = changes.map(revisions => revisions.filter(revision => !/[\r\n]/u.test(revision)));
+  const groups = blobGroups(asked, options.groupBytes, take);
+  const revisions = asked.flat();
+  if (revisions.length > 0) {
+    await streamGit(cwd, ["cat-file", "--batch"], {
+      input: revisions.map(revision => `${revision}\n`).join(""),
+      onData: batchReader(revisions, options.maxBlobBytes, groups),
+      signal: options.signal,
+      question: "read-objects",
+    });
+  }
+  groups.end();
+}
+
+/**
+ * Keeps the blobs `batchReader` reads of `asked`'s changes and hands them to `take` once they reach `bytes` and a
+ * later change's blob comes, or at `end`. A throw from `take` inside Git's output stream is kept for `end` to throw,
+ * and the blobs after it are dropped.
+ */
+function blobGroups(asked: ReadonlyArray<readonly string[]>, bytes: number, take: BlobGroupTaker) {
+  const revisions = asked.flat();
+  const changeAt = asked.flatMap((questions, change) => questions.map(() => change));
+  let next = 0;
+  let blobs = new Map<string, Buffer>();
+  let held = 0;
+  let last = 0;
+  let failed: { readonly error: unknown } | undefined;
+  const hand = (answered: number): void => {
+    const group = blobs;
+    blobs = new Map();
+    held = 0;
+    take(group, answered);
+  };
+  return {
+    set(revision: string, blob: Buffer): void {
+      if (failed !== undefined) return;
+      // Git answers in the order asked, so a blob is its revision's next question from the last blob's on, even where
+      // two changes ask the same revision.
+      next = revisions.indexOf(revision, next) + 1;
+      const change = changeAt[next - 1]!;
+      try {
+        if (change !== last && held >= bytes) hand(change);
+      } catch (error) {
+        failed = { error };
+        return;
+      }
+      last = change;
+      blobs.set(revision, blob);
+      held += blob.length;
+    },
+    end(): void {
+      if (failed !== undefined) throw failed.error;
+      hand(asked.length);
+    },
+  };
+}
+
 /**
  * Reads `git cat-file --batch` output for `asked`, chunk by chunk, into `blobs`: each blob of at most `maxBlobBytes`,
  * under the revision that asked for it.
  */
-function batchReader(asked: readonly string[], maxBlobBytes: number, blobs: Map<string, Buffer>): (chunk: Buffer) => void {
+function batchReader(asked: readonly string[], maxBlobBytes: number, blobs: { set(revision: string, blob: Buffer): unknown }): (chunk: Buffer) => void {
   let next = 0;
   let header: Buffer[] = [];
   let body: BatchBody | undefined;

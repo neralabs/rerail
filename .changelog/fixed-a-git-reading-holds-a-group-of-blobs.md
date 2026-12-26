@@ -1,0 +1,1 @@
+The daemon now reads Git's copies of changed files in groups of about 8 MiB instead of holding them all at once. This reduces peak memory when it checks which files Git wrote during a branch switch, pull or merge, and when it recovers the previous text of files an agent rewrote.

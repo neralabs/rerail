@@ -118,8 +118,10 @@ describe("the checkouts the engine watches", () => {
   after("registered")("take in a checkout at the first file an edit tool names there", { timeout: 60_000 }, async () => {
     const s = await opened();
     const a = await s.session("a", s.main);
-    expect((await a.write(join(s.worktrees[2], "src", "named.py"), BREAKS)).steers).toHaveLength(1);
+    const written = await a.write(join(s.worktrees[2], "src", "named.py"), BREAKS);
     expect(s.watched()).toEqual([s.main, s.worktrees[2]]);
+    // A check that outlasts the write's one-second wait steers at the turn's end.
+    expect([...written.steers, ...(await a.turnEnd()).steers]).toHaveLength(1);
   });
 
   after("registered")("let a checkout go when the last session working in it ends", { timeout: 90_000 }, async () => {

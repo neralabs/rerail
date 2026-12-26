@@ -163,8 +163,11 @@ describe("a tool call whose result never comes", () => {
 // subagent in the background: the main agent may stop while a subagent's write still waits for its result.
 describe("a subagent's tool call still waiting when the main agent stops", () => {
   const subagentWrite = (root: string, sessionId: string) => ({ ...writeCall(root, sessionId), agentId: "agent-a" });
+  // A result waits up to a second for its call's checks (`HOOK_EDIT_CHECK_MS`); the subagent's stop waits for every check
+  // of the session, so a slower one steers the subagent by then.
+  const subagentStop = (sessionId: string) => ({ kind: "agent-stop" as const, eventId: "agent-stop", sessionId, agentId: "agent-a" });
 
-  it("is checked at its own result, which comes after the stop, and steers there", async () => {
+  it("is checked at its own result, which comes after the main agent's stop, and steers by the subagent's stop", async () => {
     const { root, open, findings } = await checkout();
     const runtime = await open("parent");
     try {
@@ -173,8 +176,9 @@ describe("a subagent's tool call still waiting when the main agent stops", () =>
       await writeFile(join(root, "a.py"), "NEEDLE\n");
 
       const atResult = await runtime.ingest({ kind: "result", eventId: "write-result", sessionId: "parent", toolCallId: "write", toolName: "Write", output: "" });
+      const atStop = await runtime.ingest(subagentStop("parent"));
 
-      expect(atResult).toEqual([expect.objectContaining({ content: expect.stringContaining("No needle") })]);
+      expect([...atResult, ...atStop]).toEqual([expect.objectContaining({ content: expect.stringContaining("No needle") })]);
       expect(findings()).toEqual(["a.py"]);
     } finally {
       await runtime.dispose();
@@ -238,8 +242,9 @@ describe("a subagent's tool call still waiting when the main agent stops", () =>
     try {
       await writeFile(join(root, "a.py"), "NEEDLE\n");
       const atResult = await reopened.ingest({ kind: "result", eventId: "write-result", sessionId: "parent", toolCallId: "write", toolName: "Write", output: "" });
+      const atStop = await reopened.ingest(subagentStop("parent"));
 
-      expect(atResult).toEqual([expect.objectContaining({ content: expect.stringContaining("No needle") })]);
+      expect([...atResult, ...atStop]).toEqual([expect.objectContaining({ content: expect.stringContaining("No needle") })]);
     } finally {
       await reopened.dispose();
     }
