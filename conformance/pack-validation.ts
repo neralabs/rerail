@@ -1187,9 +1187,9 @@ function rerailDocumentsNamed(rule: ListedRule, result: Extract<Compiled, { kind
  * `options.rerailRules` names, when it names some.
  */
 async function checkRerailRules({ directory, options, fail }: Validation, { pack, compiled }: ReadPack, loaded: LoadedPack | undefined): Promise<void> {
-  for (const rule of pack?.rules ?? []) {
+  for (const rule of (pack?.rules ?? []).filter(listed => options.rerailRules?.has(listed.id) !== false)) {
     const result = compiled.get(rule.id);
-    if (result?.kind !== "rerail" || options.rerailRules?.has(rule.id) === false) continue;
+    if (result?.kind !== "rerail") continue;
     const port = portOfDocument(loaded, rule.document);
     const documents = rerailDocumentsNamed(rule, result);
     for (const failure of documents.flatMap(({ name, described }) => rerailProofFailures(name, described, port))) fail("proof", failure, rule.id);
