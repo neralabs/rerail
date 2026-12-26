@@ -1,1 +1,1 @@
-When an agent switches branches, pulls or merges over many files, the daemon no longer holds Git's copy of every changed file at once while it decides which files Git wrote: it judges them in groups of about 8 MiB as Git answers, and lets each group go before it reads the next.
+The daemon now reads Git's copies of changed files in groups of about 8 MiB instead of holding them all at once. This reduces peak memory when it checks which files Git wrote during a branch switch, pull or merge, and when it recovers the previous text of files an agent rewrote.

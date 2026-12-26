@@ -34,7 +34,6 @@ import {
   headMovedOnlyByCommits,
   readGitBlobGroups,
   readGitBlobIds,
-  readGitBlobs,
   type ChangedPathsListing,
   type CrlfRule,
   type HeadListing,
@@ -364,10 +363,10 @@ type BlobAsk = Pick<GitState, "committed" | "before"> & { readonly index: boolea
 /** A change's verdict, from a view that holds its blobs; undefined where it has none (`#gitVerdict`). */
 type VerdictOf = (view: GitView, change: CheckoutEdit) => GitVerdict | undefined;
 /**
- * How many bytes of blobs a reading of Git's verdicts holds before it makes their changes' verdicts and lets them go
- * (`readGitBlobGroups`). Git's answers come through one process whatever this is, so it bounds memory, not time.
+ * Verdicts and preimages use only blobs small enough to match a source. Once a group reaches 8 MiB,
+ * `readGitBlobGroups` keeps the rest of that file's blobs with it, then starts a new group.
  */
-const GIT_BLOB_GROUP_BYTES = 8 * 1024 * 1024;
+const GIT_BLOB_LIMITS = { maxBlobBytes: MAX_SOURCE_BYTES, groupBytes: 8 * 1024 * 1024 };
 /**
  * A reading of `checkout`'s Git for `named`, its changes there, with their verdicts (`verdictOf`), made from each group
  * of blobs as Git answers it. The index's blobs are read only while a merge is stopped: where the entries cannot say
@@ -420,9 +419,7 @@ async function groupVerdicts(discovery: SourceDiscovery, checkout: string, named
   };
   const blobAsk = { ...ask.view, index: ask.index };
   const revisions = named.map(({ path }) => gitRevisions(path, blobAsk));
-  // A blob larger than a source could never match its digest: it is skipped, never read into memory.
-  const options = { maxBlobBytes: MAX_SOURCE_BYTES, groupBytes: GIT_BLOB_GROUP_BYTES };
-  await discovery.git.run(signal => readGitBlobGroups(checkout, revisions, take, { ...options, signal }));
+  await discovery.git.run(signal => readGitBlobGroups(checkout, revisions, take, { ...GIT_BLOB_LIMITS, signal }));
   return made;
 }
 /** Puts `change`'s verdict from each of `views` in the set of the same stop, and notes whether a conflict wrote it. */
@@ -2455,23 +2452,28 @@ async function recoverFromGit(
   uncaptured: ReadonlyMap<string, string>,
   recovered: Map<string, string>,
 ): Promise<void> {
-  const named = paths.map(path => ({ path, inCheckout: sessionPath(checkout, resolve(discovery.root, path)) }));
-  const revisions = named.flatMap(({ inCheckout }) => [`:./${inCheckout}`, `HEAD:./${inCheckout}`]);
-  const [blobs, crlf] = await Promise.all([
-    // A blob larger than a source could never match its digest: it is skipped, never read into memory.
-    discovery.git.run(signal => readGitBlobs(checkout, revisions, { maxBlobBytes: MAX_SOURCE_BYTES, signal })),
-    discovery.git.run(signal => readGitCrlfPaths(checkout, named.map(({ inCheckout }) => inCheckout), { signal })),
-  ]);
-  for (const { path, inCheckout } of named) {
-    const digest = uncaptured.get(path);
-    for (const blob of [blobs.get(`:./${inCheckout}`), blobs.get(`HEAD:./${inCheckout}`)]) {
-      const form = heldAs(blob, digest, crlf.get(inCheckout));
-      if (blob === undefined || form === undefined) continue;
-      // In the line breaks the file held it in, so the diff against the working tree lines up line by line.
-      recovered.set(path, textAs(blob, form));
-      break;
+  const named = paths.map(path => {
+    const inCheckout = sessionPath(checkout, resolve(discovery.root, path));
+    return { path, inCheckout, revisions: [`:./${inCheckout}`, `HEAD:./${inCheckout}`] };
+  });
+  const crlf = await discovery.git.run(signal => readGitCrlfPaths(checkout, named.map(({ inCheckout }) => inCheckout), { signal }));
+  let from = 0;
+  const take = (blobs: Map<string, Buffer>, answered: number): void => {
+    for (const { path, inCheckout, revisions } of named.slice(from, answered)) {
+      const digest = uncaptured.get(path);
+      for (const revision of revisions) {
+        const blob = blobs.get(revision);
+        const form = heldAs(blob, digest, crlf.get(inCheckout));
+        if (blob === undefined || form === undefined) continue;
+        // Keep only the matching text, with the line breaks the file had before the edit.
+        recovered.set(path, textAs(blob, form));
+        break;
+      }
     }
-  }
+    from = answered;
+  };
+  const revisions = named.map(file => file.revisions);
+  await discovery.git.run(signal => readGitBlobGroups(checkout, revisions, take, { ...GIT_BLOB_LIMITS, signal }));
 }
 
 /**
