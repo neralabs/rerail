@@ -9,6 +9,7 @@ import type { CodeRuleEdit } from "../code-rule/code-rule.js";
 import type { CodeRuleDslCatalog, RerailRuleEntry } from "../code-rule/code-rule-dsl-catalog.js";
 import type { SteerTarget } from "../code-rule/edit-findings/steer-publication.js";
 import { RrAuditRun, type RrAuditResults } from "./rr-audit-run.js";
+import { OPEN_WAIT_MS } from "./rr-budgets.js";
 import { type CheckoutRrSession, holdCheckoutRrSession } from "./rr-checkout-session.js";
 import { RerailEditChecks } from "./rr-edit-checks.js";
 import { editRunTiming, type Gathered, RerailEditRuns } from "./rr-edit-runs.js";
@@ -68,8 +69,6 @@ function editQueue(root: string): RrRunQueue {
  * hook host's tool call that needs the rules waits up to 20 s for them to open, inside the hook's 30 s
  * (`RULES_OPEN_WAIT_MS`), so the first edit of a session is checked once this wait has ended.
  */
-const OPEN_WAIT_MS = 5_000;
-
 export class CheckoutRerailRuns {
   readonly #host: CheckoutRerailHost;
   readonly #session: CheckoutRrSession;

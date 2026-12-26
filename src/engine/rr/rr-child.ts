@@ -10,11 +10,12 @@
  * repository's), until its parent is gone.
  */
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { Worker } from "node:worker_threads";
-import { loadNativeBinding, type NativeRrSession, type RrRunRequest } from "../native/native.js";
+import { loadNativeBinding, type NativeRrSession, type RrRunRequest, type RrRunResult } from "../native/native.js";
 import { SENSITIVE_FILE_NAMES, SENSITIVE_FOLDER_NAMES } from "../path-boundary.js";
-import type { RrChildRequest, RrChildResult, RrMemoryReport, RrSessionAnswer, RrSessionRequest } from "./rr-messages.js";
+import { defaultRerailHome } from "../storage/rerail-home.js";
+import { isSampleName, type RrChildRequest, type RrChildResult, type RrMemoryReport, type RrSessionAnswer, type RrSessionRequest } from "./rr-messages.js";
 
 /** How often the child reports its resident memory: often enough that a run growing by gigabytes a second is caught. */
 const MEMORY_REPORT_MS = 200;
@@ -28,8 +29,47 @@ function engineRequest(run: RrRunRequest): string {
   return JSON.stringify({ ...run, secretNames: { files: SENSITIVE_FILE_NAMES, folders: SENSITIVE_FOLDER_NAMES } });
 }
 
+function openSession(directory: string): NativeRrSession {
+  const Session = loadNativeBinding().RrSession;
+  if (Session === undefined) throw new Error("this build of the engine keeps no .rerail session (it has no RrSession)");
+  const session = new Session(directory);
+  if (typeof session.retireOutput !== "function") throw new Error("this build of the engine cannot release .rerail outputs (it has no retireOutput)");
+  return session;
+}
+
+/** No checkout input reaches a preparer. Each sample selects one dialect batch, with a fresh output of its own. */
+async function prime(session: NativeRrSession, request: Pick<RrRunRequest, "policies" | "options" | "out">, samples: readonly string[]): Promise<RrRunResult> {
+  const { policies, options = {}, out } = request;
+  const root = join(out, "empty");
+  mkdirSync(root);
+  const run = async (inputFiles: string[], index: number): Promise<RrRunResult> => {
+    const directory = join(out, String(index));
+    mkdirSync(directory);
+    const answer = await session.run(engineRequest({ root, out: directory, policies, options, inputFiles }));
+    await session.retireOutput(directory);
+    return JSON.parse(answer);
+  };
+  const empty = await run([], 0);
+  for (const [index, name] of samples.entries()) {
+    if (!isSampleName(name)) throw new Error("Invalid preparation file name");
+    writeFileSync(join(root, name), "", { flag: "wx" });
+    const result = await run([name], index + 1);
+    if (result.failures.length > 0) return result;
+  }
+  return empty;
+}
+
+/** Preparation uses its own session. Only the closed store goes in the image folder. */
+async function prepareOrAnswer(request: RrChildRequest): Promise<unknown> {
+  if (request.kind !== "prepare") return answer(request);
+  const store = join(dirname(request.out), "image", "store");
+  mkdirSync(store, { recursive: true });
+  const result = await prime(openSession(store), request, request.samples);
+  return result.files === 0 && result.findings.length === 0 && result.failures.length === 0;
+}
+
 /** The addon's answer to `request`, parsed. */
-async function answer(request: RrChildRequest): Promise<unknown> {
+async function answer(request: Exclude<RrChildRequest, { kind: "prepare" }>): Promise<unknown> {
   const runtime = loadNativeBinding().CodeRuleDslRuntime;
   if (request.kind === "describe") return JSON.parse(runtime.describeRr(JSON.stringify(request.paths)));
   return JSON.parse(await runtime.runRr(engineRequest(request.run)));
@@ -104,15 +144,21 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** A private preparation uses the same dialect samples as the shared program. */
+async function runOrPrime(session: NativeRrSession, request: Extract<RrSessionRequest, { run: RrRunRequest }>): Promise<unknown> {
+  if (request.samples !== undefined) return prime(session, request.run, request.samples);
+  return JSON.parse(await session.run(engineRequest(request.run)));
+}
+
 /** The child creates the folder it writes to. Only the parent knows which other folders are free to remove. */
-async function sessionAnswer(session: NativeRrSession, request: RrSessionRequest): Promise<RrSessionAnswer> {
+async function sessionAnswer(session: NativeRrSession, request: Exclude<RrSessionRequest, { openProgram: string }>): Promise<RrSessionAnswer> {
   try {
     if ("retireOutput" in request) {
       await session.retireOutput(request.retireOutput);
       return { id: request.id, ok: true, value: null };
     }
     mkdirSync(request.run.out, { recursive: true });
-    return { id: request.id, ok: true, value: JSON.parse(await session.run(engineRequest(request.run))) as unknown };
+    return { id: request.id, ok: true, value: await runOrPrime(session, request) };
   } catch (error) {
     return { id: request.id, ok: false, message: messageOf(error) };
   }
@@ -126,12 +172,31 @@ async function serveSession(directory: string | undefined): Promise<never> {
   if (directory === undefined) throw new Error("usage: rr-child --session <directory>");
   reportToParent(directory);
   endWithParent(directory);
-  const Session = loadNativeBinding().RrSession;
-  if (Session === undefined) throw new Error("this build of the engine keeps no .rerail session (it has no RrSession)");
-  const session = new Session(directory);
-  if (typeof session.retireOutput !== "function") throw new Error("this build of the engine cannot release .rerail outputs (it has no retireOutput)");
-  process.on("message", (request: RrSessionRequest) => {
-    void sessionAnswer(session, request).then(answer => process.send?.(answer));
+  // The pool bounds the number of private stores. All of them leave with this child.
+  const programs = new Map<string, NativeRrSession>();
+  let ordinary: NativeRrSession | undefined;
+  let owner: NativeRrSession | undefined;
+  // A request that throws is answered as failed, as `sessionAnswer` answers a failed run: the child and its stores stay.
+  process.on("message", async (request: RrSessionRequest) => {
+    try {
+      if ("openProgram" in request) {
+        // Loaded here alone: a describing child, started for each read of the rules, never opens a stored program.
+        const { restoreImage } = await import("./programs/rr-program-image.js");
+        const slot = join(directory, `store-${programs.size}`);
+        const copy = await restoreImage(defaultRerailHome(), request.openProgram, slot);
+        programs.set(request.openProgram, openSession(copy ?? slot));
+        process.send?.({ id: request.id, ok: true, value: copy !== undefined });
+        return;
+      }
+      // Opening the next store precedes retirement of the previous output. Only a run changes its owner.
+      if ("run" in request) {
+        owner = request.program === undefined ? ordinary ??= openSession(directory) : programs.get(request.program);
+      }
+      if (owner === undefined) throw new Error("No open .rerail session for this request");
+      process.send?.(await sessionAnswer(owner, request));
+    } catch (error) {
+      process.send?.({ id: request.id, ok: false, message: messageOf(error) });
+    }
   });
   return await new Promise<never>(() => {});
 }
@@ -146,7 +211,7 @@ async function main(args: string[]): Promise<void> {
   reportToParent(dirname(requestFile));
   endWithParent(dirname(requestFile));
   const request = JSON.parse(readFileSync(requestFile, "utf8")) as RrChildRequest;
-  const result: RrChildResult = await answer(request).then(
+  const result: RrChildResult = await prepareOrAnswer(request).then(
     value => ({ ok: true, value, peakRssBytes: peakRssBytes() }),
     (error: unknown) => ({ ok: false, message: messageOf(error), peakRssBytes: peakRssBytes() }),
   );

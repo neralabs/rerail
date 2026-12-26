@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { setImmediate, setTimeout } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { FOLDER_REMOVAL_RETRIES } from "../../../src/engine/file-replace.js";
-import { rrBudgets } from "../../../src/engine/rr/rr-budgets.js";
+import { localWorkerBudgets, rrBudgets } from "../../../src/engine/rr/rr-budgets.js";
 import { RrSession } from "../../../src/engine/rr/rr-session.js";
 import { holdRemovals } from "../../support/platform/held-removal.js";
 
@@ -51,6 +51,67 @@ function worker() {
   child.kill = exit;
   return { paths, retired, release, closed, exit, start: () => ({ child, directory: join("scratch", "worker"), removed: Promise.resolve() }) };
 }
+
+it("stops a missing image's preparation and the file's check at the one deadline the run was given", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  const fake = worker();
+  const { child } = fake.start();
+  const send = child.send;
+  const inputs: unknown[] = [];
+  child.send = message => {
+    if (typeof message === "object" && message !== null && "id" in message && "openProgram" in message) {
+      return child.emit("message", { id: message.id, ok: true, value: false });
+    }
+    if (typeof message === "object" && message !== null && "run" in message) {
+      const run = outputOf(message);
+      if ("inputFiles" in run) inputs.push(run.inputFiles);
+      // The preparation takes 40 s of the run's 60 s, and the file's check 30 s more.
+      vi.advanceTimersByTime(inputs.length === 1 ? 40_000 : 30_000);
+      if (inputs.length === 1 && "id" in message) {
+        // An error from one policy in the empty run is not the result of checking the file with the others.
+        const failures = [{ policy: "other", message: "invalid rule" }];
+        return child.emit("message", { id: message.id, ok: true, value: { findings: [], failures, files: 0 } });
+      }
+    }
+    return send(message);
+  };
+  const session = new RrSession(localWorkerBudgets(), undefined, { start: fake.start, removeOutput: async () => undefined });
+  try {
+    const answer = await session.run("repo", { policies: ["rule", "other"], programKey: "a".repeat(64), inputFiles: ["edit.py"] }, 60_000);
+    expect([inputs, answer]).toMatchObject([[[], ["edit.py"]], { status: "killed", reason: "deadline", budgets: { deadlineMs: 60_000 } }]);
+  } finally {
+    vi.useRealTimers();
+    await session.close();
+  }
+});
+
+it("prepares a private batch only on the first edit of its dialect and scope, and only from a sample in no folder", async () => {
+  const fake = worker();
+  const { child } = fake.start();
+  const send = child.send;
+  const samples: unknown[] = [];
+  child.send = (message: unknown) => {
+    if (typeof message !== "object" || message === null || !("id" in message)) throw new Error("expected a request");
+    if ("openProgram" in message) return child.emit("message", { id: message.id, ok: true, value: false });
+    if ("samples" in message && message.samples !== undefined) samples.push(message.samples);
+    return send(message);
+  };
+  const session = new RrSession(localWorkerBudgets(), undefined, { start: fake.start, removeOutput: async () => undefined });
+  const rule = (path: string, include: string[], exclude: string[] = []) => ({ files: [], config: null, documents: [{ path, language: "typescript", scope: { include, exclude, text: [] } }] });
+  const programRules = [rule("all", []), rule("tests", ["**/*.test.ts"]), rule("sources", [], ["**/test/**"])];
+  const key = "a".repeat(64);
+  try {
+    // Only a file under test/ selects the batch without "sources", and no file in no folder does: the child refuses a
+    // sample in a folder, which would fail that edit's check, so the edit sends none.
+    for (const [index, path] of ["first.js", "next.js", "source.ts", "source.test.ts", "test/source.ts"].entries()) {
+      const programKey = index === 0 ? key : { resident: key };
+      await session.run("repo", { policies: ["all", "tests", "sources"], programRules, programKey, inputFiles: [path] }, 60_000);
+    }
+    expect(samples).toEqual([["x.js"], ["x.ts"], ["x.test.ts"]]);
+  } finally {
+    await session.close();
+  }
+});
 
 it("uses at most two output paths over file-local checks in four checkouts and retires the last on forget", async () => {
   const child = worker();

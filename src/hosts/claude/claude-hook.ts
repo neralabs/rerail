@@ -12,6 +12,7 @@ export { serveHook };
 const { required: requiredText, optional: optionalText } = hookText("Claude");
 
 /** The `source`s of a SessionStart that starts a conversation anew; older Claude Code sends none. */
+// not checkout-keyed: three fixed source names.
 const NEW_CONVERSATION_SOURCES: ReadonlySet<string | undefined> = new Set([undefined, "startup", "clear"]);
 
 /**

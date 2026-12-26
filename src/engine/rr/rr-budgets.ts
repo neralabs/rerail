@@ -26,6 +26,8 @@ export interface RrBudgets {
   memoryBytes: number;
   /** Whether the child keeps the engine's store of the checkout it runs in (`RR_STORE`). */
   store: boolean;
+  /** Whether the child runs below this process's priority, so the daemon and the hooks it answers go first. */
+  givesWay?: boolean;
 }
 
 /**
@@ -64,6 +66,9 @@ const LOCAL_CHECK_DEADLINE_MS = 60_000;
  * reads do (decision 0771 §8). Matching `DESCRIBE_DEADLINE_MS` lets the first compile finish so warm checks follow.
  */
 const LOCAL_COLD_DEADLINE_MS = DESCRIBE_DEADLINE_MS;
+
+/** Opening and waiting for an installer share the checkout's five-second opening budget. */
+export const OPEN_WAIT_MS = 5_000;
 
 /** The variable that replaces the file-local worker pool size (`localWorkerCount`). */
 export const RR_LOCAL_WORKERS = "RERAIL_RR_LOCAL_WORKERS";
@@ -149,6 +154,14 @@ export function describeDeadlineMs(environment: NodeJS.ProcessEnv = process.env)
   } catch {
     return DESCRIBE_DEADLINE_MS;
   }
+}
+
+/**
+ * Compiling a pack is a full program run, not a description or an edit. Keep the full run's safety cap. One that no
+ * session waits for runs beside the sessions, below their priority (`givesWay`).
+ */
+export function preparationBudgets(givesWay = true): RrBudgets {
+  return { deadlineMs: DEADLINE_MS, ...childLimits(process.env, defaultThreads()), store: false, givesWay };
 }
 
 /**

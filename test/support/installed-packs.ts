@@ -100,6 +100,17 @@ interface PackRuleEntry {
   readonly parts?: readonly string[];
 }
 
+/** Keep the selected Python rules as shipped. */
+export function pythonPackOf(folder: string, ruleIds: readonly string[]): string {
+  const python = repositoryPath("packs", "python");
+  mkdirSync(join(folder, "rules"), { recursive: true });
+  const pack = JSON.parse(readFileSync(join(python, "pack.json"), "utf8")) as { rules: PackRuleEntry[] };
+  const rules = pack.rules.filter(rule => ruleIds.includes(rule.id));
+  writeFileSync(join(folder, "pack.json"), JSON.stringify({ ...pack, rules }));
+  for (const file of ["package.json", ...rules.flatMap(rule => [rule.document, ...(rule.parts ?? [])])]) copyFileSync(join(python, file), join(folder, file));
+  return folder;
+}
+
 /**
  * A copy in `copy` of the pack in `source` (its pack.json, package.json and rules) with each rule of `ruleIds` (every
  * rule, by default) as the JSON code rule it was before the pack shipped `.rerail`: its original, pinned at

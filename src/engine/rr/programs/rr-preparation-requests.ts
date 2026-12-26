@@ -1,0 +1,93 @@
+/** Commands leave requests in the Rerail home so a stopped daemon can read them at startup. */
+import { randomUUID } from "node:crypto";
+import { mkdirSync, watch, type FSWatcher } from "node:fs";
+import { readdir, readFile } from "node:fs/promises";
+import { isAbsolute, join, resolve } from "node:path";
+import { linkNewFileSync, removeScratch } from "../../file-replace.js";
+
+function requests(home: string): string {
+  const directory = join(home, "rr-preparations");
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  return directory;
+}
+
+/** A failed request cannot undo an installation or setting. A worker can always prepare its own program. */
+function report(error: unknown): void {
+  process.stderr.write(`rerail: pack preparation request failed: ${error instanceof Error ? error.message : String(error)}\n`);
+}
+
+/** An empty request means the installed packs. Otherwise only the checkout path crosses processes, never rule text. */
+export function requestPreparation(home: string, folder?: string): void {
+  try {
+    linkNewFileSync(join(requests(home), `${randomUUID()}.request`), folder === undefined ? "" : resolve(folder), 0o600);
+  } catch (error) {
+    report(error);
+  }
+}
+
+/**
+ * Prepare defaults first so a checkout that uses them shares the installed pack's image. A request no read takes (a
+ * folder, one gone since the listing) asks for nothing, and leaves with the others.
+ */
+async function selections(files: string[], checkouts: readonly string[]): Promise<Set<string>> {
+  const folders = new Set(checkouts);
+  let installed = false;
+  for (const file of files) {
+    const folder = await readFile(file, "utf8").catch(() => undefined);
+    if (folder === "") installed = true;
+    else if (folder !== undefined && isAbsolute(folder)) folders.add(folder);
+  }
+  return installed ? new Set(["", ...folders]) : folders;
+}
+
+/**
+ * A write during preparation gets a new name, so completing this batch cannot lose it. `checkouts`: folders prepared
+ * with the requests, as if each had asked.
+ */
+export async function prepareRequests(home: string, prepare: (folder: string) => Promise<void>, checkouts: readonly string[] = []): Promise<void> {
+  const directory = requests(home);
+  const files = (await readdir(directory)).filter(name => name.endsWith(".request")).map(name => join(directory, name));
+  for (const target of await selections(files, checkouts)) await prepare(target).catch(report);
+  for (const file of files) await removeScratch(file);
+}
+
+/**
+ * Watch before the first read. Collapse notifications while a build runs into one more read, without polling at idle.
+ * The start's read (`run(true)`) waits for `answered`, the daemon's first answer; a command's request is read at once.
+ */
+export function watchPreparations(home: string, run: (startup: boolean) => Promise<void>, answered: Promise<void> = Promise.resolve()): () => void {
+  let watcher: FSWatcher | undefined;
+  let pending = false;
+  let running = false;
+  let startOwed = false;
+  let stopped = false;
+  async function drain(): Promise<void> {
+    if (running) {
+      pending = true;
+      return;
+    }
+    running = true;
+    do {
+      pending = false;
+      const startup = startOwed;
+      startOwed = false;
+      await run(startup).catch(report);
+    } while (pending);
+    running = false;
+  }
+  try {
+    watcher = watch(requests(home), { persistent: false }, () => void drain());
+    watcher.on("error", report);
+  } catch (error) {
+    report(error);
+  }
+  void answered.then(() => {
+    startOwed = !stopped;
+    if (startOwed) void drain();
+  });
+  return () => {
+    stopped = true;
+    watcher?.close();
+    pending = false;
+  };
+}

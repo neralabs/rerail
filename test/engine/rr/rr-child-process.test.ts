@@ -3,15 +3,17 @@
  * user's alone, or in the system's temporary folder where there is no home this process may write; and removed once
  * their owner is gone, a process killed outright included.
  */
+import { createHook } from "node:async_hooks";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
+import { constants, getPriority, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PACKAGE_ROOT } from "../../../src/engine/package-root.js";
 import { processState } from "../../../src/engine/process-liveness.js";
-import { removeLeftoverChildFolders, RR_CHILDREN_FOLDER, type RrChildOutcome, runChild, TEMP_CHILD_FOLDER_PREFIX } from "../../../src/engine/rr/rr-child-process.js";
+import { giveWay, removeLeftoverChildFolders, RR_CHILDREN_FOLDER, type RrChildOutcome, runChild, TEMP_CHILD_FOLDER_PREFIX } from "../../../src/engine/rr/rr-child-process.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
 
 let root: string;
@@ -186,5 +188,86 @@ describe("the Node a .rerail child starts with", () => {
     } finally {
       process.execPath = execPath;
     }
+  });
+});
+
+describe("a .rerail child that gives way", () => {
+  /** A describe child held as it starts (a preload it inherits), which writes its pid to the file returned. */
+  function reportingChild(): string {
+    const pidFile = join(root, "child.pid");
+    const preload = join(root, "report-pid.cjs");
+    writeFileSync(preload, `if (process.argv.some(arg => /rr-child\\.[jt]s$/u.test(arg))) { require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); `
+      + "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0); }\n");
+    vi.stubEnv("NODE_OPTIONS", [process.env.NODE_OPTIONS, `--require ${JSON.stringify(preload)}`].filter(Boolean).join(" "));
+    return pidFile;
+  }
+
+  /**
+   * `start` called, and a reading of what it opened that keeps this process up now: each resource it made (the child,
+   * its channel, its stderr pipe, its deadline timer) whose `hasRef` says so, by type, sorted. Only what `start` made
+   * while it ran counts, so what the process does besides, before or after, is never read.
+   */
+  function opening<T>(start: () => T): { started: T; holding: () => string[] } {
+    const made: { type: string; resource: { hasRef?: () => boolean } }[] = [];
+    const hook = createHook({ init: (_id, type, _trigger, resource) => { made.push({ type, resource: resource as { hasRef?: () => boolean } }); } }).enable();
+    try {
+      return { started: start(), holding: () => made.filter(({ resource }) => resource.hasRef?.() === true).map(({ type }) => type).sort() };
+    } finally {
+      hook.disable();
+    }
+  }
+
+  it("runs below this process's priority: nice 19, or below normal on Windows, unless this process is lower", { timeout: 30_000 }, async () => {
+    const pidFile = reportingChild();
+    const stop = new AbortController();
+    const ran = runChild(() => ({ kind: "describe", paths: [] }), {
+      cwd: PACKAGE_ROOT,
+      budgets: { deadlineMs: 30_000, threads: 1, memoryBytes: 2 ** 31, store: false, givesWay: true },
+      signal: stop.signal,
+    });
+    await expect.poll(() => existsSync(pidFile), { timeout: 20_000 }).toBe(true);
+    // Read after runChild returned its promise, so after it set the child's priority.
+    const priority = getPriority(Number(readFileSync(pidFile, "utf8")));
+    stop.abort();
+    await ran;
+    const lower = process.platform === "win32" ? constants.priority.PRIORITY_BELOW_NORMAL : constants.priority.PRIORITY_LOW;
+    expect(priority).toBe(Math.max(getPriority(), lower));
+  });
+
+  // At nice 19 either branch leaves the child at this process's priority, so the case could not tell them apart.
+  it.skipIf(getPriority() >= constants.priority.PRIORITY_LOW)("puts a child below normal on Windows, unless this process is lower", async () => {
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60_000)"], { stdio: ["ignore", "ignore", "pipe", "ipc"] });
+    try {
+      await once(child, "spawn");
+      giveWay(child, "win32");
+      expect(getPriority(child.pid!)).toBe(Math.max(getPriority(), constants.priority.PRIORITY_BELOW_NORMAL));
+    } finally {
+      child.kill();
+    }
+  });
+
+  // A command (`rerail scan`, a hook with no daemon) ends once its own work has: a build no session waits for does not
+  // hold it, and is killed as it exits. Its deadline holds no process either way.
+  it.each<[string, boolean, unknown]>([
+    ["keeps this process up no longer than its own work", true, []],
+    ["keeps this process up while it runs where it does not give way", false, expect.arrayContaining(["PROCESSWRAP"])],
+  ])("%s", { timeout: 30_000 }, async (_name, givesWay, held) => {
+    const pidFile = reportingChild();
+    const stop = new AbortController();
+    const { started: ran, holding } = opening(() => runChild(() => ({ kind: "describe", paths: [] }), {
+      cwd: PACKAGE_ROOT,
+      budgets: { deadlineMs: 30_000, threads: 1, memoryBytes: 2 ** 31, store: false, givesWay },
+      signal: stop.signal,
+    }));
+    await expect.poll(() => existsSync(pidFile), { timeout: 20_000 }).toBe(true);
+    // Another owner's timer, which keeps the process up, and its write are under way while the child's hold is read.
+    const other = setTimeout(() => undefined, 30_000);
+    const written = writeFile(join(root, "other.txt"), "another owner's write");
+    const holds = holding();
+    clearTimeout(other);
+    await written;
+    stop.abort();
+    await ran;
+    expect(holds).toEqual(held);
   });
 });

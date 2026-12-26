@@ -374,7 +374,7 @@ describe("a session's edits checked by its .rerail rules in the checkout's sessi
       expect(fake.runs).toHaveLength(1);
       expect(fake.finished).toMatchObject([{
         status: "completed", violations: [],
-        failures: [{ ruleId: "assert", code: "budget-exceeded", message: expect.stringMatching(/^Not checked: the \.rerail run waited \d+ s for its turn behind 1 other \.rerail run and did not start: a run waits no longer than its deadline of 50 ms\.$/u) }],
+        failures: [{ ruleId: "assert", code: "budget-exceeded", message: expect.stringMatching(/^Not checked: the \.rerail run waited \d+ s for its turn behind 1 other \.rerail run and did not start: a run waits no longer than its deadline of 50 ms\. Set RERAIL_RR_DEADLINE_MS \(milliseconds\) in the daemon's environment to raise it\.$/u) }],
       }]);
       endOtherRun();
       onDisk("a.py", "x = 1\nassert y\nassert z\n");

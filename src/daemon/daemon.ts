@@ -29,6 +29,7 @@ import { startRemoteSink, type RemoteSinkLoop } from "../runtime/remote-outbox.j
 import { chooseEngineSocketPath, engineWorktreeWalks, startEngineService, type EngineService } from "../runtime/engine-service.js";
 import { engineIdentity, enginePipeName, fallbackPipe } from "../runtime/daemon/engine-pipe.js";
 import { readTlsPem } from "../runtime/daemon/tls-startup.js";
+import { SESSION_LAUNCH_VARIABLE } from "../runtime/daemon-control.js";
 import { resolveSessionPaths } from "../runtime/session-paths.js";
 import type { UntakenPass } from "../engine/storage/hook-records/untaken-events.js";
 import { createMergeAssistService, type MergeAssistRuntime } from "../runtime/merge-assist/service.js";
@@ -56,6 +57,8 @@ import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { type LeftoverChildFolders, removeLeftoverChildFolders } from "../engine/rr/rr-child-process.js";
 import { daemonMemoryBytes } from "../engine/rr/rr-budgets.js";
 import { readRuleFilesInBackground, withRuleFilesRead } from "../engine/rr/rr-rule-reads.js";
+import { prepareRequestedPrograms } from "../engine/rr/programs/rr-checkout-programs.js";
+import { watchPreparations } from "../engine/rr/programs/rr-preparation-requests.js";
 import { repositoryRulesVersionReader } from "../engine/catalog/rule-configuration.js";
 import { defaultRerailDatabasePath, type RerailDatabase } from "../engine/storage/database.js";
 import { moveRuleProvenancesInWorker } from "../engine/storage/rule-provenance-move.js";
@@ -637,9 +640,13 @@ function daemonApp({ stores, options, publicHosts, accessToken, accessCodes, bro
   return app;
 }
 
-function createDaemonServer(options: RerailDaemonOptions, app: Hono): DaemonServer {
+/** `answered` is called as each answer ends. */
+function createDaemonServer(options: RerailDaemonOptions, app: Hono, answered: () => void): DaemonServer {
   const listener = getRequestListener(app.fetch);
-  const handle: RequestListener = (request, response) => void listener(request, response);
+  const handle: RequestListener = (request, response) => {
+    response.once("close", answered);
+    void listener(request, response);
+  };
   const server = options.tls === undefined
     ? createServer(HTTP_TIMEOUTS, handle)
     : createHttpsServer({ ...HTTP_TIMEOUTS, cert: options.tls.cert, key: options.tls.key }, handle);
@@ -726,6 +733,8 @@ export class RerailDaemon {
   readonly port: number;
   readonly url: string;
   readonly startedAt: number;
+  /** Settles once this daemon has answered its first request: whatever started it asks once the state file names it. */
+  readonly answered: Promise<void>;
   readonly #server: DaemonServer;
   readonly #engineService: EngineService;
   readonly #stores: DatabaseApiStores;
@@ -771,7 +780,7 @@ export class RerailDaemon {
 
   private constructor({
     server, engineService, kernelSocketPath, stores, options, databasePath, native, ui, workspaceRoot, nativeServer, nativeToken, accessToken, accessCodes,
-    portTaken, mergeAssist, worktreeWalks, tlsFingerprint256,
+    portTaken, mergeAssist, worktreeWalks, tlsFingerprint256, answered,
   }: {
     server: DaemonServer;
     engineService: EngineService;
@@ -790,6 +799,7 @@ export class RerailDaemon {
     portTaken: number | undefined;
     mergeAssist?: MergeAssistRuntime;
     tlsFingerprint256: string | undefined;
+    answered: Promise<void>;
   }) {
     const address = server.address() as AddressInfo;
     this.host = address.address;
@@ -813,6 +823,7 @@ export class RerailDaemon {
     this.#portTaken = portTaken;
     this.#mergeAssist = mergeAssist;
     this.#tlsFingerprint256 = tlsFingerprint256;
+    this.answered = answered;
   }
 
   static async start(options: RerailDaemonOptions): Promise<RerailDaemon> {
@@ -893,7 +904,8 @@ export class RerailDaemon {
           return engineService.openRuntimes();
         },
       });
-      const server = createDaemonServer(options, app);
+      const answered = Promise.withResolvers<void>();
+      const server = createDaemonServer(options, app, () => answered.resolve());
       started.server = server;
       const remembered = options.portFile === undefined ? undefined : await readRememberedPort(options.portFile);
       const portTaken = await listenPreferred(server, { port: options.port, preferred: options.preferredPort, remembered }, bindHost);
@@ -901,6 +913,7 @@ export class RerailDaemon {
       daemon = new RerailDaemon({
         server, engineService, kernelSocketPath: engineService.socketPath, stores, options, databasePath, native, ui, workspaceRoot,
         nativeServer: sessions, nativeToken, accessToken, accessCodes, portTaken, tlsFingerprint256, worktreeWalks, ...sharedMergeAssist,
+        answered: answered.promise,
       });
       await daemon.#announce(remembered);
       daemon.#statusLines = options.statusLines?.(stores);
@@ -1926,6 +1939,18 @@ function reportStart(daemon: RerailDaemon, leftovers: LeftoverChildFolders): voi
 }
 
 /**
+ * The start's preparation waits for the daemon's first answer, so whatever started it is answered first. A session's
+ * hook that launched the daemon (`SESSION_LAUNCH_VARIABLE`) did so from `workspaceRoot`, the folder of that session.
+ */
+function preparePrograms(databasePath: string, workspaceRoot: string, answered: Promise<void>): () => void {
+  const launcher = (process.env[SESSION_LAUNCH_VARIABLE] ?? "") === "" ? undefined : workspaceRoot;
+  return watchPreparations(defaultRerailHome(), startup => prepareRequestedPrograms(databasePath, startup ? { launcher } : undefined), answered);
+}
+
+/** What begins daemon.log's line when the start's read of the installed rule packs fails (`reportRulePacks`). */
+export const RULE_PACKS_UNREAD = "rerail daemon: could not read the installed rule packs: ";
+
+/**
  * Says in daemon.log which rule packs the daemon runs, and which it left out. Their rule files are read off the
  * daemon's thread (`withRuleFilesRead`), so it says so once those it has not read before are read, and the daemon
  * answers meanwhile. A pack whose files are still being read then is said to be so, not left out: it loads once read.
@@ -1983,11 +2008,13 @@ async function runRerailDaemon(argv: readonly string[], services: RerailDaemonSe
     ...optionalDaemonOptions(arguments_, tls),
   });
   reportStart(daemon, leftovers);
+  const stopPreparing = preparePrograms(databasePath, workspaceRoot, daemon.answered);
   let trayHandle: TrayHandle | undefined;
   const way = daemonExit({
     // The icon goes first, so it never offers a daemon that is closing.
     close: async () => {
       trayHandle?.close();
+      stopPreparing();
       await daemon.close();
     },
     release: () => mainInstance?.release(),
@@ -2040,6 +2067,6 @@ async function runRerailDaemon(argv: readonly string[], services: RerailDaemonSe
   // A hook that waits out a blocked event loop times out before its event reaches the daemon: this line says why.
   watchEventLoopBlocking(line => process.stderr.write(line));
   void reportRulePacks().catch((error: unknown) => {
-    process.stderr.write(`rerail daemon: could not read the installed rule packs: ${error instanceof Error ? error.message : String(error)}\n`);
+    process.stderr.write(`${RULE_PACKS_UNREAD}${error instanceof Error ? error.message : String(error)}\n`);
   });
 }

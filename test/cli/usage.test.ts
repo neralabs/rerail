@@ -12,7 +12,6 @@ import { runFeedbackCommand } from "../../src/cli/feedback-cli.js";
 import { runMergeAssistCommand } from "../../src/cli/merge-assist-cli.js";
 import { runMigrateCommand } from "../../src/cli/migration/migrate-cli.js";
 import { runRuleMigrationCommand } from "../../src/cli/migration/rule-migration-cli.js";
-import { runPacksCalibrateCommand } from "../../src/cli/packs-calibrate.js";
 import { runPacksCommand } from "../../src/cli/packs-cli.js";
 import { runResetCommand, runRulesCommand } from "../../src/cli/project-cli.js";
 import { runProvenanceCommand } from "../../src/cli/provenance/provenance-cli.js";
@@ -115,7 +114,7 @@ describe("command runners handle --help and -h", () => {
     ["packs remove", "packs", "remove", flag => runPacksCommand(["remove", flag], usage, unused)],
     ["packs update", "packs", "update", flag => runPacksCommand(["update", flag], usage, unused)],
     ["packs recommend", "packs", "recommend", flag => runPacksCommand(["recommend", flag], usage, unused)],
-    ["packs calibrate", "packs", "calibrate", flag => runPacksCalibrateCommand([flag], usage)],
+    ["packs calibrate", "packs", "calibrate", flag => runPacksCommand(["calibrate", flag], usage, unused)],
     ["config", "config", undefined, flag => runConfigCommand([flag], usage)],
     ["config check", "config", "check", flag => runConfigCommand(["check", flag], usage)],
     ["config resolve", "config", "resolve", flag => runConfigCommand(["resolve", flag], usage)],
