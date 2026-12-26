@@ -17,7 +17,7 @@ import { effectOf } from "../../../../support/engine/tool-effects.js";
 import { removeFolder } from "../../../../support/platform/remove-folder.js";
 import { counted } from "./worktree-walks-mocks.js";
 
-export const { reads, stats, listings, blobReads } = counted;
+export const { reads, texts, stats, listings, blobReads } = counted;
 export const bridges: CodeRuleBridge[] = [];
 export const directories: string[] = [];
 export const releases: Array<() => void> = [];
@@ -39,6 +39,7 @@ export function registerWorktreeWalksCleanup(): void {
     stats.length = 0;
     listings.clear();
     blobReads.clear();
+    texts.clear();
     await Promise.all(directories.splice(0).map(async path => await removeFolder(path)));
   });
 }
@@ -114,6 +115,8 @@ export interface SessionOptions {
   readonly works?: readonly string[];
   /** The agents a program declared wrote a file (`rerail provenance claim`), as the runtime reads them for the session. */
   readonly declaredWriters?: (path: string, stamp: number) => readonly AgentRef[];
+  /** The session keeps the rules of the `.gitignore` files it reads, as a runtime that follows them does (`onIgnoreRulesChanged`). */
+  readonly keepsIgnoreRules?: boolean;
 }
 
 /** What the sessions of one daemon share beside the walk of a repository's other worktrees, as the runtime hands them. */
@@ -143,7 +146,7 @@ export async function opened(
   folder: string,
   checkouts: readonly string[],
   walks: WorktreeWalks,
-  { rules, ignores, nested = [], observations, works = checkouts, declaredWriters }: SessionOptions = {},
+  { rules, ignores, nested = [], observations, works = checkouts, declaredWriters, keepsIgnoreRules = false }: SessionOptions = {},
 ) {
   const auditGeneratedEdits = vi.fn(async (_sessionId: string, batch: CodeRuleEditBatch) => ({
     revision: batch.revision, disposition: "continue" as const, violations: [], failures: [],
@@ -168,6 +171,7 @@ export async function opened(
   const bridge = new CodeRuleBridge(folder, auditor, {
     worktreeWalks: walks, checkouts: registered, ...daemonOf(walks), ...(observations === undefined ? {} : { observations }),
     ...(declaredWriters === undefined ? {} : { declaredWriters }),
+    ...(keepsIgnoreRules ? { onIgnoreRulesChanged: () => undefined } : {}),
   });
   bridges.push(bridge);
   await bridge.openWorkspace(`session-${bridges.length}`);

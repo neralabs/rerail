@@ -68,7 +68,7 @@ import { ToolCallWindows } from "./tool-call-windows.js";
 import { capturedOtherThanMade, placesBeforeWrite, type ReportedPreimage, reportedText, textBeforeWrite, unprovenCaptureBefore } from "./tool-result/reported-preimage.js";
 import { type LentBytes, WalkReadBuffers } from "./walk-read-buffers.js";
 import {
-  type ReadTurn, stampedSince, tellTakeTurn, type WatcherWalk, WORKTREE_FULL_WALK_MS, type WorktreeFindings,
+  type FirstListing, type ReadTurn, stampedSince, tellTakeTurn, unwrittenSinceWalk, type WatcherWalk, WORKTREE_FULL_WALK_MS, type WorktreeFindings,
   type WorktreeScan,
   type WorktreeScanned, type WorktreeSnapshot, WorktreeView, type WorktreeWalk, WorktreeWalks, type WorktreeWatch,
 } from "./worktree-walks.js";
@@ -643,6 +643,23 @@ function observedText(walk: SourceWalk, stamped: StampedSource, previous: Observ
   const changed = previous?.digest !== digest
     && (changedSinceStart(walk.discovery, stamped) || (walk.captureChanges && !firstSightIsBaseline(walk, stamped.path, previous)));
   return { ...stamped, digest, ...(changed ? { text: read.text() } : {}) };
+}
+/**
+ * `observedText`, but with no text of a file the walk's first listing leaves to every session's snapshot
+ * (`FirstListing.leaves`) and that the walk read with no write since it began (`unwrittenSinceWalk`): Git listed the
+ * worktree before the walk read the file, so it judged the text the walk read.
+ */
+function readText(walk: SourceWalk, stamped: StampedSource, previous: ObservedSource | undefined, read: LentBytes): Source {
+  if (walk.firstListing?.leaves(stamped.path) === true && unwrittenSinceWalk(stamped)) return { ...stamped, digest: sha256(read.bytes) };
+  return observedText(walk, stamped, previous, read);
+}
+/**
+ * Waits, before the walk reads a file stamped at `modifiedAt` since the earliest session seeing its worktree first
+ * opened, for Git's listing of the worktree (`FirstListing.ask`), so the read knows whether to keep its text (`readText`).
+ */
+async function listedBeforeRead(walk: SourceWalk, modifiedAt: number): Promise<void> {
+  const listing = walk.firstListing;
+  if (listing !== undefined && stampedSince({ modifiedAt }, listing.since)) await listing.ask();
 }
 /**
  * The walk sees `path` for the first time under one of its `baselineRoots`, so `#discoveredEdit` takes it as a baseline
@@ -1441,6 +1458,8 @@ interface SourceWalk {
    * this up to date.
    */
   readonly withdrawn: Set<string>;
+  /** For another worktree's read, Git's listing for the sessions it shows the worktree first (`WorktreeScan.firstListing`). */
+  readonly firstListing?: FirstListing | undefined;
 }
 /** What a walk of `SourceDiscovery` compares its scan with, all read before it started. */
 interface WalkStart {
@@ -4709,6 +4728,7 @@ export class CodeRuleBridge {
       unmerged: new Set([...discovery.unmerged.keys()].filter(root => inWorktrees(discovery, root))),
       scan: request => this.#scanWorktree(discovery, request, rules),
       holdsRefusal: (root, path) => this.#holdsRefusal(inWorktree(sessionPath(discovery.root, root), path === "." ? "" : path)),
+      firstSightTakes: root => this.#firstSightTakes(discovery, root),
       take: (walk, inTurn) => this.#takeWorktreeWalk(discovery, { start, walk, inTurn }),
     };
   }
@@ -4934,6 +4954,7 @@ export class CodeRuleBridge {
       // Its findings serve every session watching the worktree, so only the records of them all spare a refusal its look.
       held: request.held,
       withdrawn: request.withdrawn,
+      firstListing: request.firstListing,
     });
     // The lookup identifies string peers. #checkoutStands checks .git after Git answers so the files of a removed
     // worktree don't count as edits.
@@ -5151,12 +5172,27 @@ export class CodeRuleBridge {
    * ran is stamped since it opened, and each one taken is judged on the daemon's thread as the take is applied.
    */
   #firstSightPaths(discovery: SourceDiscovery, snapshot: WorktreeSnapshot, heldByGit: (path: string, source: ObservedSource) => boolean): string[] {
-    const ignoreFiles = this.#onIgnoreRulesChanged !== undefined;
-    const taken = (path: string, source: ObservedSource): boolean => (ignoreFiles && basename(path) === GITIGNORE)
+    const taken = (path: string, source: ObservedSource): boolean => this.#takesIgnoreFile(path)
       || (stampedSince(source, discovery.startedAt) && !heldByGit(path, source));
     const paths: string[] = [];
     for (const [path, source] of snapshot.sources) if (taken(path, source)) paths.push(path);
     return paths;
+  }
+
+  /** Whether a first sight takes `path` as a `.gitignore`, whose rules the session remembers where it keeps them (`#firstSightPaths`). */
+  #takesIgnoreFile(path: string): boolean {
+    return this.#onIgnoreRulesChanged !== undefined && basename(path) === GITIGNORE;
+  }
+
+  /**
+   * The files of the worktree at `root` (physical; each named relative to it) that this session's first sight takes
+   * whatever Git's listing says of them (`WatcherWalk.firstSightTakes`): a `.gitignore` it keeps the rules of
+   * (`#takesIgnoreFile`), and each file whose text the evaluator holds as the session's (`#heldIn`,
+   * `heldByGitAtFirstSight`).
+   */
+  #firstSightTakes(discovery: SourceDiscovery, root: string): (path: string) => boolean {
+    const held = this.#heldIn(discovery, sessionPath(discovery.root, root));
+    return path => this.#takesIgnoreFile(path) || held.has(path);
   }
 
   /**
@@ -6373,6 +6409,7 @@ export class CodeRuleBridge {
     // Set aside unread, as the apply would set aside whatever a read found: by its stamp, the pass after reads it by name
     // (`leftToCommands`).
     if (walk.leftToCommand(previous, { modifiedAt })) return { ...stamped, modifiedAt, ...leftUnread(location, info, previous) };
+    await listedBeforeRead(walk, modifiedAt);
     const unread = await unreadFile(location, info);
     if (unread !== undefined) return { ...stamped, modifiedAt, ...unread };
     return await walk.buffers.lend(
@@ -6393,7 +6430,7 @@ export class CodeRuleBridge {
     // A baseline walk keeps what was seen of a file a command may be writing, and leaves the file to the walk after.
     if (modifiedAt === undefined) return previous;
     const content = nonText(location, read.bytes);
-    return content === undefined ? observedText(walk, { ...stamped, modifiedAt }, previous, read) : { ...stamped, modifiedAt, ...content };
+    return content === undefined ? readText(walk, { ...stamped, modifiedAt }, previous, read) : { ...stamped, modifiedAt, ...content };
   }
 
   /** `file` when the path is known to be a file: an unlisted one fails as a source, not as a folder walked. */
