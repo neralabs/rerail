@@ -7,6 +7,7 @@ import { RerailRuntime } from "../../src/runtime/index.js";
 import { temporaryDirectories, testEmbedder } from "../support/hook-events.js";
 import { testCodeRuleCatalog } from "../support/repository-rules.js";
 import { startTestRepository } from "../support/started-repository.js";
+import { steerLatitude } from "../support/steers.js";
 
 // A tool call whose result never comes: Claude Code asks before a write, and when the person refuses it sends no
 // PostToolUse; a hook's result is also lost while the daemon is down. The call must not hold its file out of the
@@ -166,6 +167,12 @@ describe("a subagent's tool call still waiting when the main agent stops", () =>
   // A result waits up to a second for its call's checks (`HOOK_EDIT_CHECK_MS`); the subagent's stop waits for every check
   // of the session, so a slower one steers the subagent by then.
   const subagentStop = (sessionId: string) => ({ kind: "agent-stop" as const, eventId: "agent-stop", sessionId, agentId: "agent-a" });
+  /** The whole steer on `a.py`: in the result it was waited for in, or late, at the subagent's stop. */
+  const needleSteer = (inResult: boolean) => [
+    inResult ? "Rerail found 1 problem in your last edit:" : "Rerail finished checking your earlier edits after you moved on:",
+    "- `a.py:1:1` — No needle [test:needle]",
+    steerLatitude("claude-code", "test:needle"),
+  ].join("\n");
 
   it("is checked at its own result, which comes after the main agent's stop, and steers by the subagent's stop", async () => {
     const { root, open, findings } = await checkout();
@@ -178,8 +185,7 @@ describe("a subagent's tool call still waiting when the main agent stops", () =>
       const atResult = await runtime.ingest({ kind: "result", eventId: "write-result", sessionId: "parent", toolCallId: "write", toolName: "Write", output: "" });
       const atStop = await runtime.ingest(subagentStop("parent"));
 
-      expect([...atResult, ...atStop].map(delivery => delivery.content.split("\n")))
-        .toEqual([expect.arrayContaining(["- `a.py:1:1` — No needle [test:needle]"])]);
+      expect([...atResult, ...atStop].map(delivery => delivery.content)).toEqual([needleSteer(atResult.length > 0)]);
       expect(findings()).toEqual(["a.py"]);
     } finally {
       await runtime.dispose();
@@ -245,8 +251,7 @@ describe("a subagent's tool call still waiting when the main agent stops", () =>
       const atResult = await reopened.ingest({ kind: "result", eventId: "write-result", sessionId: "parent", toolCallId: "write", toolName: "Write", output: "" });
       const atStop = await reopened.ingest(subagentStop("parent"));
 
-      expect([...atResult, ...atStop].map(delivery => delivery.content.split("\n")))
-        .toEqual([expect.arrayContaining(["- `a.py:1:1` — No needle [test:needle]"])]);
+      expect([...atResult, ...atStop].map(delivery => delivery.content)).toEqual([needleSteer(atResult.length > 0)]);
     } finally {
       await reopened.dispose();
     }

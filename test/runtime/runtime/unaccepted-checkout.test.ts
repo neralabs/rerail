@@ -10,6 +10,7 @@ import { RerailRuntime } from "../../../src/runtime/runtime.js";
 import { readOnlyStartState, sessionNoteRules } from "../../../src/runtime/repository-start.js";
 import { SqliteSessionStore } from "../../../src/runtime/session-store.js";
 import { testEmbedder } from "../../support/hook-events.js";
+import { inResultWindow } from "../../support/engine/edit-result.js";
 import { effectOf } from "../../support/engine/tool-effects.js";
 import { setUpTestRepository } from "../../support/repository-rules.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
@@ -139,7 +140,7 @@ describe("a nested repository a session's start recorded by its remote alone", (
       await parent.ingest({ kind: "call", eventId: "parent-write", sessionId: "in-agent", toolCallId: "w1", toolName: "write", input, effect: effectOf("write", input) });
       await writeFile(file, "NEEDLE = 1\n");
       const steered = JSON.stringify([
-        ...await parent.ingest({ kind: "result", eventId: "parent-result", sessionId: "in-agent", toolCallId: "w1", toolName: "write", output: "written" }),
+        ...await inResultWindow(() => parent.ingest({ kind: "result", eventId: "parent-result", sessionId: "in-agent", toolCallId: "w1", toolName: "write", output: "written" })),
         ...await parent.ingest({ kind: "turn-end", eventId: "parent-turn", sessionId: "in-agent", text: "done" }),
       ]);
       expect(steered).toContain("agent:needle");

@@ -12,7 +12,7 @@ import {
   type RerailHost,
   type SteerStrategy,
 } from "../../src/engine/index.js";
-import { RerailRuntime, type RerailRuntimeOptions } from "../../src/runtime/runtime.js";
+import { HOOK_EDIT_CHECK_MS, RerailRuntime, type RerailRuntimeOptions } from "../../src/runtime/runtime.js";
 import { inResultWindow } from "../support/engine/edit-result.js";
 import { temporaryDirectories, testEmbedder } from "../support/hook-events.js";
 import { testCodeRuleCatalog } from "../support/repository-rules.js";
@@ -466,16 +466,18 @@ describe("The rewind steer strategy", () => {
 
     it("returns the rolled-back edit's steer from the tool result", async () => {
       const session = await hookSession();
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
         const answering = session.result("t1");
         await session.checking.promise;
-        await vi.advanceTimersByTimeAsync(999);
+        await vi.advanceTimersByTimeAsync(HOOK_EDIT_CHECK_MS - 1);
         session.check.resolve();
         expect(await answering).toEqual([expect.objectContaining({
           strategy: "rewind", toolCallId: "t1", rewound: ["a.ts"], content: expect.stringMatching(/\n\nChecked the edit\.$/u),
         })]);
         expect(await readFile(join(session.root, "a.ts"), "utf8")).toBe("export const a = 1;\n");
       } finally {
+        vi.useRealTimers();
         session.check.resolve();
         await session.runtime.dispose();
       }
@@ -487,7 +489,7 @@ describe("The rewind steer strategy", () => {
       try {
         const answering = session.result("t1");
         await session.checking.promise;
-        await vi.advanceTimersByTimeAsync(1_000);
+        await vi.advanceTimersByTimeAsync(HOOK_EDIT_CHECK_MS);
         expect(await answering).toEqual([]);
         vi.useRealTimers();
         session.check.resolve();
@@ -534,17 +536,22 @@ describe("The rewind steer strategy", () => {
         };
         const audit = auditor.auditGeneratedEdits.bind(auditor);
         auditor.auditGeneratedEdits = async (sessionId, batch) => {
-          if (batch.mode === "log") await vi.advanceTimersByTimeAsync(1_000);
+          if (batch.mode === "log") await vi.advanceTimersByTimeAsync(HOOK_EDIT_CHECK_MS);
           return await audit(sessionId, batch);
         };
         return auditor;
       },
     });
+    await session.call("w1", "created.py");
+    await writeFile(join(session.root, "created.py"), "NEEDLE = 1\n");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      expect(await session.edit("w1", "created.py", "NEEDLE = 1\n")).toEqual([]);
+      expect(await session.result("w1")).toEqual([]);
+      vi.useRealTimers();
       await delivered.promise;
       expect(background).toEqual([expect.objectContaining({ strategy: "rewind", toolCallId: "w1", rewound: ["created.py"] })]);
     } finally {
+      vi.useRealTimers();
       waiting.resolve();
       await session.runtime.dispose();
     }
