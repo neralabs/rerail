@@ -343,6 +343,13 @@ interface GitBlobs {
   readonly committed: boolean;
   /** `HEAD` as the last walk saw it, when it moved since. */
   readonly before: string | undefined;
+  /**
+   * In a later part of a look in parts, where more than commits moved `HEAD` since the last walk: the `HEAD` the look's
+   * first part read, when only commits moved it since then (`headOfFirstPart`). A file holding a blob one of those
+   * commits brought, or missing one they removed, is the committer's, as the walk after one walk of the whole worktree
+   * would judge it.
+   */
+  readonly firstPart: string | undefined;
   /** The changes whose blobs a checkout writes with CRLF line breaks, each with the rule it writes them by (`gitCrlfPaths`). */
   readonly crlf: ReadonlyMap<string, CrlfRule>;
   /** The index's unmerged entries now (`gitUnmergedReader`); undefined when Git could not list them. */
@@ -357,7 +364,7 @@ interface GitView extends GitBlobs {
 /** What a reading knows of a checkout's Git before it reads a blob: `HEAD`, how it moved, the unmerged entries. */
 type GitState = Omit<GitBlobs, "blobs" | "crlf">;
 /** Which blobs a reading asks of each change (`gitRevisions`): the index's too once a merge is known stopped. */
-type BlobAsk = Pick<GitState, "committed" | "before"> & { readonly index: boolean };
+type BlobAsk = Pick<GitState, "committed" | "before" | "firstPart"> & { readonly index: boolean };
 /**
  * A reading of `checkout`'s Git for `named`, its changes there. The index's blobs are read only while a merge is
  * stopped: where the entries cannot say before the read (`stoppedByEntries`) and the blobs then show a merge stopped
@@ -389,7 +396,18 @@ async function readGitState(discovery: SourceDiscovery, checkout: string): Promi
   const moved = from !== head;
   const committed = moved && await git.run(signal => headMovedOnlyByCommits(checkout, from, { signal }));
   const before = from === head ? undefined : from;
-  return { head, moved, committed, before, ...unmerged };
+  const firstPart = await headOfFirstPart(discovery, checkout, { head, committed });
+  return { head, moved, committed, before, firstPart, ...unmerged };
+}
+/**
+ * `GitBlobs.firstPart`: in a later part of a look in parts (`SourceDiscovery.lookHeads`) that finds `HEAD` moved by more
+ * than commits since the last walk, the `HEAD` the look's first part read, when only commits moved it since; Git is
+ * asked only when `HEAD` moved since that part.
+ */
+async function headOfFirstPart(discovery: SourceDiscovery, checkout: string, { head, committed }: Pick<GitState, "head" | "committed">): Promise<string | undefined> {
+  const first = discovery.lookHeads.get(checkout);
+  if (committed || first === undefined || first === head) return undefined;
+  return await discovery.git.run(signal => headMovedOnlyByCommits(checkout, first, { signal })) ? first : undefined;
 }
 /** The blobs `ask` names of each of `paths` (`gitRevisions`), by one `git cat-file --batch`. */
 function askedBlobs(discovery: SourceDiscovery, checkout: string, paths: readonly string[], ask: BlobAsk): Promise<Map<string, Buffer>> {
@@ -471,11 +489,14 @@ function stoppedByEntries({ unmerged, unmergedBefore }: Pick<GitState, "unmerged
 function stoppedByConflicts(view: GitBlobs, named: ReadonlyArray<{ path: string; prior: string | undefined }>): boolean {
   return named.some(({ path, prior }) => conflictedByGit(view, path, prior));
 }
-/** The commits that moved `HEAD` since the last walk: none when something else moved it, undefined when Git cannot list them. */
+/**
+ * The commits that moved `HEAD` since the last walk: none when something else moved it, but those since the first part
+ * of a look in parts read it where only commits did (`GitBlobs.firstPart`); undefined when Git cannot list them.
+ */
 async function commitsMade(git: GitReads, checkout: string, view: GitBlobs): Promise<string[] | undefined> {
-  if (!view.committed) return [];
-  const { before, head } = view;
-  const commits = before === undefined ? [head] : await git.run(signal => gitCommitsBetween(checkout, before, head, { signal }));
+  if (!view.committed && view.firstPart === undefined) return [];
+  const since = view.committed ? view.before : view.firstPart;
+  const commits = since === undefined ? [view.head] : await git.run(signal => gitCommitsBetween(checkout, since, view.head, { signal }));
   return commits.length === 0 ? undefined : commits;
 }
 /** A walk's change in one checkout: its path there and, when its text was not captured, the digest it had before. */
@@ -511,13 +532,15 @@ async function headStill(discovery: SourceDiscovery, checkout: string, head: str
 /**
  * The revisions of `path` whose blobs a reading's verdicts can read: the index's only while a merge is stopped
  * (`ask.index`); both conflict stages, which hold a blob only for a path the index has unmerged, so asking costs a line
- * of Git's output for any other; `HEAD`'s unless only commits moved it; and, when `HEAD` moved, its blob at `before`.
+ * of Git's output for any other; `HEAD`'s unless only commits moved it; when `HEAD` moved, its blob at `before`; and its
+ * blob at `firstPart` where a later part of a look in parts has one.
  */
 function gitRevisions(path: string, ask: BlobAsk): string[] {
   const revisions = ask.index ? [`:./${path}`] : [];
   revisions.push(`:2:./${path}`, `:3:./${path}`);
   if (!ask.committed) revisions.push(`HEAD:./${path}`);
   if (ask.before !== undefined) revisions.push(`${ask.before}:./${path}`);
+  if (ask.firstPart !== undefined) revisions.push(`${ask.firstPart}:./${path}`);
   return revisions;
 }
 /** Whether a file at `path` whose bytes have `digest` holds the blob `revision` names, in either form (`heldAs`). */
@@ -542,13 +565,29 @@ function conflictSeenBefore(view: GitBlobs, path: string): boolean {
   const entries = view.unmerged?.get(path);
   return entries !== undefined && view.unmergedBefore?.get(path) === entries;
 }
-/** A file a move left absent from `HEAD` was removed by it; while a merge is stopped, so was one the index no longer has. */
+/**
+ * A file a move left absent from `HEAD` was removed by it, unless a commit since the first part of a look in parts did
+ * (`GitBlobs.firstPart`); while a merge is stopped, so was one the index no longer has.
+ */
 function removedByGit(view: GitView, path: string): boolean {
-  return (view.moved && !view.committed && !view.blobs.has(`HEAD:./${path}`)) || (view.stopped && !view.blobs.has(`:./${path}`));
+  return (view.moved && !view.committed && !view.blobs.has(`HEAD:./${path}`) && !atFirstPart(view, path))
+    || (view.stopped && !view.blobs.has(`:./${path}`));
 }
-/** A file holding `HEAD`'s blob, unless only commits moved `HEAD`; while a merge is stopped, one holding its index blob. */
+/** Whether `HEAD` as the first part of a look in parts read it (`GitBlobs.firstPart`) held a file at `path`. */
+function atFirstPart(view: GitBlobs, path: string): boolean {
+  return view.firstPart !== undefined && view.blobs.has(`${view.firstPart}:./${path}`);
+}
+/**
+ * A file holding `HEAD`'s blob, unless only commits moved `HEAD`, or a commit since the first part of a look in parts
+ * brought it (`GitBlobs.firstPart`); while a merge is stopped, one holding its index blob.
+ */
 function holdsGitBlob(view: GitView, path: string, after: string): boolean {
-  return (!view.committed && holdsBlob(view, path, `HEAD:./${path}`, after)) || (view.stopped && holdsBlob(view, path, `:./${path}`, after));
+  return (!view.committed && holdsBlob(view, path, `HEAD:./${path}`, after) && heldAtFirstPart(view, path, after))
+    || (view.stopped && holdsBlob(view, path, `:./${path}`, after));
+}
+/** Whether the file held its blob as the first part of a look in parts read `HEAD` too, where one did (`GitBlobs.firstPart`). */
+function heldAtFirstPart(view: GitBlobs, path: string, after: string): boolean {
+  return view.firstPart === undefined || holdsBlob(view, path, `${view.firstPart}:./${path}`, after);
 }
 /**
  * The text the change was made from, when it held the file's blob at `before`: `HEAD`'s, unless only commits moved it,
@@ -1281,6 +1320,11 @@ interface SourceDiscovery {
   readonly reported: Map<string, string>;
   /** Each checkout's `HEAD` when the last walk that finished began, by its root: what the next walk's changes followed. */
   readonly heads: Map<string, string>;
+  /**
+   * Each checkout's `HEAD` as the first part of a look in parts the session took began (`WalkStart.partial`), by its
+   * root, until a part reads its worktree whole: `heads` keeps the one before the look meanwhile (`heldWhole`).
+   */
+  readonly lookHeads: Map<string, string>;
   /**
    * Every Git read the session's walks and ignore rules start, which `close` stops and waits out: a walk is never waited
    * for, and on Windows a Git it left running would hold the checkout after the session ended.
@@ -2295,7 +2339,7 @@ function withinRoots(roots: ReadonlySet<string>, path: string): boolean {
 }
 /** Lets go of the `HEAD` and unmerged entries the walks kept of each checkout that is, or lies inside, one of `worktrees`. */
 function forgetSnapshots(discovery: SourceDiscovery, worktrees: ReadonlySet<string>): void {
-  for (const snapshots of [discovery.heads, discovery.unmerged]) {
+  for (const snapshots of [discovery.heads, discovery.lookHeads, discovery.unmerged]) {
     for (const root of [...snapshots.keys()]) if (withinRoots(worktrees, sessionPath(discovery.root, root))) snapshots.delete(root);
   }
 }
@@ -2306,9 +2350,21 @@ function forgetSnapshots(discovery: SourceDiscovery, worktrees: ReadonlySet<stri
  */
 function walkKeeps(discovery: SourceDiscovery, walk: WalkStart, root: string): boolean {
   if (walk.inSession) return true;
-  const path = sessionPath(discovery.root, root);
-  const worktree = walk.worktrees.has(path) ? path : rootHolding(walk.worktrees, path);
+  const worktree = walkedWorktree(discovery, walk, root);
   return worktree !== undefined && heldWhole(discovery, walk, worktree);
+}
+/** The worktree of the walk of the other worktrees `walk` (session-relative) that is, or holds, the checkout at `root`. */
+function walkedWorktree(discovery: SourceDiscovery, walk: WalkStart, root: string): string | undefined {
+  const path = sessionPath(discovery.root, root);
+  return walk.worktrees.has(path) ? path : rootHolding(walk.worktrees, path);
+}
+/**
+ * Whether `walk`, a part of a look in parts, read the checkout at `root` in a worktree it left files of to the next walk
+ * (`WalkStart.partial`) and that the session walked for the whole walk (`walkHeld`).
+ */
+function partOfLook(discovery: SourceDiscovery, walk: WalkStart, root: string): boolean {
+  const worktree = walk.inSession ? undefined : walkedWorktree(discovery, walk, root);
+  return worktree !== undefined && walk.partial?.has(worktree) === true && walkHeld(discovery, walk, worktree);
 }
 /**
  * `walkHeld`, for a worktree whose read left no file to the next walk (`WalkStart.partial`): the later parts are judged
@@ -2346,6 +2402,20 @@ function keepWalkedGit(discovery: SourceDiscovery, walk: WalkStart, scan: Source
   keepEach(discovery.unmerged, walk.unmerged, keeps);
   // Kept after the audit: a checkout this walk was the first to pass is judged as one no walk has read (`stoppedByEntries`).
   keepEach(discovery.unmerged, scan.unmerged, root => keeps(root) && !discovery.unmerged.has(root));
+  keepLookHeads(discovery, walk);
+}
+/**
+ * Keeps the `HEAD` the first part of a look in parts read of each checkout it read in part (`partOfLook`), which the
+ * later parts are judged by (`GitBlobs.firstPart`), and lets go of it once a walk of the other worktrees keeps the
+ * checkout's `HEAD` (`walkKeeps`), whether or not Git said what `HEAD` was then.
+ */
+function keepLookHeads(discovery: SourceDiscovery, walk: WalkStart): void {
+  for (const root of [...discovery.lookHeads.keys()]) if (endsLook(discovery, walk, root)) discovery.lookHeads.delete(root);
+  for (const [root, head] of walk.heads) if (partOfLook(discovery, walk, root)) discovery.lookHeads.set(root, discovery.lookHeads.get(root) ?? head);
+}
+/** Whether `walk` is one of the other worktrees that keeps what it read of the checkout at `root` (`walkKeeps`). */
+function endsLook(discovery: SourceDiscovery, walk: WalkStart, root: string): boolean {
+  return !walk.inSession && walkKeeps(discovery, walk, root);
 }
 /** Puts into `into` each entry of `from` whose root `keep` takes. */
 function keepEach<T>(into: Map<string, T>, from: ReadonlyMap<string, T>, keep: (root: string) => boolean): void {
@@ -3056,7 +3126,7 @@ export class CodeRuleBridge {
       startedAt: from.since, walkedFrom: from.since, root, commonGit: from.commonGit, cancelled: false, idle: undefined, baselineComplete: false, requested: undefined,
       wholeAsked: false, wholePreparing: false, observed: this.#resumedObservations(root, from.commonGit), view: this.#detached.view,
       versions: new Map(), rewinding: new Map(), baselineRoots: new Set(), withdrawn: new Set(), worktrees: worktreeDiscovery(), gaps: [], unread: new Map(), reported: new Map(), pendingReported: false,
-      heads: new Map(from.gitSeen.heads), git: new GitReads(), unmerged: new Map(from.gitSeen.unmerged), passedCheckouts: new Set(from.gitSeen.passedCheckouts),
+      heads: new Map(from.gitSeen.heads), lookHeads: new Map(), git: new GitReads(), unmerged: new Map(from.gitSeen.unmerged), passedCheckouts: new Set(from.gitSeen.passedCheckouts),
       readUnmerged: gitUnmergedReader(), toolCalls: this.#unwatched,
       late: new Set(), askingAgain: new Map(), listingsAgain: new Set(), listingSlots: { free: LISTINGS_AGAIN_AT_ONCE, waiting: [] },
       // A write no notice tells of is found by a whole walk at the first command result ten minutes after the last
