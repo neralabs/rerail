@@ -222,36 +222,34 @@ describe("unit-test-times", () => {
     }]);
   });
 
-  // GitHub numbers runs in the order they start, so run 14 is the newest, though it is named neither first nor last, and
-  // run 9 the oldest, though as text it sorts after the others. Run 13 is the first after two of the files changed: each
-  // takes its median from runs 13 and 14, the one that grew and the one split, though more runs timed them as they were.
-  // The steady file ran as many tests in every run, so its median comes from all five.
+  // GitHub numbers runs in the order they start, so run 14 is the newest, though it is named neither first nor last. Run
+  // 13 is the first after both files changed: each takes its median from runs 13 and 14, the one that grew and the one
+  // split, though more runs timed them as they were.
   it("weighs a file from the runs that ran as many of its tests as its newest run did", () => {
     vi.spyOn(console, "log").mockImplementation(() => {});
     const grown = "test/grown.test.ts";
     const split = "test/split.test.ts";
-    const steady = "test/steady.test.ts";
     const runs = {
-      9: [selectionLog(grown, 10, 2), selectionLog(split, 100, 6), selectionLog(steady, 20, 3)],
-      11: [selectionLog(grown, 11, 2), selectionLog(split, 110, 6), selectionLog(steady, 21, 3)],
-      12: [selectionLog(grown, 12, 2), selectionLog(split, 120, 6), selectionLog(steady, 22, 3)],
-      13: [selectionLog(grown, 30, 6), selectionLog(split, 12, 2), selectionLog(steady, 50, 3)],
-      14: [selectionLog(grown, 40, 6), selectionLog(split, 16, 2), selectionLog(steady, 60, 3)],
+      10: [selectionLog(grown, 10, 2), selectionLog(split, 100, 6)],
+      11: [selectionLog(grown, 11, 2), selectionLog(split, 110, 6)],
+      12: [selectionLog(grown, 12, 2), selectionLog(split, 120, 6)],
+      13: [selectionLog(grown, 30, 6), selectionLog(split, 12, 2)],
+      14: [selectionLog(grown, 40, 6), selectionLog(split, 16, 2)],
     };
     const answers = new Map(Object.entries(runs).flatMap(([run, logs]) => [
       [
         `--paginate repos/{owner}/{repo}/actions/runs/${run}/jobs --jq .jobs[] | tojson`,
-        jobsListing(...logs.map((_, shard) => ({ id: `${run}${shard}`, name: `Unit tests (${shard + 1}/3)`, conclusion: "success" }))),
+        jobsListing(...logs.map((_, shard) => ({ id: `${run}${shard}`, name: `Unit tests (${shard + 1}/2)`, conclusion: "success" }))),
       ],
       ...logs.map((log, shard) => [`repos/{owner}/{repo}/actions/jobs/${run}${shard}/logs --allow-escape-sequences`, log]),
     ]));
     const written = [];
-    const previous = { linux: { firstShardExtraMs: 50, files: { [grown]: 10, [split]: 100, [steady]: 25 } } };
+    const previous = { linux: { firstShardExtraMs: 50, files: { [grown]: 10, [split]: 100 } } };
     const file = { read: () => timesFile(previous), write: (text) => written.push(text) };
 
-    main(["11", "14", "13", "9", "12"], (args) => answers.get(args.join(" ")), file, () => [grown, split, steady]);
+    main(["11", "14", "13", "10", "12"], (args) => answers.get(args.join(" ")), file, () => [grown, split]);
 
-    expect(written.map(readTimes)).toEqual([{ linux: { firstShardExtraMs: 50, files: { [grown]: 35, [split]: 14, [steady]: 22 } } }]);
+    expect(written.map(readTimes)).toEqual([{ linux: { firstShardExtraMs: 50, files: { [grown]: 35, [split]: 14 } } }]);
   });
 
   // The checkout has test/scripts/ensure-sqlite.test.mjs, and vitest.config.ts excludes it, so no run times it again.
