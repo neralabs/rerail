@@ -367,14 +367,22 @@ describe("WorktreeWalks", () => {
     await watch.settled();
   });
 
-  // The agent changes a worktree whose branch it just switched, while the take of the first walk after the switch waits.
-  // One walk read the switch whole, and its take keeps the HEAD that walk began at, so the next walk judges the change
-  // from that HEAD. A look in parts judges a later part from the HEAD before the switch, which more than commits moved:
-  // a file the agent writes and commits there, or removes and commits, must still be the agent's, and the files of a
-  // branch switched to since Git's. So with room for two each change is judged as with room for all.
+  // A whole walk of the switch keeps the HEAD it began at. A later part still sees the HEAD before the switch,
+  // but must measure a rewrite from the switched text, even when a commit has made the rewrite HEAD's own text.
   it.each<AfterSwitch>([
     {
-      change: "writes and commits a file", judged: [`../w/src/x0.py writer ${twoBranchText("x0", 0)}`],
+      change: "the agent rewrites and commits a file",
+      judged: name => [{ path: `../w/src/${name}.py`, attribution: "writer", previousText: twoBranchText(name, 1), generatedText: twoBranchText(name, 2) }],
+      run: async (worktree, name) => {
+        const path = join(worktree, "src", `${name}.py`);
+        await writeFile(path, twoBranchText(name, 2));
+        git(worktree, "commit", "--quiet", "-m", "rewrite", "--", `src/${name}.py`);
+        await awaitClockAfter(path);
+      },
+    },
+    {
+      change: "the agent writes and commits a file",
+      judged: () => [{ path: "../w/src/x0.py", attribution: "writer", previousText: undefined, generatedText: twoBranchText("x0", 0) }],
       run: async worktree => {
         const committed = join(worktree, "src", "x0.py");
         await writeFile(committed, twoBranchText("x0", 0));
@@ -385,7 +393,8 @@ describe("WorktreeWalks", () => {
     },
     {
       // A removal holds no text.
-      change: "removes and commits a file", judged: ["../w/src/a.py writer undefined"],
+      change: "the agent removes and commits a file",
+      judged: () => [{ path: "../w/src/a.py", attribution: "writer", previousText: undefined, generatedText: undefined }],
       run: async worktree => {
         git(worktree, "rm", "--quiet", "src/a.py");
         git(worktree, "commit", "--quiet", "-m", "gone");
@@ -393,17 +402,17 @@ describe("WorktreeWalks", () => {
       },
     },
     {
-      change: "switches to a third branch", judged: [],
+      change: "the agent switches to a third branch", judged: () => [],
       run: async worktree => {
         git(worktree, "switch", "--quiet", "three");
         await awaitClockAfter(join(worktree, "src", "y0.py"));
       },
     },
-  ])("judges what the agent $change after a branch switch, while the first walk's take waits, with room for two as with room for all", async ({ judged: expected, run }) => {
-    expect({ all: await afterSwitch(run), two: await afterSwitch(run, 2 * TWO_BRANCH_FILE_BYTES) }).toEqual({
-      all: { first: TWO_BRANCH_FILES.length, total: TWO_BRANCH_FILES.length, edits: expected },
-      two: { first: 2, total: TWO_BRANCH_FILES.length, edits: expected },
-    });
+  ])("judges what happens when $change after a branch switch with room for two as with room for all", async change => {
+    const two = await afterSwitch(change);
+    const all = await afterSwitch(change, two.name);
+    const expected = { name: two.name, total: TWO_BRANCH_FILES.length, edits: change.judged(two.name) };
+    expect({ all, two }).toStrictEqual({ all: { ...expected, first: TWO_BRANCH_FILES.length }, two: { ...expected, first: 2 } });
   });
 
   // The evaluator still holds the text a session's edit left of a file in a worktree Git removed and added again at its
@@ -970,20 +979,18 @@ async function twoBranches(main: string): Promise<void> {
   git(main, "switch", "--quiet", "-");
 }
 
-/** What the agent runs in the worktree `w` after a branch switch there (`afterSwitch`), and what its session judges of it. */
+/** A change while the first take after a switch waits, and what the session audits. */
 interface AfterSwitch {
   readonly change: string;
-  readonly judged: readonly string[];
-  readonly run: (worktree: string) => Promise<void>;
+  readonly judged: (name: string) => readonly { path: string; attribution: string; previousText: string | undefined; generatedText: string | undefined }[];
+  readonly run: (worktree: string, name: string) => Promise<void>;
 }
 
 /**
- * What a session in the main checkout of a repository of `twoBranches`, with a third branch `three` that adds
- * `src/y0.py` to `two`, judges (`judged`) with walks whose room for text is `textBytes` (the default when none): its
- * agent switches the worktree `w` of the main branch to `two`, then runs `run` there while the take of the first walk
- * after the switch waits. Count the switched files read by then and by the end, so the case proves the split.
+ * Switch `w` to `two`, then change it while the first take waits. With room for two, choose a file that part left
+ * unread, whatever order the filesystem listed them in. With room for all, use the same file (`chosen`).
  */
-async function afterSwitch(run: AfterSwitch["run"], textBytes?: number) {
+async function afterSwitch({ run }: AfterSwitch, chosen?: string) {
   const { main, checkouts } = await repository([]);
   const worktree = join(dirname(main), "w");
   await twoBranches(main);
@@ -994,10 +1001,10 @@ async function afterSwitch(run: AfterSwitch["run"], textBytes?: number) {
   git(main, "switch", "--quiet", "-");
   git(main, "worktree", "add", "--quiet", "-b", "w", worktree);
   checkouts.push(worktree);
-  const walks = new WorktreeWalks({ gapMs: 0, takeWaitMs: UNREACHED_WAIT_MS, ...(textBytes === undefined ? {} : { textBytes }) });
+  const walks = new WorktreeWalks({ gapMs: 0, takeWaitMs: UNREACHED_WAIT_MS, ...(chosen === undefined ? { textBytes: 2 * TWO_BRANCH_FILE_BYTES } : {}) });
   const takes = heldTakes(walks);
   const seer = await session(main, checkouts, takes.walks);
-  const switched = (): number => TWO_BRANCH_FILES.filter(name => reads.has(join(worktree, "src", name))).length;
+  const read = (file: string): boolean => reads.has(join(worktree, "src", file));
   reads.clear();
   takes.hold();
   await shell(seer.bridge, "shell-1", async () => {
@@ -1006,12 +1013,15 @@ async function afterSwitch(run: AfterSwitch["run"], textBytes?: number) {
   }, worktree);
   const looked = turn(seer);
   await takes.entered;
-  const first = switched();
-  await shell(seer.bridge, "shell-2", async () => await run(worktree), worktree);
+  const first = TWO_BRANCH_FILES.filter(read).length;
+  const name = chosen ?? TWO_BRANCH_FILES.find(file => !read(file))!.slice(0, 2);
+  await shell(seer.bridge, "shell-2", async () => await run(worktree, name), worktree);
   takes.release();
   await looked;
   await turn(seer);
-  return { first, total: switched(), edits: judged(seer) };
+  const edits = seer.auditGeneratedEdits.mock.calls.flatMap(([, batch]) => batch.edits.map(({ path, previousText, generatedText }) =>
+    ({ path, attribution: batch.attributed?.attribution, previousText, generatedText })));
+  return { name, first, total: TWO_BRANCH_FILES.filter(read).length, edits };
 }
 
 /**
