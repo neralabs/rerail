@@ -14,10 +14,12 @@ import type * as Git from "../../../../../src/engine/git.js";
  * asked about; the listings held back until a test lets them go, by folder; the openings held back the same way, by
  * file; how many times Git listed each checkout's changed files, and read blobs there; what runs just before and just
  * after the next such listing of a checkout, by checkout; the files whose next opening fails as one another process
- * holds does; the folders whose next listing, or every listing until a test clears them, is denied.
+ * holds does; the folders whose next listing, or every listing until a test clears them, is denied; the bytes of text a
+ * read kept of each file (`LentBytes.text`), by the path it was read at.
  */
 export const counted = {
   reads: new Map<string, number>(),
+  texts: new Map<string, number>(),
   stats: [] as string[],
   held: new Map<string, () => Promise<void>>(),
   heldOpenings: new Map<string, () => Promise<void>>(),
@@ -34,7 +36,14 @@ export function mockWalkReadBuffers(actual: typeof WalkReads): typeof WalkReads 
   class CountedReadBuffers extends actual.WalkReadBuffers {
     override async lend<T>(absolute: string, size: number, use: (read: WalkReads.LentBytes) => Promise<T>): Promise<T> {
       counted.reads.set(absolute, (counted.reads.get(absolute) ?? 0) + 1);
-      return await super.lend(absolute, size, use);
+      return await super.lend(absolute, size, async read => await use({
+        bytes: read.bytes,
+        text: () => {
+          const text = read.text();
+          counted.texts.set(absolute, (counted.texts.get(absolute) ?? 0) + Buffer.byteLength(text));
+          return text;
+        },
+      }));
     }
   }
   return { ...actual, WalkReadBuffers: CountedReadBuffers };

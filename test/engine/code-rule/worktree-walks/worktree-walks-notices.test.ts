@@ -117,7 +117,10 @@ describe("a walk of the other worktrees with change notices", () => {
   // changed there before that read, put back to HEAD's text for the listing and written again after it (`git stash`,
   // then `git stash pop`), is one Git names as holding that text, though the kept read and the file hold the command's.
   // The command still runs as the session first sees the worktree, so no walk of the session answered for it before.
-  it("records a file its command changed in a worktree it first sees from a kept read, put back for the walk's listing and written again", async () => {
+  // The kept read begins once the filesystem clock has passed the command's write, so it holds a stamp older than its
+  // start: only the file's stamp after the listing shows the put-back. Were it taken for `HEAD`'s text at that first
+  // sight, the walk after would record it a second time, as no one's.
+  it("records once a file its command changed in a worktree it first sees from a kept read, put back for the walk's listing and written again", async () => {
     const { main, worktrees, checkouts } = await repository(["w1"]);
     const walks = noticedWalks();
     const seer = await session(main, checkouts, walks, { works: [main] });
@@ -128,6 +131,7 @@ describe("a walk of the other worktrees with change notices", () => {
     // Begun before the session's auditor names the worktree a checkout: the call registers nothing.
     await seer.bridge.begin("shell-1", effectOf("shell", { command: "./run.sh" }), { command: "./run.sh" }, undefined, added);
     await writeFile(file, "old\nmine\n");
+    await awaitClockAfter(file);
     checkouts.push(added);
     other.checkouts.register(added);
     await turn(other);
@@ -135,7 +139,7 @@ describe("a walk of the other worktrees with change notices", () => {
     counted.aroundListing.set(added, { before: () => writeFileSync(file, "old\n"), after: () => writeFileSync(file, "old\nmine\n") });
     await seer.bridge.finish("shell-1");
     await turn(seer);
-    expect(audited(seer).flatMap(([paths]) => paths)).toContain("written ../w2/src/a.py");
+    expect(audited(seer).flatMap(([paths]) => paths)).toEqual(["written ../w2/src/a.py"]);
   });
 
   // A stamp proves a file unchanged since a walk read it only where the walk read a stamp older than its own start: a
