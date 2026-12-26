@@ -8,7 +8,7 @@ import { RepositoryClaims } from "../../../../src/engine/code-rule/attribution/c
 import type { CodeRuleEditBatch } from "../../../../src/engine/code-rule/code-rule.js";
 import { effectOf } from "../../../support/engine/tool-effects.js";
 import { asyncGitCalls, batchWrites, discovery } from "./support/bridge-mocks.js";
-import { auditor, awaitClockAfter, checkoutsAt, commitAll, createBridge, directories, git, gitReads, listsBranches, modifyDeleteBranches, nestedCheckout, opened, passes, readsHead, registerBridgeCleanup, response, shell, twoBranches, whileVerdictsRead, workingIn, workspace } from "./support/bridge-harness.js";
+import { auditor, awaitClockAfter, checkoutsAt, commitAll, conflictingBranches, createBridge, crlfBranches, directories, git, gitReads, listsBranches, nestedCheckout, opened, passes, readsHead, registerBridgeCleanup, response, shell, twoBranches, whileVerdictsRead, workingIn, workspace } from "./support/bridge-harness.js";
 
 vi.mock("../../../../src/engine/git-head-reader.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGitHeadReader(await importOriginal()));
 vi.mock("../../../../src/engine/git-crlf-reader.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGitCrlfReader(await importOriginal()));
@@ -20,17 +20,6 @@ vi.mock("../../../../src/engine/git.js", async importOriginal => (await import("
 registerBridgeCleanup();
 
 describe("CodeRuleBridge and Git's own writes under core.autocrlf", () => {
-  /** `twoBranches` with `core.autocrlf=true`, as Git for Windows' installer sets it, its files checked out again in CRLF. */
-  async function crlfBranches(): Promise<string> {
-    const root = await twoBranches();
-    git(root, "config", "core.autocrlf", "true");
-    await rm(join(root, "src", "a.py"));
-    await rm(join(root, "src", "gone.py"));
-    git(root, "checkout", "--", ".");
-    await awaitClockAfter(join(root, "src", "a.py"), join(root, "src", "gone.py"));
-    return root;
-  }
-
   it("audits nothing a checkout wrote with CRLF line breaks", async () => {
     const root = await crlfBranches();
     const { bridge, auditGeneratedEdits } = await opened(root);
@@ -554,15 +543,7 @@ describe("CodeRuleBridge and Git's own writes", () => {
   // With no entries to go by, the conflict the merge wrote in `src/c.py` is what shows it stopped; the text it merged
   // cleanly into `src/both.py`, which no branch holds, is its index blob alone.
   it("audits nothing a merge wrote when it stopped on a conflict in a pass where Git could not list the unmerged entries", async () => {
-    const root = await workspace();
-    await modifyDeleteBranches(root, true);
-    for (const side of ["other", "ours"]) {
-      git(root, "switch", "--quiet", side);
-      await writeFile(join(root, "src", "c.py"), `${side}\n`);
-      git(root, "add", "src/c.py");
-      git(root, "commit", "--quiet", "-m", side);
-    }
-    await awaitClockAfter(join(root, "src", "c.py"), join(root, "src", "both.py"));
+    const root = await conflictingBranches();
     const { bridge, auditGeneratedEdits } = await opened(root);
     asyncGitCalls.args.length = 0;
     asyncGitCalls.failing = "--unmerged";

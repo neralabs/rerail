@@ -1,8 +1,8 @@
-import { rm, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { asyncGitCalls, blobGroups } from "./support/bridge-mocks.js";
-import { awaitClockAfter, git, modifyDeleteBranches, opened, registerBridgeCleanup, shell, twoBranches, workspace } from "./support/bridge-harness.js";
+import { awaitClockAfter, conflictingBranches, crlfBranches, git, opened, registerBridgeCleanup, shell, twoBranches, workspace } from "./support/bridge-harness.js";
 
 vi.mock("../../../../src/engine/git-head-reader.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGitHeadReader(await importOriginal()));
 vi.mock("../../../../src/engine/git-crlf-reader.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGitCrlfReader(await importOriginal()));
@@ -30,31 +30,6 @@ async function branchesOfMany(count: number, lines: number): Promise<{ root: str
   return { root, files };
 }
 
-/** `twoBranches` under `core.autocrlf=true`, as Git for Windows' installer sets it, its files checked out again in CRLF. */
-async function crlfBranches(): Promise<string> {
-  const root = await twoBranches();
-  git(root, "config", "core.autocrlf", "true");
-  await rm(join(root, "src", "a.py"));
-  await rm(join(root, "src", "gone.py"));
-  git(root, "checkout", "--", ".");
-  await awaitClockAfter(join(root, "src", "a.py"), join(root, "src", "gone.py"));
-  return root;
-}
-
-/** `modifyDeleteBranches` with `src/c.py` changed on both sides, so a merge of `other` stops on two conflicts. */
-async function conflictingBranches(): Promise<string> {
-  const root = await workspace();
-  await modifyDeleteBranches(root, true);
-  for (const side of ["other", "ours"]) {
-    git(root, "switch", "--quiet", side);
-    await writeFile(join(root, "src", "c.py"), `${side}\n`);
-    git(root, "add", "src/c.py");
-    git(root, "commit", "--quiet", "-m", side);
-  }
-  await awaitClockAfter(join(root, "src", "c.py"), join(root, "src", "both.py"));
-  return root;
-}
-
 /** A merge of `other` that stops on its conflicts, in a pass where Git cannot list the unmerged entries. */
 function mergeUnlisted(root: string): void {
   asyncGitCalls.failing = "--unmerged";
@@ -71,8 +46,30 @@ describe("CodeRuleBridge's readings of Git's blobs", () => {
     blobGroups.bytes = 1_000;
     await expect(shell(bridge, () => git(root, "switch", "--quiet", "other"))).resolves.toEqual([]);
     // Each file's blob at the new HEAD (600 bytes) and at the one before (500): one file a group.
-    expect(blobGroups.held).toEqual(new Array<number>(20).fill(1_100));
+    expect(blobGroups.held).toEqual([new Array<number>(20).fill(1_100)]);
     expect(auditGeneratedEdits).not.toHaveBeenCalled();
+  });
+
+  it("recovers the preimages of a shell rewrite a group at a time, from the index and HEAD", async () => {
+    const root = await twoBranches();
+    const a = join(root, "src", "a.py");
+    await writeFile(a, "index\n");
+    git(root, "add", "src/a.py");
+    await awaitClockAfter(a);
+    const { bridge, auditGeneratedEdits } = await opened(root);
+    blobGroups.held.length = 0;
+    blobGroups.bytes = 1;
+    await shell(bridge, async () => {
+      await writeFile(a, "first\n");
+      await writeFile(join(root, "src", "gone.py"), "new\n");
+      git(root, "add", "src/gone.py");
+    });
+    expect(auditGeneratedEdits.mock.calls.flatMap(([, batch]) => batch.edits)).toEqual([
+      { path: "src/a.py", language: "python", previousText: "index\n", generatedText: "first\n" },
+      { path: "src/gone.py", language: "python", previousText: "gone\n", generatedText: "new\n" },
+    ]);
+    // Recovery asks for the index and HEAD together: 6 + 4 bytes for a.py, 4 + 5 for gone.py.
+    expect(blobGroups.held.at(-1)).toEqual([10, 9]);
   });
 
   // Each change is its own group here, so a verdict made from another change's blobs, or before Git answered its own,
@@ -89,11 +86,18 @@ describe("CodeRuleBridge's readings of Git's blobs", () => {
   ])("gives the verdicts of one group to %s, read a file at a time", async (_name, setup, act, edits) => {
     const root = await setup();
     const { bridge, auditGeneratedEdits } = await opened(root);
+    blobGroups.held.length = 0;
     blobGroups.bytes = 1;
+    asyncGitCalls.args.length = 0;
     try {
       await shell(bridge, () => act(root));
     } finally {
       asyncGitCalls.failing = undefined;
+    }
+    expect(blobGroups.held[0]?.length).toBeGreaterThan(1);
+    if (act === mergeUnlisted) {
+      expect(asyncGitCalls.args.some(args => args.includes("--no-such-option"))).toBe(true);
+      expect(blobGroups.held[1]?.length).toBeGreaterThan(1);
     }
     expect(auditGeneratedEdits.mock.calls.flatMap(([, batch]) => batch.edits)).toEqual(edits);
   });

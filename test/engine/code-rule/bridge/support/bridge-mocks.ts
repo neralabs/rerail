@@ -126,12 +126,12 @@ export const decodedReads = { count: 0 };
 /** Each buffer a file read filled while `watching`, by `readFile` or a file handle's `read`, for what a walk allocates. */
 export const readBuffers = { watching: false, seen: new Set<ArrayBufferLike>() };
 /**
- * The bytes of Git's blobs a read handed over at once, in order: the whole answer of `readGitBlobs`, each group of
+ * For each read, the bytes handed over at once, in order: the whole answer of `readGitBlobs`, each group of
  * `readGitBlobGroups`. While `bytes` is set, a group of `readGitBlobGroups` holds that many before it is handed over,
  * in place of its caller's bound. Once a group's verdicts are made, the first of `between` runs, as another process
  * that acts on the checkout before Git answers the next group.
  */
-export const blobGroups = { bytes: undefined as number | undefined, held: [] as number[], between: [] as Array<() => void> };
+export const blobGroups = { bytes: undefined as number | undefined, held: [] as number[][], between: [] as Array<() => void> };
 
 /** The nanoseconds `lstat` with `bigint` gives for a time it gives without as `ms`: its whole seconds, then the rest. */
 function nanosecondsOf(ms: number): bigint {
@@ -354,15 +354,20 @@ export function mockGit(actual: typeof Git): typeof Git {
     },
     readGitBlobs: async (...args: Parameters<typeof actual.readGitBlobs>) => {
       const blobs = await actual.readGitBlobs(...args);
-      blobGroups.held.push(blobBytes(blobs));
+      blobGroups.held.push([blobBytes(blobs)]);
       return blobs;
     },
-    readGitBlobGroups: (cwd: string, changes: ReadonlyArray<readonly string[]>, take: Git.BlobGroupTaker, options: Parameters<typeof actual.readGitBlobGroups>[3]) =>
-      actual.readGitBlobGroups(cwd, changes, (blobs, answered) => {
-        blobGroups.held.push(blobBytes(blobs));
+    readGitBlobGroups: (cwd, changes, take, options) => {
+      const held: number[] = [];
+      blobGroups.held.push(held);
+      return actual.readGitBlobGroups(cwd, changes, (blobs, answered) => {
+        held.push(blobBytes(blobs));
         take(blobs, answered);
+        // The group is lent only for the call. A bridge that saves its map to judge later must find no blobs.
+        blobs.clear();
         blobGroups.between.shift()?.();
-      }, { ...options, groupBytes: blobGroups.bytes ?? options.groupBytes }),
+      }, { ...options, groupBytes: blobGroups.bytes ?? options.groupBytes });
+    },
   };
 }
 
