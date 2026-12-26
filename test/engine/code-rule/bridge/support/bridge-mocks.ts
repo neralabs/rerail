@@ -128,10 +128,10 @@ export const readBuffers = { watching: false, seen: new Set<ArrayBufferLike>() }
 /**
  * For each read, the bytes handed over at once, in order: the whole answer of `readGitBlobs`, each group of
  * `readGitBlobGroups`. While `bytes` is set, a group of `readGitBlobGroups` holds that many before it is handed over,
- * in place of its caller's bound. Once a group's verdicts are made, the first of `between` runs, as another process
- * that acts on the checkout before Git answers the next group.
+ * in place of its caller's bound; `asked` is the largest bound a caller gave. Once a group's verdicts are made, the
+ * first of `between` runs, as another process that acts on the checkout before Git answers the next group.
  */
-export const blobGroups = { bytes: undefined as number | undefined, held: [] as number[][], between: [] as Array<() => void> };
+export const blobGroups = { bytes: undefined as number | undefined, asked: 0, held: [] as number[][], between: [] as Array<() => void> };
 
 /** The nanoseconds `lstat` with `bigint` gives for a time it gives without as `ms`: its whole seconds, then the rest. */
 function nanosecondsOf(ms: number): bigint {
@@ -360,6 +360,7 @@ export function mockGit(actual: typeof Git): typeof Git {
     readGitBlobGroups: (cwd, changes, take, options) => {
       const held: number[] = [];
       blobGroups.held.push(held);
+      blobGroups.asked = Math.max(blobGroups.asked, options.groupBytes);
       return actual.readGitBlobGroups(cwd, changes, (blobs, answered) => {
         held.push(blobBytes(blobs));
         take(blobs, answered);
@@ -407,6 +408,7 @@ export function resetBridgeMocks(): void {
   readBuffers.watching = false;
   readBuffers.seen.clear();
   blobGroups.bytes = undefined;
+  blobGroups.asked = 0;
   blobGroups.held.length = 0;
   blobGroups.between.length = 0;
 }

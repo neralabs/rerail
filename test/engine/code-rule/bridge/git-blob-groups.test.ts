@@ -13,6 +13,9 @@ vi.mock("../../../../src/engine/git.js", async importOriginal => (await import("
 
 registerBridgeCleanup();
 
+/** The most a group may hold by the bound the product itself gives, which these cases replace with smaller ones. */
+const LARGEST_GROUP_BYTES = 16 * 1024 * 1024;
+
 /** A repository of `count` files, `src/m<n>.py`, each `main` on `main` and `other` on the branch `other`, `lines` lines each. */
 async function branchesOfMany(count: number, lines: number): Promise<{ root: string; files: string[] }> {
   const root = await workspace();
@@ -53,6 +56,7 @@ describe("CodeRuleBridge's readings of Git's blobs", () => {
     await expect(shell(bridge, () => git(root, "switch", "--quiet", "other"))).resolves.toEqual([]);
     // Each file's blob at the new HEAD (600 bytes) and at the one before (500): one file a group.
     expect(blobGroups.held).toEqual([new Array<number>(20).fill(1_100)]);
+    expect(blobGroups.asked).toBeLessThanOrEqual(LARGEST_GROUP_BYTES);
     // A verdict made after the map is gone could still credit Git by looking up the files on other branches.
     expect(looksOnBranches()).toBe(false);
     expect(auditGeneratedEdits).not.toHaveBeenCalled();
@@ -78,6 +82,7 @@ describe("CodeRuleBridge's readings of Git's blobs", () => {
     ]);
     // Recovery asks for the index and HEAD together: 6 + 4 bytes for a.py, 4 + 5 for gone.py.
     expect(blobGroups.held.at(-1)).toEqual([10, 9]);
+    expect(blobGroups.asked).toBeLessThanOrEqual(LARGEST_GROUP_BYTES);
   });
 
   // Each change is its own group here, so a verdict made from another change's blobs, or before Git answered its own,
