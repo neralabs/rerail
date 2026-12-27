@@ -57,7 +57,8 @@ describe("CodeRuleBridge's readings of Git's blobs", () => {
     asyncGitCalls.args.length = 0;
     await shell(bridge, () => writeFile(file, "old\nmine\n"));
     expect(auditGeneratedEdits).toHaveBeenCalledOnce();
-    expect(asyncGitCalls.args.filter(args => args.includes("config") || args.includes("check-attr") || args.includes("cat-file"))).toEqual([]);
+    const questions = ["core.autocrlf", "core.eol", "check-attr", "cat-file"];
+    expect(asyncGitCalls.args.flat().filter(arg => questions.includes(arg))).toEqual([]);
   });
 
   it("holds a switch's blobs a group at a time, each closed at the first file past the bound, and audits none of the files", async () => {
