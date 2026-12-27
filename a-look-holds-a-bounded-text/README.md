@@ -1,6 +1,6 @@
 # Daemon: a commit or branch switch in another worktree uses less memory
 
-For the pull request of branch `JeanFrancoisGagne/a-look-holds-a-bounded-text`, not opened yet, head d2bc3f7439f2. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/a-look-holds-a-bounded-text`, not opened yet, head bfe7d5e88320. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For the pull request of branch `JeanFrancoisGagne/a-look-holds-a-bounded-text`, 
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 981 lines in 5 files: 450 ship, 531 are tests and text | Bug fix. No high-risk path. Performance with no visible change. | Nothing. It stands alone and merges with main cleanly. | 5 |
+| 1,035 lines in 5 files: 451 ship, 584 are tests and text | Bug fix. No high-risk path. Performance with no visible change. | Nothing. It stands alone and merges with main cleanly. | 5 |
 
 ## 2. Intent, and the gap
 
