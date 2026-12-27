@@ -1,13 +1,13 @@
 /**
  * `validatePack` tests for rules written in `.rerail`: example/test-block failures and check 5 core-version range gating.
  */
-import { unlinkSync } from "node:fs";
+import { readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { PACK_CHECKS, validatePack, type PackCheckName } from "../../../../conformance/pack-validation.js";
 import { RERAIL_DOCUMENTS_SINCE } from "../../../../scripts/release/core.mjs";
-import { checksWork, listedRules, RERAIL_PACK_FILES, rerailPackParts, rerailRuleCost, ruleWork, TIMEOUT, validatePart } from "../../support/pack-suite.js";
+import { checksWork, listedRules, PACKS, packs, RERAIL_PACK_FILES, rerailPackParts, rerailRuleCost, ruleWork, TIMEOUT, validatePart } from "../../support/pack-suite.js";
 import { ASSERT, editEntry, editJson, editRule, examples, failing, FIXTURES, fixturePackCopies, PASSES, UNPARSED } from "./support/rerail-pack-helpers.js";
 
 vi.mock("../../../../src/engine/code-rule/code-rule-language-registry.generated.js", async () =>
@@ -15,10 +15,11 @@ vi.mock("../../../../src/engine/code-rule/code-rule-language-registry.generated.
 vi.mock("../../../../src/engine/native/native.js", async importOriginal =>
   (await import("../../support/exemplar-engine.js")).nativeRefusingExemplar(await importOriginal()));
 
-it("gives no pack file more estimated work than the lightest one, but for the last rule it took", () => {
+it("gives no pack file more estimated work than the lightest one, but for the last rule it took, and no free rule but with the checks", () => {
   // Priced from what each file runs, not from the table the deal reads.
   const shares = Array.from({ length: RERAIL_PACK_FILES }, (_, at) => rerailPackParts(at + 1).flatMap(({ id, rules, checks }) => {
     const costs = listedRules(id).filter(rule => rule.document.endsWith(".rerail") && rules.includes(rule.id)).map(rule => ruleWork(id, rule));
+    expect(checks || !costs.includes(0), id).toBe(true);
     return costs.map((cost, first) => (checks && first === 0 ? cost + checksWork(id) : cost)).filter(cost => cost > 0);
   }));
   const work = (costs: readonly number[]): number => costs.reduce((sum, cost) => sum + cost, 0);
@@ -39,6 +40,17 @@ it("estimates a rule by the tests in all its documents and its example pair, mor
   expect(pair).toBeGreaterThan(0);
   expect(rerailRuleCost([python], false)).toBeGreaterThan(cost);
   expect(rerailRuleCost([python], true) - rerailRuleCost([python], false)).toBeGreaterThan(pair);
+  expect(rerailRuleCost([rule, python], false)).toBe(2 * cost);
+});
+
+it("reads a listed rule's work from its documents and example pair, and a pack's checks from its rules", () => {
+  for (const id of packs) {
+    for (const rule of listedRules(id).filter(listed => listed.document.endsWith(".rerail"))) {
+      const documents = [rule.document, ...(rule.parts ?? [])].map(document => readFileSync(join(PACKS, id, document), "utf8"));
+      expect(ruleWork(id, rule), rule.id).toBe(rerailRuleCost(documents, rule.examples !== undefined));
+    }
+  }
+  expect(checksWork("python")).toBeGreaterThan(checksWork("rerail"));
 });
 
 describe("validatePack", () => {
