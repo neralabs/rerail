@@ -31,6 +31,7 @@ import {
   gitHeldAtTips,
   GitReads,
   gitUnmergedReader,
+  withGitSearch,
   headMovedOnlyByCommits,
   readGitBlobGroups,
   readGitBlobIds,
@@ -56,7 +57,6 @@ import { IgnoreRuleFiles, type IgnoreRulesChange, shownIgnoreFile } from "./igno
 import type { TreeWatch } from "./tree-watch.js";
 import { pathMissing as vanished, withinCheckout } from "../catalog/checkout-control.js";
 import { onCheckoutRemoval, releaseCheckouts } from "../catalog/checkouts/checkout-removal.js";
-import { outsideGit } from "../catalog/repository-identity.js";
 import { leftOutOn, type LinkedFiles, type NoticedRead, SessionNotices, type SessionReads, type WorktreeRead } from "./worktree-notices.js";
 import { WorktreeLooks } from "./worktree-look.js";
 import { type ObservedFiles, shareObservation } from "./attribution/observation-strings.js";
@@ -2587,8 +2587,6 @@ async function recoverFromGit(
   uncaptured: ReadonlyMap<string, string>,
   recovered: Map<string, string>,
 ): Promise<void> {
-  // The index can hold the previous text even before the first commit.
-  if (outsideGit(checkout)) return;
   const named = paths.map(path => {
     const inCheckout = sessionPath(checkout, resolve(discovery.root, path));
     return { path, inCheckout, revisions: [`:./${inCheckout}`, `HEAD:./${inCheckout}`] };
@@ -3860,7 +3858,7 @@ export class CodeRuleBridge {
       this.#rewindable.set(toolCallId, { revision: this.#revision + 1, preimages: pending.preimages, after, fromCapture: notFromCapture.size === 0 });
     }
     const writer = [this.#agent(pending.agentId)];
-    return [await this.#auditEdits(discovery, edits, ["edit", "function"], uncaptured, undefined, { attribution: "writer", claimants: writer })];
+    return [await withGitSearch(() => this.#auditEdits(discovery, edits, ["edit", "function"], uncaptured, undefined, { attribution: "writer", claimants: writer }))];
   }
 
   /**
@@ -4939,7 +4937,7 @@ export class CodeRuleBridge {
     discovery.requested = undefined;
     discovery.wholeAsked = false;
     try {
-      await this.#walkSources(discovery, checkpoint, wholeAsked);
+      await withGitSearch(() => this.#walkSources(discovery, checkpoint, wholeAsked));
     } finally {
       discovery.wholePreparing = false;
     }
@@ -5223,7 +5221,7 @@ export class CodeRuleBridge {
     if (this.#abandoned(discovery)) return;
     tellTakeTurn(part.snapshots.size);
     if (begins !== undefined) this.#beginTake(discovery, begins);
-    await this.#applyWalk(discovery, this.#takeSnapshots(discovery, part), part.scan);
+    await withGitSearch(() => this.#applyWalk(discovery, this.#takeSnapshots(discovery, part), part.scan));
     if (last) this.#observations?.set(discovery.root, new Map(this.#observed));
   }
 
@@ -6251,8 +6249,6 @@ export class CodeRuleBridge {
     edits: readonly CodeRuleEdit[],
     uncaptured: ReadonlyMap<string, string>,
   ): Promise<Map<string, GitVerdict>> {
-    // A walk that read HEAD already found a repository. Otherwise check before asking Git about line endings.
-    if (!walk.heads.has(checkout) && outsideGit(checkout)) return new Map();
     const named = edits.map(edit => ({ edit, path: sessionPath(checkout, resolve(discovery.root, edit.path)), prior: uncaptured.get(edit.path) }));
     const first = await this.#readGitVerdicts(discovery, checkout, named);
     if (first === undefined) return new Map();

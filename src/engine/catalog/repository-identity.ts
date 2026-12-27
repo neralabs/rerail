@@ -44,7 +44,7 @@ import {
 } from "./checkouts/kept-remote.js";
 import { type GitCouldNotAnswerError, LEGACY_ID_ARGS, LOCATE_ARGS, legacyIdAnswer, locateAnswer } from "./checkouts/git-locate.js";
 import { openNoFollowSync } from "../no-follow.js";
-import { GitUnavailableError, gitText, runGit, runGitAsync, runGitBytes, sharedRead, type GitReadOptions, type GitReads, type GitResult, type SharedRead } from "../git.js";
+import { GIT_MARKERS, gitMarkerPaths, GitUnavailableError, gitText, runGit, runGitAsync, runGitBytes, sharedRead, type GitReadOptions, type GitReads, type GitResult, type SharedRead } from "../git.js";
 import type { RepositoryKey } from "./repository-model.js";
 
 /** Where a checkout keeps its clone id, and which checkout it is. */
@@ -464,12 +464,6 @@ function gitFindsNone(requested: string, gitFolderThere = false): "outside" | "g
 }
 
 /**
- * What Git's search for a repository finds in a folder: a `.git` folder, file or link, or the `HEAD` every Git folder
- * holds (a bare repository, a folder inside a `.git`, a Git folder kept apart from its work tree).
- */
-const GIT_MARKERS = [".git", "HEAD"];
-
-/**
  * Whether Git, asked about `folder`, finds no repository, read from the disk without starting Git: no folder from
  * `folder` up to its root holds one of {@link GIT_MARKERS} (Rerail's Git never gets this process's `GIT_DIR`, which
  * `gitEnvironment` drops with every repository variable, so it leads that Git nowhere), by
@@ -481,20 +475,13 @@ const GIT_MARKERS = [".git", "HEAD"];
  */
 export function outsideGit(folder: string): boolean {
   const written = resolve(folder);
-  let real: string;
   try {
-    real = checkoutRealpath(written);
+    for (const path of gitMarkerPaths(written, checkoutRealpath(written))) {
+      if (entryMayBeThere(path)) return false;
+    }
+    return true;
   } catch {
     return false;
-  }
-  return noMarkerUpFrom(written) && (real === written || noMarkerUpFrom(real));
-}
-
-/** Whether no folder from `start` up to its root holds one of {@link GIT_MARKERS}, or an entry that cannot be read. */
-function noMarkerUpFrom(start: string): boolean {
-  for (let current = start; ; current = dirname(current)) {
-    if (!holdsNoMarker(current)) return false;
-    if (dirname(current) === current) return true;
   }
 }
 
