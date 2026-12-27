@@ -808,10 +808,10 @@ It returns each check's failures and each rule's status (`ok`, `failed` or `not-
 `test/engine/catalog/packs.test.ts` calls it for every directory under `packs/` whose rules are JSON documents, with one
 test per check and per rule, plus the validator's own tests over the fixture packs in `fixtures/packs/`.
 
-A `.rerail` rule can take seconds to validate. `test/engine/support/pack-suite.ts` estimates its work by counting
-`.test` blocks across its documents and both examples of each pair. Each case counts as one unit, or three if the
-main document names Python. The first `.rerail` rule of each pack carries four more units for the pack's eight checks.
-Starting with the heaviest rule, the suite gives each rule to the lightest of the sixteen files in
+A `.rerail` rule can take seconds to validate. `test/engine/support/pack-suite.ts` estimates each rule's work from the
+`.test` blocks in its documents and its example pair, both dearer for a rule that names Python, and a pack's eight
+checks from the number of rules it lists; its first `.rerail` rule carries them. The weights fit the times of CI's
+runners. Starting with the heaviest rule, the suite gives each rule to the lightest of the sixteen files in
 `test/engine/catalog/packs-rerail/`. Rules with no cases stay with the pack's first `.rerail` rule.
 
 That file runs the pack's checks and tests its JSON rules. It passes its own `.rerail` rule IDs as `rerailRules` to

@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { PACK_CHECKS, validatePack, type PackCheckName } from "../../../../conformance/pack-validation.js";
 import { RERAIL_DOCUMENTS_SINCE } from "../../../../scripts/release/core.mjs";
-import { listedRules, PACK_CHECK_COST, RERAIL_PACK_FILES, rerailPackParts, rerailRuleCost, TIMEOUT, validatePart } from "../../support/pack-suite.js";
+import { packWork, RERAIL_PACK_FILES, rerailPackParts, rerailRuleCost, TIMEOUT, validatePart } from "../../support/pack-suite.js";
 import { ASSERT, editEntry, editJson, editRule, examples, failing, FIXTURES, fixturePackCopies, PASSES, UNPARSED } from "./support/rerail-pack-helpers.js";
 
 vi.mock("../../../../src/engine/code-rule/code-rule-language-registry.generated.js", async () =>
@@ -15,18 +15,17 @@ vi.mock("../../../../src/engine/code-rule/code-rule-language-registry.generated.
 vi.mock("../../../../src/engine/native/native.js", async importOriginal =>
   (await import("../../support/exemplar-engine.js")).nativeRefusingExemplar(await importOriginal()));
 
-it("gives no pack file more than 125 percent of the mean validation work", () => {
-  const costs = Array.from({ length: RERAIL_PACK_FILES }, (_, at) => {
-    let cost = 0;
-    for (const { id, rules, checks } of rerailPackParts(at + 1)) {
-      if (checks) cost += PACK_CHECK_COST;
-      const own = listedRules(id).filter(rule => rule.document.endsWith(".rerail") && rules.includes(rule.id));
-      for (const rule of own) cost += rerailRuleCost(id, rule);
-    }
-    return cost;
-  });
+it("gives no pack file more than 125 percent of the mean estimated work", () => {
+  const { files } = packWork();
+  const costs = Array.from({ length: RERAIL_PACK_FILES }, (_, at) =>
+    rerailPackParts(at + 1).flatMap(({ id, rules }) => rules.map(rule => files[`${id}/${rule}`] ?? 0)).reduce((sum, cost) => sum + cost, 0));
   const mean = costs.reduce((sum, cost) => sum + cost, 0) / costs.length;
   expect(Math.max(...costs)).toBeLessThanOrEqual(1.25 * mean);
+});
+
+it("estimates a rule by the tests in all its documents and its examples, more for a Python rule", () => {
+  expect(rerailRuleCost([".language rr\n.test\n  .language python\n.end\n", "  .test\n"], true)).toBe(4.5);
+  expect(rerailRuleCost([".language python\n.test\n", ".test\n"], true)).toBe(18);
 });
 
 describe("validatePack", () => {

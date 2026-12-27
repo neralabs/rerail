@@ -62,8 +62,12 @@ export function rerailRuleCount(id: string): number {
   return listedRules(id).filter(rule => rule.document.endsWith(".rerail")).length;
 }
 
-/** Budget four ordinary cases for a pack's checks together, including its initial compile and port checks. */
-export const PACK_CHECK_COST = 4;
+/**
+ * Estimated work, in units of one `.test` case of a rule for another language than Python. The weights fit the time each
+ * pack's part of a file took on CI's Linux and Windows runners. An example pair costs more than a case because each side
+ * writes a repository and runs in a child process. `packRule` is what a pack's checks cost for each rule it lists.
+ */
+const COST = { other: { test: 1, examples: 2.5 }, python: { test: 3, examples: 12 }, packRule: 0.11 };
 
 /** Leave an unreadable document to check 1 rather than failing collection of every share. */
 function ruleText(id: string, document: string): string {
@@ -74,16 +78,11 @@ function ruleText(id: string, document: string): string {
   }
 }
 
-/**
- * Count the engine runs: one per .test in any part and two per example pair. In a single-worker run the rules
- * whose main document names Python took about three times as long per case as the rest, across all packs.
- */
-export function rerailRuleCost(id: string, rule: ReturnType<typeof listedRules>[number]): number {
-  const main = ruleText(id, rule.document);
-  const documents = [main, ...(rule.parts ?? []).map(part => ruleText(id, part))];
+/** A `.rerail` rule's estimated work, from its documents (the main one first) and whether it has an example pair. */
+export function rerailRuleCost(documents: readonly string[], examples: boolean): number {
+  const cost = /^\.language[ \t]+python\b/mu.test(documents[0] ?? "") ? COST.python : COST.other;
   const tests = documents.reduce((sum, text) => sum + (text.match(/^[ \t]*\.test\b/gmu)?.length ?? 0), 0);
-  const examples = rule.examples === undefined ? 0 : 2;
-  return (tests + examples) * (/^\.language[ \t]+python\b/mu.test(main) ? 3 : 1);
+  return tests * cost.test + (examples ? cost.examples : 0);
 }
 
 /**
@@ -95,8 +94,11 @@ export interface PackPart {
   readonly checks: boolean;
 }
 
-/** Give the first .rerail rule the cost of the pack's checks. Only rules with work to place need a weight. */
-function packWork() {
+/**
+ * The packs with `.rerail` rules, each with its rule ids, and the estimated work of each such rule that has any, by
+ * `<pack>/<rule>`. A pack's first `.rerail` rule carries the pack's checks.
+ */
+export function packWork() {
   const files: Record<string, number> = {};
   const shared = new Map<string, string[]>();
   for (const id of packs) {
@@ -106,7 +108,8 @@ function packWork() {
     const other = listed.filter(rule => !rule.document.endsWith(".rerail"));
     shared.set(id, [...rerail, ...other].map(rule => rule.id));
     for (const [at, rule] of rerail.entries()) {
-      const cost = rerailRuleCost(id, rule) + (at === 0 ? PACK_CHECK_COST : 0);
+      const documents = [rule.document, ...(rule.parts ?? [])].map(document => ruleText(id, document));
+      const cost = rerailRuleCost(documents, rule.examples !== undefined) + (at === 0 ? listed.length * COST.packRule : 0);
       if (cost > 0) files[`${id}/${rule.id}`] = cost;
     }
   }
