@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { PACK_CHECKS, validatePack, type PackCheckName } from "../../../../conformance/pack-validation.js";
 import { RERAIL_DOCUMENTS_SINCE } from "../../../../scripts/release/core.mjs";
-import { packWork, RERAIL_PACK_FILES, rerailPackParts, rerailRuleCost, TIMEOUT, validatePart } from "../../support/pack-suite.js";
+import { checksWork, listedRules, RERAIL_PACK_FILES, rerailPackParts, rerailRuleCost, ruleWork, TIMEOUT, validatePart } from "../../support/pack-suite.js";
 import { ASSERT, editEntry, editJson, editRule, examples, failing, FIXTURES, fixturePackCopies, PASSES, UNPARSED } from "./support/rerail-pack-helpers.js";
 
 vi.mock("../../../../src/engine/code-rule/code-rule-language-registry.generated.js", async () =>
@@ -16,9 +16,11 @@ vi.mock("../../../../src/engine/native/native.js", async importOriginal =>
   (await import("../../support/exemplar-engine.js")).nativeRefusingExemplar(await importOriginal()));
 
 it("gives no pack file more estimated work than the lightest one, but for the last rule it took", () => {
-  const { files } = packWork();
-  const shares = Array.from({ length: RERAIL_PACK_FILES }, (_, at) =>
-    rerailPackParts(at + 1).flatMap(({ id, rules }) => rules.flatMap(rule => files[`${id}/${rule}`] ?? [])));
+  // Priced from what each file runs, not from the table the deal reads.
+  const shares = Array.from({ length: RERAIL_PACK_FILES }, (_, at) => rerailPackParts(at + 1).flatMap(({ id, rules, checks }) => {
+    const costs = listedRules(id).filter(rule => rule.document.endsWith(".rerail") && rules.includes(rule.id)).map(rule => ruleWork(id, rule));
+    return costs.map((cost, first) => (checks && first === 0 ? cost + checksWork(id) : cost)).filter(cost => cost > 0);
+  }));
   const work = (costs: readonly number[]): number => costs.reduce((sum, cost) => sum + cost, 0);
   // Heaviest first, each file was the lightest when it took its last and lightest rule. The same costs added in another
   // order differ in their last digits.
@@ -27,11 +29,11 @@ it("gives no pack file more estimated work than the lightest one, but for the la
 });
 
 it("estimates a rule by the tests in all its documents and its example pair, more for a Python rule", () => {
-  const rule = ".language rr\n.test\n";
-  const python = ".language python\n.test\n";
+  const rule = ".language rr\n.test cases exactly\n";
+  const python = ".language python\n.test cases exactly\n";
   const cost = rerailRuleCost([rule], false);
   expect(cost).toBeGreaterThan(0);
-  expect(rerailRuleCost([rule, "  .test\n"], false)).toBe(2 * cost);
+  expect(rerailRuleCost([rule, "  .test more\n"], false)).toBe(2 * cost);
   expect(rerailRuleCost([`${rule}  .language python\n.end\n`], false)).toBe(cost);
   const pair = rerailRuleCost([rule], true) - cost;
   expect(pair).toBeGreaterThan(0);

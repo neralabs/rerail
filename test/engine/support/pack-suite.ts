@@ -87,6 +87,15 @@ export function rerailRuleCost(documents: readonly string[], examples: boolean):
   return tests * cost.test + (examples ? cost.examples : 0);
 }
 
+/** The estimated work of a pack's `.rerail` rule, read from its documents. */
+export function ruleWork(id: string, rule: ReturnType<typeof listedRules>[number]): number {
+  const documents = [rule.document, ...(rule.parts ?? [])].map(document => ruleText(id, document));
+  return rerailRuleCost(documents, rule.examples !== undefined);
+}
+
+/** The estimated work of a pack's checks. */
+export const checksWork = (id: string): number => listedRules(id).length * COST.packRule;
+
 /**
  * What one file validates of a pack: its id, the exact rule ids to declare as tests, and whether to assert the checks.
  */
@@ -100,7 +109,7 @@ export interface PackPart {
  * The packs with `.rerail` rules, each with its rule ids, and the estimated work of each such rule that has any, by
  * `<pack>/<rule>`. A pack's first `.rerail` rule carries the pack's checks, so it is always listed.
  */
-export function packWork(): { shared: Map<string, string[]>; files: Record<string, number> } {
+function packWork(): { shared: Map<string, string[]>; files: Record<string, number> } {
   const files: Record<string, number> = {};
   const shared = new Map<string, string[]>();
   for (const id of packs) {
@@ -110,8 +119,7 @@ export function packWork(): { shared: Map<string, string[]>; files: Record<strin
     const other = listed.filter(rule => !rule.document.endsWith(".rerail"));
     shared.set(id, [...rerail, ...other].map(rule => rule.id));
     for (const [at, rule] of rerail.entries()) {
-      const documents = [rule.document, ...(rule.parts ?? [])].map(document => ruleText(id, document));
-      const cost = rerailRuleCost(documents, rule.examples !== undefined) + (at === 0 ? listed.length * COST.packRule : 0);
+      const cost = ruleWork(id, rule) + (at === 0 ? checksWork(id) : 0);
       if (cost > 0 || at === 0) files[`${id}/${rule.id}`] = cost;
     }
   }
