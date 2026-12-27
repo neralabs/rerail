@@ -327,9 +327,9 @@ td .src { display: block; font-size: 13px; color: var(--muted); margin-top: 3px;
   </div>
   <p class="rec"><b>We recommend:</b> yes. A normal check of a part ends well within that. A session that is stuck, or queued for a second, keeps its parts for later so the others can go on.</p>
   <div class="big">
-    <div><b class="w">955 lines</b><span>in 5 files. 439 ship, 516 are tests and text.</span></div><div><b class="w">Bug fix review</b><span>No high-risk path. Performance with no visible change.</span></div><div><b class="w">Waits on nothing</b><span>It stands alone and merges with main cleanly.</span></div><div><b class="w">5 not verified</b><span><a href="#gaps">Part 8</a> lists each.</span></div>
+    <div><b class="w">981 lines</b><span>in 5 files. 450 ship, 531 are tests and text.</span></div><div><b class="w">Bug fix review</b><span>No high-risk path. Performance with no visible change.</span></div><div><b class="w">Waits on nothing</b><span>It stands alone and merges with main cleanly.</span></div><div><b class="w">5 not verified</b><span><a href="#gaps">Part 8</a> lists each.</span></div>
   </div>
-  <p class="state">Read from <a href="https://github.com/neralabs/rerail/tree/JeanFrancoisGagne/a-look-holds-a-bounded-text">GitHub</a> on 26 December 2026, at head d990962d35bf.</p>
+  <p class="state">Read from <a href="https://github.com/neralabs/rerail/tree/JeanFrancoisGagne/a-look-holds-a-bounded-text">GitHub</a> on 26 December 2026, at head d2bc3f7439f2.</p>
 </header>
 <section id="intent"><h2>2. Intent, and the gap</h2>
 <figure class="fg flat"><table class="tc it"><colgroup><col style="width:15%"><col style="width:25%"><col style="width:29%"><col style="width:31%"></colgroup><thead><tr><th>Change</th><th>Intended</th><th>Found</th><th>Now</th></tr></thead><tbody><tr><td class="k"><b>Text a walk holds</b></td><td class="in" data-l="Intended">The daemon&#x27;s memory does not grow with the worktree&#x27;s size. <span class="tagx">issue #1914</span></td><td class="fo" data-l="Found">A commit in a new worktree or a branch switch can leave every file to check, 450 MB of text at 11,000 files of 40 KB. <span class="tagx">issue #1914, code</span></td><td class="now" data-l="Now"><b>Closes the gap</b> for the text one walk of other worktrees keeps. A file that does not fit waits for the next part. Total daemon memory can still grow.</td></tr></tbody></table>
@@ -364,7 +364,7 @@ td .src { display: block; font-size: 13px; color: var(--muted); margin-top: 3px;
 <details class="ev"><summary>One limit that stays</summary>
 <p><b>Limits that stay.</b></p>
 <ul class="facts">
-<li>A held session keeps parts over the room. Time queued behind other calls counts against 1 s per session per part, and the whole take against 30 s.</li>
+<li>A held session keeps parts over the room. Time queued behind other calls counts against 1 s per session per part, and the whole take against 30 s. A stuck session keeps two walks at most.</li>
 </ul></details>
 </section><section id="asks"><h2>9. What we ask of you</h2>
 <p>We ask no ruling.</p>

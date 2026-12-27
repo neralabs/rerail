@@ -1,6 +1,6 @@
 # Daemon: a commit or branch switch in another worktree uses less memory
 
-For the pull request of branch `JeanFrancoisGagne/a-look-holds-a-bounded-text`, not opened yet, head d990962d35bf. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/a-look-holds-a-bounded-text`, not opened yet, head d2bc3f7439f2. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
@@ -10,7 +10,7 @@ For the pull request of branch `JeanFrancoisGagne/a-look-holds-a-bounded-text`, 
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 955 lines in 5 files: 439 ship, 516 are tests and text | Bug fix. No high-risk path. Performance with no visible change. | Nothing. It stands alone and merges with main cleanly. | 5 |
+| 981 lines in 5 files: 450 ship, 531 are tests and text | Bug fix. No high-risk path. Performance with no visible change. | Nothing. It stands alone and merges with main cleanly. | 5 |
 
 ## 2. Intent, and the gap
 
@@ -77,7 +77,7 @@ Built on main with the first two parts of #1914 and #1961. Merges cleanly with m
 
 **Limits that stay**
 
-- A held session keeps parts over the room. Time queued behind other calls counts against 1 s per session per part, and the whole take against 30 s.
+- A held session keeps parts over the room. Time queued behind other calls counts against 1 s per session per part, and the whole take against 30 s. A stuck session keeps two walks at most.
 
 </details>
 
