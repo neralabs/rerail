@@ -402,9 +402,9 @@ interface Watching {
   taking: Promise<void> | undefined;
   waiting: Delivery[];
   /**
-   * Whether the walk it is taking has lasted past `TAKE_LIMIT_MS`. Until that take ends, no part waits for it, and each
-   * newer walk replaces the one that waits, part or not, so a session that stays stuck keeps two walks' texts at most.
-   * Its next take rereads each changed file whose text it lacks, as after any walk it missed.
+   * Whether a part waited `TAKE_LIMIT_MS` for the walk it is taking. Until that take ends, no part waits for it, and each
+   * newer walk replaces all that wait, parts too, so a session that stays stuck keeps two walks' texts at most from then
+   * on. Its next take rereads each changed file whose text it lacks, as after any walk it missed.
    */
   stuck: boolean;
   /** Whether the last walk handed to it left files to the next for room (`partialRoots`). */
@@ -1103,15 +1103,15 @@ export class WorktreeWalks {
   /**
    * Wait out the take's own work, up to `TAKE_LIMIT_MS`. Only time queued behind another caller counts against this
    * part's shorter wait, across all the shares the take hands out. If a hook still holds the lane, read on and leave the
-   * session its parts in order (`#deliver`); a take that is stuck is not waited for again. A take that returns without reading, as a session
-   * closes, ends the wait at once.
+   * session its parts in order (`#deliver`). A walk still being taken after the whole limit is stuck, and is not waited
+   * for again. A take that returns without reading, as a session closes, ends the wait at once.
    */
   async #taken(watching: Watching): Promise<void> {
-    const { taking, ahead } = watching;
+    const { taking, takingPart, ahead } = watching;
     if (taking === undefined || watching.stuck) return;
     const expired = Promise.withResolvers<void>();
     const limit = setTimeout(() => {
-      watching.stuck = true;
+      watching.stuck = watching.takingPart === takingPart;
       expired.resolve();
     }, this.#takeLimitMs);
     limit.unref?.();
@@ -1401,7 +1401,8 @@ export class WorktreeWalks {
     // A session still taking an earlier walk takes only the newest after it: what changed since its snapshot is all
     // there, but for the texts of each part of a look in parts, which no later walk reads again. A stuck session gives
     // those up too, and rereads them (`Watching.stuck`).
-    if (watching.stuck || watching.waiting.at(-1)?.part === false) watching.waiting.pop();
+    if (watching.stuck) watching.waiting.length = 0;
+    else if (watching.waiting.at(-1)?.part === false) watching.waiting.pop();
     watching.waiting.push({ ...delivery, part: partial || watching.leftForRoom });
     watching.leftForRoom = partial;
     watching.taking ??= this.#takeAll(watching);
