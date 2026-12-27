@@ -56,6 +56,7 @@ import { IgnoreRuleFiles, type IgnoreRulesChange, shownIgnoreFile } from "./igno
 import type { TreeWatch } from "./tree-watch.js";
 import { pathMissing as vanished, withinCheckout } from "../catalog/checkout-control.js";
 import { onCheckoutRemoval, releaseCheckouts } from "../catalog/checkouts/checkout-removal.js";
+import { outsideGit } from "../catalog/repository-identity.js";
 import { leftOutOn, type LinkedFiles, type NoticedRead, SessionNotices, type SessionReads, type WorktreeRead } from "./worktree-notices.js";
 import { WorktreeLooks } from "./worktree-look.js";
 import { type ObservedFiles, shareObservation } from "./attribution/observation-strings.js";
@@ -2586,6 +2587,8 @@ async function recoverFromGit(
   uncaptured: ReadonlyMap<string, string>,
   recovered: Map<string, string>,
 ): Promise<void> {
+  // The index can hold the previous text even before the first commit.
+  if (outsideGit(checkout)) return;
   const named = paths.map(path => {
     const inCheckout = sessionPath(checkout, resolve(discovery.root, path));
     return { path, inCheckout, revisions: [`:./${inCheckout}`, `HEAD:./${inCheckout}`] };
@@ -6248,6 +6251,8 @@ export class CodeRuleBridge {
     edits: readonly CodeRuleEdit[],
     uncaptured: ReadonlyMap<string, string>,
   ): Promise<Map<string, GitVerdict>> {
+    // A walk that read HEAD already found a repository. Otherwise check before asking Git about line endings.
+    if (!walk.heads.has(checkout) && outsideGit(checkout)) return new Map();
     const named = edits.map(edit => ({ edit, path: sessionPath(checkout, resolve(discovery.root, edit.path)), prior: uncaptured.get(edit.path) }));
     const first = await this.#readGitVerdicts(discovery, checkout, named);
     if (first === undefined) return new Map();
