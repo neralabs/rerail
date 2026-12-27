@@ -15,12 +15,15 @@ vi.mock("../../../../src/engine/code-rule/code-rule-language-registry.generated.
 vi.mock("../../../../src/engine/native/native.js", async importOriginal =>
   (await import("../../support/exemplar-engine.js")).nativeRefusingExemplar(await importOriginal()));
 
-it("gives no pack file more than 125 percent of the mean estimated work", () => {
+it("gives no pack file more estimated work than the lightest one, but for the last rule it took", () => {
   const { files } = packWork();
-  const costs = Array.from({ length: RERAIL_PACK_FILES }, (_, at) =>
-    rerailPackParts(at + 1).flatMap(({ id, rules }) => rules.map(rule => files[`${id}/${rule}`] ?? 0)).reduce((sum, cost) => sum + cost, 0));
-  const mean = costs.reduce((sum, cost) => sum + cost, 0) / costs.length;
-  expect(Math.max(...costs)).toBeLessThanOrEqual(1.25 * mean);
+  const shares = Array.from({ length: RERAIL_PACK_FILES }, (_, at) =>
+    rerailPackParts(at + 1).flatMap(({ id, rules }) => rules.flatMap(rule => files[`${id}/${rule}`] ?? [])));
+  const work = (costs: readonly number[]): number => costs.reduce((sum, cost) => sum + cost, 0);
+  // Heaviest first, each file was the lightest when it took its last and lightest rule. The same costs added in another
+  // order differ in their last digits.
+  const lightest = Math.min(...shares.map(work)) + 1e-6;
+  for (const share of shares) expect(work(share) - Math.min(...share)).toBeLessThanOrEqual(lightest);
 });
 
 it("estimates a rule by the tests in all its documents and its example pair, more for a Python rule", () => {

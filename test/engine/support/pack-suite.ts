@@ -66,6 +66,8 @@ export function rerailRuleCount(id: string): number {
  * Estimated work, in units of one `.test` case of a rule for another language than Python. The weights fit the time each
  * pack's part of a file took on CI's Linux and Windows runners. An example pair costs more than a case because each side
  * writes a repository and runs in a child process. `packRule` is what a pack's checks cost for each rule it lists.
+ * They only decide which file a rule runs in, and change no validation result: Python's is a measured CI cost, not a
+ * language branch in the sense of CONTEXT.md's Language Registry.
  */
 const COST = { other: { test: 1, examples: 2.5 }, python: { test: 3, examples: 12 }, packRule: 0.11 };
 
@@ -98,7 +100,7 @@ export interface PackPart {
  * The packs with `.rerail` rules, each with its rule ids, and the estimated work of each such rule that has any, by
  * `<pack>/<rule>`. A pack's first `.rerail` rule carries the pack's checks, so it is always listed.
  */
-export function packWork() {
+export function packWork(): { shared: Map<string, string[]>; files: Record<string, number> } {
   const files: Record<string, number> = {};
   const shared = new Map<string, string[]>();
   for (const id of packs) {
