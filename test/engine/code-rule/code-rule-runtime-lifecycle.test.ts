@@ -16,6 +16,7 @@ import { RerailRuntime, SqliteSessionReader, SqliteSessionStore } from "../../..
 /** The store of suspended sessions an engine service gives its runtimes, and what it keeps for one session. */
 type SuspendedSessions = NonNullable<ConstructorParameters<typeof RerailRuntime>[0]["suspendedSessions"]>;
 type SessionSuspension = Parameters<SuspendedSessions["keep"]>[0];
+import { inResultWindow } from "../../support/engine/edit-result.js";
 import { temporaryDirectories, testEmbedder } from "../../support/hook-events.js";
 import { type ReleasedInOrder, releasedInOrder } from "../../support/platform/released-in-order.js";
 import { testCodeRuleCatalog } from "../../support/repository-rules.js";
@@ -150,10 +151,10 @@ describe("source-scoped steers", () => {
         toolCallId: "write", toolName: "write", input: { path: "edited.py" }, effect: { kind: "edit", files: ["edited.py"] },
       });
       await writeFile(join(root, "edited.py"), "NEEDLE\n");
-      const editDeliveries = await runtime.ingest({
+      const editDeliveries = await inResultWindow(() => runtime.ingest({
         kind: "result", eventId: "result", sessionId: session.sessionId,
         toolCallId: "write", toolName: "write", output: "written",
-      });
+      }));
       await vi.waitFor(() => expect(audits.list({ sessionId: session.sessionId }).audits).toEqual(expect.arrayContaining([
         expect.objectContaining({ scope: "ai-output", status: "completed" }),
         expect.objectContaining({ scope: "repository", status: "running" }),
@@ -241,10 +242,10 @@ describe("source-scoped steers", () => {
       });
       await writeFile(join(root, "web", "new.py"), "NEEDLE\n");
       result = true;
-      const deliveries = await runtime.ingest({
+      const deliveries = await inResultWindow(() => runtime.ingest({
         kind: "result", eventId: "result", sessionId: session.sessionId,
         toolCallId: "write", toolName: "write", output: "written",
-      });
+      }));
       expect(deliveries).toEqual([expect.objectContaining({ content: expect.stringContaining("web/new.py") })]);
     } finally {
       for (const workspace of attachments.workspaces) workspace.release();
@@ -274,10 +275,10 @@ describe("source-scoped steers", () => {
       });
       await writeFile(join(root, "edited.py"), "NEEDLE\n");
       const deliveries = [
-        ...await runtime.ingest({
+        ...await inResultWindow(() => runtime.ingest({
           kind: "result", eventId: "result", sessionId: session.sessionId,
           toolCallId: "write", toolName: "write", output: "written",
-        }),
+        })),
         ...await runtime.ingest({ kind: "turn-end", eventId: "turn", sessionId: session.sessionId, text: "done" }),
       ];
       expect(deliveries).toEqual([expect.objectContaining({ content: expect.stringContaining("- `edited.py:1:1` — No needle [") })]);
@@ -323,9 +324,9 @@ describe("source-scoped steers", () => {
         effect: { kind: "command", command: "./run.sh", shell: "posix", background: false },
       });
       await run();
-      return await runtime.ingest({
+      return await inResultWindow(() => runtime.ingest({
         kind: "result", eventId: `${eventId}-result`, sessionId: ran.sessionId, toolCallId: eventId, toolName: "bash", output: "",
-      });
+      }));
     };
     const turnEnd = (sessionId: string, eventId: string) => runtime.ingest({ kind: "turn-end", eventId, sessionId, text: "done" });
     try {
@@ -376,10 +377,10 @@ describe("source-scoped steers", () => {
         toolCallId: "write", toolName: "write", input: { path: "edited.py" }, effect: { kind: "edit", files: ["edited.py"] },
       });
       await writeFile(join(root, "edited.py"), "NEEDLE\n");
-      expect(await runtime.ingest({
+      expect(await inResultWindow(() => runtime.ingest({
         kind: "result", eventId: "result", sessionId: session.sessionId,
         toolCallId: "write", toolName: "write", output: "written",
-      })).toEqual([expect.objectContaining({ content: expect.stringContaining("- `edited.py:1:1` — No needle [") })]);
+      }))).toEqual([expect.objectContaining({ content: expect.stringContaining("- `edited.py:1:1` — No needle [") })]);
       let ended = false;
       const turnEnd = runtime.ingest({ kind: "turn-end", eventId: "turn", sessionId: session.sessionId, text: "done" })
         .finally(() => { ended = true; });
@@ -1119,10 +1120,10 @@ describe("source-scoped steers", () => {
         toolCallId: "write", toolName: "write", input: { path: "edited.py" }, effect: { kind: "edit", files: ["edited.py"] },
       });
       await writeFile(join(root, "edited.py"), "NEEDLE\n");
-      expect(await runtime.ingest({
+      expect(await inResultWindow(() => runtime.ingest({
         kind: "result", eventId: "result", sessionId: session.sessionId,
         toolCallId: "write", toolName: "write", output: "written",
-      })).toEqual([expect.objectContaining({ content: expect.stringContaining("- `edited.py:1:1` — No needle [") })]);
+      }))).toEqual([expect.objectContaining({ content: expect.stringContaining("- `edited.py:1:1` — No needle [") })]);
       expect(audits.list({ sessionId: session.sessionId }).audits).toEqual(expect.arrayContaining([
         expect.objectContaining({ scope: "ai-output", status: "completed", paths: ["edited.py"] }),
       ]));
@@ -1338,7 +1339,7 @@ describe("source-scoped steers", () => {
         call: (toolCallId: string, toolName: string, input: unknown) =>
           runtime.ingest({ kind: "call", eventId: `call-${toolCallId}`, ...ids, toolCallId, toolName, input, effect: effectOf(toolName, input) }),
         result: (toolCallId: string, toolName: string) =>
-          runtime.ingest({ kind: "result", eventId: `result-${toolCallId}`, ...ids, toolCallId, toolName, output: "done" }),
+          inResultWindow(() => runtime.ingest({ kind: "result", eventId: `result-${toolCallId}`, ...ids, toolCallId, toolName, output: "done" })),
         write: (toolCallId: string, file: string) => test.call(toolCallId, "Write", { file_path: join(root, file), content: "NEEDLE\n" }),
         read: async (toolCallId: string, file: string) => [
           ...await test.call(toolCallId, "Read", { file_path: join(root, file) }), ...await test.result(toolCallId, "Read"),
@@ -1540,7 +1541,7 @@ describe("source-scoped steers", () => {
           signal === undefined ? {} : { signal },
         ),
         result: (toolCallId: string, toolName: string) =>
-          runtime.ingest({ kind: "result", eventId: `result-${toolCallId}`, ...ids, toolCallId, toolName, output: "done" }),
+          inResultWindow(() => runtime.ingest({ kind: "result", eventId: `result-${toolCallId}`, ...ids, toolCallId, toolName, output: "done" })),
         write: (toolCallId: string, file: string, content = "NEEDLE\n") => test.call(toolCallId, "Write", { file_path: join(root, file), content }),
         turnEnd: (eventId: string) => runtime.ingest({ kind: "turn-end", eventId, sessionId: session.sessionId, text: "done" }),
         /** The boundaries the session's history counts as answered before its code rules were running. */
