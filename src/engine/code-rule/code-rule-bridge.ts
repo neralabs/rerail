@@ -1170,9 +1170,13 @@ function leftToCommand(commandSince: number | undefined): LeftToCommand {
     && (current?.modifiedAt === undefined || commandSince <= current.modifiedAt);
 }
 
-/** `read`, a file changed again since a walk found it as `found`, stamped as the walk found it: what was written since was written later still. */
-function stampedAsFound(read: Source, found: Source): Source {
-  const { modifiedAt, observedAt } = found;
+/**
+ * `read`, a file changed again since a walk found it as `found`, stamped when it last changed, as its own times say:
+ * who wrote it is asked of that time, as a walk reading it now would ask, not of the time of the change the walk found.
+ */
+function stampedAsRead(read: Source, found: Source): Source {
+  const modifiedAt = read.stamp === undefined ? found.modifiedAt : stampTime(read.stamp);
+  const { observedAt } = found;
   return { ...read, ...(modifiedAt === undefined ? {} : { modifiedAt }), ...(observedAt === undefined ? {} : { observedAt }) };
 }
 
@@ -5460,7 +5464,7 @@ export class CodeRuleBridge {
     if (read.deleted === true) return "gone";
     if (read.readError !== undefined) return "unread";
     if (read.digest === after.digest) return read.text === undefined ? after : { ...after, text: read.text };
-    return stampedAsFound(read, after);
+    return stampedAsRead(read, after);
   }
 
   /** Whether the walk found `after` changed, or first saw it changed since the session opened, and kept no text of it. */
