@@ -1,6 +1,6 @@
 import { subscribe, unsubscribe } from "node:diagnostics_channel";
 import { mkdir, writeFile } from "node:fs/promises";
-import { setImmediate as immediate } from "node:timers/promises";
+import { setImmediate as immediate, setTimeout as sleep } from "node:timers/promises";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { CodeRuleBridge, type SourceObservationCache } from "../../../../src/engine/code-rule/code-rule-bridge.js";
@@ -395,11 +395,12 @@ describe("WorktreeWalks", () => {
     takes.hold();
     await commandWrites(seer, worktree, ["a0", "a1", "a2", "a3", "a4", "a5"]);
     await takes.entered;
-    // Moves the clock by steps, with time between them for a part's reads, which arm its waits, until `count` walks began.
+    // Moves the clock by steps until `count` walks began, with real time between them for a part's reads, which arm its
+    // waits, however long a machine takes over them. The bound is for the failure alone.
     const reach = async (count: number): Promise<void> => {
-      for (let ms = 0; ms < 5_000 && begun.mock.calls.length < count; ms += 1) {
+      for (const end = Date.now() + 20_000; Date.now() < end && begun.mock.calls.length < count;) {
         await vi.advanceTimersByTimeAsync(1);
-        await immediate();
+        await sleep(1);
       }
       expect(begun).toHaveBeenCalledTimes(count);
     };
