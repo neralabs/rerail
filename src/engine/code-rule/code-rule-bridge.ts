@@ -3838,7 +3838,7 @@ export class CodeRuleBridge {
       await this.#noteIgnoreRules([]);
       return responses;
     }
-    return await this.#enqueue(async () => await this.#finishEdit(discovery, toolCallId, failed, options));
+    return await this.#enqueue(() => withGitSearch(() => this.#finishEdit(discovery, toolCallId, failed, options)));
   }
 
   /** The queued part of `finish` for a call that edits files: its edits read against their preimages and audited. */
@@ -3858,7 +3858,7 @@ export class CodeRuleBridge {
       this.#rewindable.set(toolCallId, { revision: this.#revision + 1, preimages: pending.preimages, after, fromCapture: notFromCapture.size === 0 });
     }
     const writer = [this.#agent(pending.agentId)];
-    return [await withGitSearch(() => this.#auditEdits(discovery, edits, ["edit", "function"], uncaptured, undefined, { attribution: "writer", claimants: writer }))];
+    return [await this.#auditEdits(discovery, edits, ["edit", "function"], uncaptured, undefined, { attribution: "writer", claimants: writer })];
   }
 
   /**
