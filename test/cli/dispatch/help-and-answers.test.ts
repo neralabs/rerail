@@ -61,7 +61,12 @@ describe("rerail's command dispatch", () => {
     vi.stubEnv("RERAIL_EXPERIMENTAL_EVENT_STREAM", "0");
     vi.stubEnv("RERAIL_EXPERIMENTAL_ACTIVATION_PROFILES", "0");
     const run = rerail(args);
-    expect(run.stdout).toMatch(/^Usage:\n/u);
+    const command = `  rerail ${args.slice(0, -1).join(" ")}`;
+    const lines = usage().split("\n").filter(line => {
+      const direct = line.replace("  rerail [--profile <name>] ", "  rerail ");
+      return direct === command || direct.startsWith(`${command} `);
+    });
+    expect(run.stdout).toBe(`Usage:\n${lines.join("\n")}\n`);
     expect(run.stdout).toContain(expectedLine);
     expect(run.stderr).toBe("");
     expect(run.status).toBe(0);

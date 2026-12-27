@@ -45,7 +45,7 @@ describe("validatePack", () => {
       const directory = twoRules();
       const owner = await validatePart(directory, { checks: true, rules: [print] });
       const other = await validatePart(directory, { checks: false, rules: [ASSERT] });
-      expect([owner, other].flatMap(part => Object.keys(part.checks ?? {}))).toEqual(PACK_CHECKS.map(check => check.name));
+      expect([owner, other].flatMap(part => Object.keys(part.checks ?? {})).sort()).toEqual(PACK_CHECKS.map(check => check.name).sort());
       expect(other.rules).toEqual([{ id: ASSERT, document: `rules/${ASSERT}.rerail`, status: "failed", reason }]);
     });
 

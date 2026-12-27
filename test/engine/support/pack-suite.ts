@@ -11,7 +11,7 @@
  * rules took 13 minutes on CI's Windows runner, past its unit shard's 15 with the shard's set-up, and CI's shards split
  * by test file, and one file's cases run one after another. A single pack's such rules took longer than a unit job's
  * share of one worker. So those packs' `.rerail` rules are validated in `RERAIL_PACK_FILES` files of their own
- * (packs-rerail/share-<n>.test.ts), dealt to the files in turn (`rerailPackParts`), which the time-balanced shards
+ * (packs-rerail/share-<n>.test.ts), grouped by estimated work (`rerailPackParts`), which the time-balanced shards
  * place apart; every other pack is validated in packs.test.ts. `npx vitest run test/engine/catalog/packs -t "pack <id>"`
  * runs one pack's, wherever it is.
  */
@@ -23,6 +23,7 @@ import { z } from "zod";
 import { PACK_CHECKS, validatePack, validateRerailRules, type PackValidation } from "../../../conformance/pack-validation.js";
 import { compareDeterministicStrings } from "../../../src/engine/stable-json.js";
 import { fileShare } from "../../support/shards/file-share.js";
+import { assignShards } from "../../support/shards/shard-split.js";
 
 export const PACKS = fileURLToPath(new URL("../../../packs/", import.meta.url));
 export const TIMEOUT = 4_200_000;
@@ -94,27 +95,41 @@ export interface PackPart {
   readonly checks: boolean;
 }
 
-/**
- * The parts of the packs with rules written in `.rerail` that file `file` (1 to `RERAIL_PACK_FILES`) validates: every
- * such rule, the packs in id order and each pack's in pack.json order, dealt to the files in turn, the deal running on
- * from one pack to the next; a pack's checks and its other rules go with its first `.rerail` rule. Each file so holds
- * about one file's share of every large pack, whatever its rules cost, and a pack that grows spreads over the files.
- */
-export function rerailPackParts(file: number): PackPart[] {
-  const parts: PackPart[] = [];
-  let dealt = 0;
+/** Give the first .rerail rule the cost of the pack's checks. Only rules with work to place need a weight. */
+function packWork() {
+  const files: Record<string, number> = {};
+  const shared = new Map<string, string[]>();
   for (const id of packs) {
     const listed = listedRules(id);
-    const rerail = listed.filter(rule => rule.document.endsWith(".rerail")).map(rule => rule.id);
-    const own = rerail.filter((_, at) => (dealt + at) % RERAIL_PACK_FILES === file - 1);
-    if (own.length > 0) {
-      const checks = dealt % RERAIL_PACK_FILES === file - 1;
-      if (checks) own.push(...listed.filter(rule => !rule.document.endsWith(".rerail")).map(rule => rule.id));
-      parts.push({ id, rules: own, checks });
+    const rerail = listed.filter(rule => rule.document.endsWith(".rerail"));
+    if (rerail.length === 0) continue;
+    const other = listed.filter(rule => !rule.document.endsWith(".rerail"));
+    shared.set(id, [...rerail, ...other].map(rule => rule.id));
+    for (const [at, rule] of rerail.entries()) {
+      const cost = rerailRuleCost(id, rule) + (at === 0 ? PACK_CHECK_COST : 0);
+      if (cost > 0) files[`${id}/${rule.id}`] = cost;
     }
-    dealt += rerail.length;
+  }
+  return { shared, files };
+}
+
+/** Heaviest first, each to the lightest file. Keep JSON and rules without cases with the pack's checks. */
+function dealPackRules(): PackPart[][] {
+  const { shared, files } = packWork();
+  const assigned = assignShards(Object.keys(files), { files, firstShardExtraMs: 0 }, RERAIL_PACK_FILES);
+  const parts = Array.from({ length: RERAIL_PACK_FILES }, (): PackPart[] => []);
+  for (const [id, rules] of shared) {
+    const owner = assigned.get(`${id}/${rules[0]}`)!;
+    const groups = Map.groupBy(rules, rule => assigned.get(`${id}/${rule}`) ?? owner);
+    for (const [file, own] of groups) parts[file]!.push({ id, rules: own, checks: file === owner });
   }
   return parts;
+}
+
+/** Read the rule documents once per collection, even when a test asks for all the files (numbered from 1). */
+let shares: PackPart[][] | undefined;
+export function rerailPackParts(file: number): PackPart[] {
+  return (shares ??= dealPackRules())[file - 1] ?? [];
 }
 
 /** Each of `ids` validated whole: `describe("pack <id>")`, a test per check and per rule pack.json lists. */
