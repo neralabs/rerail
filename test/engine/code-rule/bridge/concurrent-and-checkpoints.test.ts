@@ -773,10 +773,10 @@ describe("CodeRuleBridge", () => {
     await bridge.begin("write-1", effectOf("write", { path: ["src/a.py"] }), { path: ["src/a.py"] });
     await writeFile(path, "x = 1\n");
     await bridge.finish("write-1");
-    await bridge.checkpoint("turn");
     const now = await mkdtemp(join(tmpdir(), "rerail-policy-now-"));
     directories.push(now);
     await awaitClockAfter(now);
+    await bridge.checkpoint("turn");
 
     await writeFile(path, "x = 2\n");
     heldFromReads(path);
