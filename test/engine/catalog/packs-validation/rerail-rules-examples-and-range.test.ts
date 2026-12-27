@@ -25,11 +25,15 @@ it("gives no pack file more than 125 percent of the mean estimated work", () => 
 
 it("estimates a rule by the tests in all its documents and its example pair, more for a Python rule", () => {
   const rule = ".language rr\n.test\n";
+  const python = ".language python\n.test\n";
   const cost = rerailRuleCost([rule], false);
+  expect(cost).toBeGreaterThan(0);
   expect(rerailRuleCost([rule, "  .test\n"], false)).toBe(2 * cost);
   expect(rerailRuleCost([`${rule}  .language python\n.end\n`], false)).toBe(cost);
-  expect(rerailRuleCost([rule], true)).toBeGreaterThan(cost);
-  expect(rerailRuleCost([".language python\n.test\n"], false)).toBeGreaterThan(cost);
+  const pair = rerailRuleCost([rule], true) - cost;
+  expect(pair).toBeGreaterThan(0);
+  expect(rerailRuleCost([python], false)).toBeGreaterThan(cost);
+  expect(rerailRuleCost([python], true) - rerailRuleCost([python], false)).toBeGreaterThan(pair);
 });
 
 describe("validatePack", () => {
