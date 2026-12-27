@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { AdapterDelivery, AdapterEvent, NativeBinding } from "../../../src/engine/index.js";
 import { RerailRuntime } from "../../../src/runtime/index.js";
+import { inResultWindow } from "../../support/engine/edit-result.js";
 import { sessionDatabaseQuery, temporaryDirectories, testEmbedder } from "../../support/hook-events.js";
 import { installPackDirectory } from "../../support/installed-packs.js";
 import { setUpTestRepository } from "../../support/repository-rules.js";
@@ -189,7 +190,7 @@ describe("a session's first edit in a repository after the daemon restarts", () 
 
       released.resolve();
       await editCall;
-      expect(ruleIds(await edit.result())).toContain("rcsibling-needle");
+      expect(ruleIds(await inResultWindow(edit.result))).toContain("rcsibling-needle");
       expect(compiles.onThread).toBe(0);
     } finally {
       compiles.hold = undefined;
@@ -203,7 +204,7 @@ describe("a session's first edit in a repository after the daemon restarts", () 
     try {
       const edit = daemon.call(runtime, first, join(daemon.sibling, "api", "x.py"), "NEEDLE = 1\n");
       await edit.call();
-      const result = await edit.result();
+      const result = await inResultWindow(edit.result);
       expect(ruleIds(result), `${JSON.stringify(result)} ${daemon.checks()}`).toContain("rcsibling-needle");
     } finally {
       await runtime.dispose();
@@ -226,7 +227,8 @@ describe("a session's first edit in a repository after the daemon restarts", () 
       const edit = daemon.call(runtime, first, join(daemon.sibling, "api", "x.py"), "NEEDLE = 1\n");
       await edit.call();
       expect({ onThread: compiles.onThread, offThread: compiles.offThread }).toEqual({ onThread: 0, offThread: 0 });
-      expect(ruleIds(await edit.result())).toContain("rcsibling-needle");
+      expect(ruleIds(await inResultWindow(edit.result))).toContain("rcsibling-needle");
+      expect({ onThread: compiles.onThread, offThread: compiles.offThread }).toEqual({ onThread: 0, offThread: 0 });
     } finally {
       await runtime.dispose();
     }
@@ -250,7 +252,7 @@ describe("a session's first edit in a repository after the daemon restarts", () 
         const edit = daemon.call(runtime, first, join(daemon.sibling, "api", "x.py"), "NEEDLE = 1\n");
         await edit.call();
         expect(compiles.offThreadIds).toContain(`${pack}-needle`);
-        const result = await edit.result();
+        const result = await inResultWindow(edit.result);
         const rules = result.flatMap(delivery => delivery.rules ?? []);
         expect(rules, `${JSON.stringify(result)} ${daemon.checks()}`)
           .toContainEqual(expect.objectContaining({ id: `${pack}-needle`, title: "No NEEDLE in the sibling, still" }));
@@ -269,7 +271,7 @@ describe("a session's first edit in a repository after the daemon restarts", () 
       compiles.onThread = 0;
       const edit = daemon.call(runtime, first, join(daemon.sibling, "api", "x.py"), "NEEDLE = 1\n");
       await edit.call();
-      const result = await edit.result();
+      const result = await inResultWindow(edit.result);
       expect(ruleIds(result), `${JSON.stringify(result)} ${daemon.checks()}`).toContain("rcolder-needle");
       expect(compiles.onThread).toBeGreaterThan(0);
     } finally {
@@ -306,8 +308,11 @@ describe("a session's first edit in a started repository kept inside its folder"
       await runtime.ingest({ kind: "call", eventId: "w-call", sessionId: session.sessionId, session, toolCallId: "w", toolName: "Write", input, effect: effectOf("Write", input) });
       expect({ onThread: compiles.onThread, offThread: compiles.offThread }).toEqual({ onThread: 0, offThread: 0 });
       await writeFile(path, input.content);
-      const result = await runtime.ingest({ kind: "result", eventId: "w-result", sessionId: session.sessionId, session, toolCallId: "w", toolName: "Write", output: "ok" });
+      const result = await inResultWindow(() => runtime.ingest({
+        kind: "result", eventId: "w-result", sessionId: session.sessionId, session, toolCallId: "w", toolName: "Write", output: "ok",
+      }));
       expect(ruleIds(result)).toContain("rcnested-needle");
+      expect({ onThread: compiles.onThread, offThread: compiles.offThread }).toEqual({ onThread: 0, offThread: 0 });
     } finally {
       await runtime.dispose();
     }
@@ -405,13 +410,15 @@ describe("a tool call while rules are built ahead", () => {
       await runtime.codeRulesOpened(edits.sessionId);
       expect(compiles.offThreadIds).not.toContain("rcjbehind-needle");
 
+      compiles.onThread = 0;
       const edit = write(runtime, edits, join(setup.sibling, "api", "x.py"), "NEEDLE = 1\n");
       let answered = false;
       const call = edit.call().finally(() => { answered = true; });
       await vi.waitFor(() => expect(answered).toBe(true), { timeout: 10_000, interval: 10 });
       await call;
       expect(compiles.holding).toBe(1);
-      expect(ruleIds(await edit.result())).toContain("rcjbehind-needle");
+      expect(ruleIds(await inResultWindow(edit.result))).toContain("rcjbehind-needle");
+      expect(compiles.onThread).toBe(0);
     } finally {
       released.resolve();
       compiles.hold = undefined;

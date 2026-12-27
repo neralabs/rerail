@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ingestEngineEvent, startEngineService } from "../src/runtime/index.js";
 import type { AdapterDelivery } from "../src/engine/index.js";
 import { runShowMeCommand, SHOW_ME_FILE, SHOW_ME_FIXED, SHOW_ME_MESSAGE, SHOW_ME_RULE_ID, SHOW_ME_VIOLATING } from "../src/cli/index.js";
+import { inResultWindow } from "../test/support/engine/edit-result.js";
 import { setUpTestRepository } from "../test/support/repository-rules.js";
 import { awaitCodeRulesOpen } from "./support/code-rules-open.js";
 import { escapeRegExp } from "./support/steer-text.js";
@@ -48,7 +49,7 @@ describe("/rerail-show-me in a running session", () => {
         effect: { kind: "edit", files: [SHOW_ME_FILE] },
       });
       await writeFile(file, content);
-      return [...await ingestEngineEvent(engine, { kind: "result", eventId: `result:${toolCallId}`, toolCallId, sessionId, toolName: "write", output: { ok: true } })];
+      return [...await inResultWindow(() => ingestEngineEvent(engine, { kind: "result", eventId: `result:${toolCallId}`, toolCallId, sessionId, toolName: "write", output: { ok: true } }))];
     };
     // A turn's end settles every pending check, so what it returns is all the turn still had to say.
     const endTurn = async (): Promise<readonly AdapterDelivery[]> =>
