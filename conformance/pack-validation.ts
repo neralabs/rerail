@@ -109,9 +109,8 @@ export interface ValidatePackOptions {
   coreVersion?: string;
   /**
    * The pack.json rules written in `.rerail` whose own part of checks 2 and 3 runs (their suppression proof, their
-   * examples and their `.test` blocks), by id. Default: every one. Each such rule takes seconds, so the pack tests
-   * validate a large pack's rules in several files, which CI's shards run side by side, and each file names its own;
-   * every other check runs whole, and a rule this leaves out passes those two checks unread.
+   * examples and their `.test` blocks), by id. Default: every one. Every other check runs whole, and a rule this
+   * leaves out passes those two checks unread.
    */
   rerailRules?: ReadonlySet<string>;
 }
@@ -1637,7 +1636,7 @@ function ruleResults({ pack, compiled }: ReadPack, ruleFailures: ReadonlyMap<str
 /**
  * Only the named `.rerail` rules' part of checks 2 and 3. The engine reads their documents and parts, and proof
  * needs the upstream tool for suppression comments. Neither needs check 4 to compile and score the pack's ports.
- * The file that asserts the pack checks calls validatePack instead. Only that call gives a verdict on the pack.
+ * Only validatePack gives a verdict on the pack.
  */
 export async function validateRerailRules(directory: string, ids: ReadonlySet<string>): Promise<Pick<PackValidation, "rules">> {
   const failures = new Map<string, string[]>();

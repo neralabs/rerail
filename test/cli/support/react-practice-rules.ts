@@ -25,7 +25,7 @@ const readJson = (path: string): unknown => JSON.parse(readFileSync(path, "utf8"
 
 export const { own } = z.looseObject({ own: z.array(z.string()) }).parse(readJson(repositoryPath("packs", "react", "conformance.json")));
 
-/** The rules the file at `url` (its `import.meta.url`) runs: those whose place in `own` leaves its share less one over the files. */
+/** The rules file `n`, the one at `url` (its `import.meta.url`), runs: those of `own` at an index `i` with `i % REACT_PRACTICE_FILES === n - 1`. */
 export function reactPracticeShare(url: string): string[] {
   const n = fileShare(url, REACT_PRACTICE_FILES, reactPracticeFileName);
   return own.filter((_, at) => at % REACT_PRACTICE_FILES === n - 1);
