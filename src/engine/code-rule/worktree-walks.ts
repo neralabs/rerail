@@ -32,16 +32,16 @@ import { SharedTreeWatch, WorktreeNotices, type WorktreeRead } from "./worktree-
 /**
  * The least time between two walks of the other worktrees that answer one session's asks, which take time per worktree
  * and nothing waits for; after a walk that took longer than this, the session waits as long as it took. So no session
- * keeps walks going more than half the time, as when each session walked them on its own, and one session's walk never
- * holds back another's. A look in parts (`TextRoom`) counts as one walk: each part reads on after `#taken`, and
- * the gap follows the last part, at least as long as the whole look.
+ * keeps walks going more than half the time, as when each session walked them on its own. A look in parts (`TextRoom`)
+ * counts as one walk: each part reads on after `#taken`, and the gap follows the last part, at least as long as the
+ * whole look. Only there does one session hold back another's walk, for `TAKE_LIMIT_MS` a part at most.
  */
 export const WORKTREE_WALK_GAP_MS = 5_000;
 
 /**
  * The most bytes of text one walk keeps at once (`TextRoom`), over every worktree it reads. A walk keeps the text of each
  * file a session may take as an edit until every session has taken it, and sessions take every file of a worktree a
- * command added and committed in: 11,000 files of 40 KB held 450 MB of text at once.
+ * command added and committed in (#1914).
  */
 const WALK_TEXT_BYTES = 64 * 1024 * 1024;
 
@@ -53,10 +53,17 @@ const WALK_TEXT_BYTES = 64 * 1024 * 1024;
 const TAKE_WAIT_MS = 1_000;
 
 /**
+ * How long the next part waits for each session's take in all, its own work included (`#taken`): well past what the
+ * reads, Git checks and audits of a full room take, so only a take that is stuck reaches it. Its session then keeps the
+ * part, and the other sessions' walks go on.
+ */
+const TAKE_LIMIT_MS = 30_000;
+
+/**
  * The room one walk has for the text it keeps (`WALK_TEXT_BYTES`), shared by its reads of every worktree. A read takes
  * room for a file before it reads one whose text it may keep, and gives back what it did not keep; a file that does not
- * fit is left to the next walk. It starts without a gap once each session this walk was for has taken it or spent
- * `TAKE_WAIT_MS` queued behind other calls. The first file always fits, so each walk reads on.
+ * fit is left to the next walk. It starts without a gap once each session this walk was for has taken it, spent
+ * `TAKE_WAIT_MS` queued behind other calls or reached `TAKE_LIMIT_MS`. The first file always fits, so each walk reads on.
  */
 export class TextRoom {
   readonly #bytes: number;
@@ -759,6 +766,8 @@ export class WorktreeWalks {
   readonly #textBytes: number;
   /** The time each session's take may spend queued before the next part reads on (`TAKE_WAIT_MS`). */
   readonly #takeWaitMs: number;
+  /** The time each session's take may last in all before the next part reads on (`TAKE_LIMIT_MS`). */
+  readonly #takeLimitMs: number;
   /** Every session watching, in the order they started: a worktree is read through the first that watches it. */
   readonly #watching: Watching[] = [];
   readonly #kept = new Map<string, Kept>();
@@ -797,7 +806,8 @@ export class WorktreeWalks {
    * first session starts watching, and `false` as the last stops. `sessionWatch`: a watch of a session folder through
    * the engine watch the notices come from, none by default (`sessionWatch()`). `textBytes`: the most text one walk keeps
    * at once, `WALK_TEXT_BYTES` by default. `takeWaitMs`: how long the next part waits for each session's take behind
-   * other calls, `TAKE_WAIT_MS` by default.
+   * other calls, `TAKE_WAIT_MS` by default. `takeLimitMs`: how long it waits for the take in all, `TAKE_LIMIT_MS` by
+   * default.
    */
   constructor(options: {
     gapMs?: number;
@@ -808,6 +818,7 @@ export class WorktreeWalks {
     sessionWatch?: () => TreeWatch | undefined;
     textBytes?: number;
     takeWaitMs?: number;
+    takeLimitMs?: number;
   } = {}) {
     this.#gapMs = options.gapMs ?? WORKTREE_WALK_GAP_MS;
     this.#fullWalkMs = options.fullWalkMs ?? WORKTREE_FULL_WALK_MS;
@@ -815,6 +826,7 @@ export class WorktreeWalks {
     this.#looks = options.looks ?? new WorktreeLooks();
     this.#textBytes = options.textBytes ?? WALK_TEXT_BYTES;
     this.#takeWaitMs = options.takeWaitMs ?? TAKE_WAIT_MS;
+    this.#takeLimitMs = options.takeLimitMs ?? TAKE_LIMIT_MS;
     this.#onWatching = options.onWatching;
     this.#sessionWatch = options.sessionWatch;
   }
@@ -1083,18 +1095,22 @@ export class WorktreeWalks {
   }
 
   /**
-   * Wait out the take's own work. Only time queued behind another caller counts against this part's wait, across
-   * all the shares the take hands out. If a hook still holds the lane, read on and leave the session its parts in
-   * order (`#deliver`). A take that returns without reading, as a session closes, ends the wait at once.
+   * Wait out the take's own work, up to `TAKE_LIMIT_MS`. Only time queued behind another caller counts against this
+   * part's shorter wait, across all the shares the take hands out. If a hook still holds the lane, or the take is stuck,
+   * read on and leave the session its parts in order (`#deliver`). A take that returns without reading, as a session
+   * closes, ends the wait at once.
    */
   async #taken(watching: Watching): Promise<void> {
     const { taking, ahead } = watching;
     if (taking === undefined) return;
     const expired = Promise.withResolvers<void>();
+    const limit = setTimeout(expired.resolve, this.#takeLimitMs);
+    limit.unref?.();
     let left = this.#takeWaitMs;
     watching.countWait = previous => {
       const start = pacingNow();
-      const timer = setTimeout(expired.resolve, Math.ceil(left)).unref();
+      const timer = setTimeout(expired.resolve, Math.ceil(left));
+      timer.unref?.();
       void previous.then(() => {
         clearTimeout(timer);
         left -= pacingNow() - start;
@@ -1103,6 +1119,7 @@ export class WorktreeWalks {
     };
     if (ahead !== undefined) watching.countWait(ahead);
     await Promise.race([taking, expired.promise]);
+    clearTimeout(limit);
     watching.countWait = undefined;
   }
 

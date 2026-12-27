@@ -27,7 +27,7 @@ const TWO_BRANCH_FILE_BYTES = 23;
 const COMMAND_FILES = ["h0.py", "h1.py", "h2.py", "h3.py", "h4.py", "h5.py"];
 /** Files of the same size another writer leaves in the worktree's `src/` before the command (`CommandLook.others`). */
 const OTHER_FILES = ["g0.py", "g1.py", "g2.py", "g3.py", "g4.py", "g5.py"];
-/** A queue wait past the file's `testTimeout`, so the next part has to wait for every take. */
+/** A wait past the file's `testTimeout`, so the next part has to wait for every take. */
 const UNREACHED_WAIT_MS = 600_000;
 /** Files under `src/` a command rewrites with the text they had: more than `UNCHANGED_ROOM` holds. */
 const UNCHANGED_FILES = Array.from({ length: 40 }, (_, index) => `u${index}.py`);
@@ -254,27 +254,23 @@ describe("WorktreeWalks", () => {
   });
 
   // A read gives its room back when it kept no text, so a walk that keeps none reads a worktree whole though its room is
-  // too small for all the files it reads. The second session's takes are held and the walks wait for every take, so a
-  // walk that left a file to the next would not end, and the next part would not read that file. The first walk reads
-  // files older than both sessions; a later one reads the files a command rewrote with the text they had.
+  // too small for all the files it reads: no file is refused room. The first walk reads files older than the session,
+  // which take none; a later one reads the files a command rewrote with the text they had, and each takes room first.
   it("reads a worktree whole in each walk that keeps no text, with room for fewer files than it reads", async () => {
-    const { main, checkouts, worktrees: [worktree, other] } = await repository(["w", "v"]);
+    const { main, checkouts, worktrees: [worktree] } = await repository(["w"]);
     const files = [...TWO_BRANCH_FILES, ...UNCHANGED_FILES].map(name => join(worktree!, "src", name));
     await writeSame(files);
-    const walks = new WorktreeWalks({ gapMs: 0, textBytes: UNCHANGED_ROOM, takeWaitMs: UNREACHED_WAIT_MS });
-    const takes = heldTakes(walks);
-    const first = await session(main, checkouts, walks, { works: [main] });
-    const second = await session(other!, checkouts, takes.walks, { works: [other!] });
-    takes.hold();
-    await shell(second.bridge, "shell-1", () => undefined, worktree);
-    await shell(first.bridge, "shell-2", () => undefined, worktree);
-    await turn(first);
+    const fits = vi.spyOn(TextRoom.prototype, "take");
+    const seer = await session(main, checkouts, new WorktreeWalks({ gapMs: 0, textBytes: UNCHANGED_ROOM }), { works: [main] });
+    await shell(seer.bridge, "shell-1", () => undefined, worktree);
+    await turn(seer);
     const firstSight = files.map(file => reads.get(file));
-    await shell(first.bridge, "shell-3", async () => await writeSame(files.slice(TWO_BRANCH_FILES.length)), worktree);
-    // A walk that left a file waits for the held take past the case's time-out, the file unread.
-    await turn(first);
-    expect({ firstSight, reads: files.map(file => reads.get(file)), audits: audited(first) })
-      .toEqual({ firstSight: files.map(() => 1), reads: files.map((_, index) => index < TWO_BRANCH_FILES.length ? 1 : 2), audits: [] });
+    await shell(seer.bridge, "shell-2", async () => await writeSame(files.slice(TWO_BRANCH_FILES.length)), worktree);
+    await turn(seer);
+    expect({ firstSight, fits: fits.mock.results.map(({ value }) => value as boolean) })
+      .toEqual({ firstSight: files.map(() => 1), fits: UNCHANGED_FILES.map(() => true) });
+    expect({ reads: files.map(file => reads.get(file)), audits: audited(seer) })
+      .toEqual({ reads: files.map((_, index) => index < TWO_BRANCH_FILES.length ? 1 : 2), audits: [] });
   });
 
   // A read takes room before it reads a file whose text it may keep, and gives back what it kept no text in, as for a
@@ -303,11 +299,11 @@ describe("WorktreeWalks", () => {
       await turn(first);
       await walks.idle();
     };
-    // The hook stays held until both looks have finished: a look that waits for it runs into the case's time-out.
-    await look();
+    // The hook stays held until both looks have finished. A bound for the failure alone: a look that waits for it ends here.
+    expect(await within(look(), 40_000)).toBe(true);
     for (const [index, path] of theirs.entries()) await writeFile(path, twoBranchText(`b${index}`, 1));
     await awaitClockAfter(theirs.at(-1)!);
-    await look();
+    expect(await within(look(), 40_000)).toBe(true);
     const beforeRelease = judged(first);
     await finishWrite();
     await turn(second);
@@ -352,6 +348,26 @@ describe("WorktreeWalks", () => {
     await watch.settled();
     expect({ read: paths.map(path => reads.get(path)), held: held.most() })
       .toEqual({ read: [1, 1, 1], held: files * TWO_BRANCH_FILE_BYTES });
+  });
+
+  // The take's own work never ends. It holds the next part for the take's 30 ms and no longer, and the session takes both
+  // parts once it can.
+  it("reads on past a take that is stuck once its time is over, and keeps the parts for that session", async () => {
+    const { walks, watch, watcher, seer, worktree, takes } = await pacedLook({ takeLimitMs: 30 });
+    const begun = vi.spyOn(watcher, "start");
+    takes.hold();
+    const paths = await commandWrites(seer, worktree, ["a0", "a1", "a2"]);
+    await takes.entered;
+    await vi.advanceTimersByTimeAsync(29);
+    expect(begun).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(begun).toHaveBeenCalledTimes(2);
+    await walks.idle();
+    takes.release();
+    await watch.settled();
+    expect({ read: paths.map(path => reads.get(path)), judged: judged(seer) }).toEqual({
+      read: [1, 1, 1], judged: ["a0", "a1", "a2"].map(name => `../w/src/${name}.py writer ${twoBranchText(name, 0)}`),
+    });
   });
 
   // Three 10 ms parts run without a gap. The next look waits the whole 30 ms from the end of the third part.
@@ -1036,7 +1052,7 @@ async function afterSwitch({ writer, run }: AfterSwitch, chosen?: string) {
   git(main, "switch", "--quiet", "-");
   git(main, "worktree", "add", "--quiet", "-b", "w", worktree);
   checkouts.push(worktree);
-  const walks = new WorktreeWalks({ gapMs: 0, takeWaitMs: UNREACHED_WAIT_MS, ...(chosen === undefined ? { textBytes: 2 * TWO_BRANCH_FILE_BYTES } : {}) });
+  const walks = new WorktreeWalks({ gapMs: 0, takeWaitMs: UNREACHED_WAIT_MS, takeLimitMs: UNREACHED_WAIT_MS, ...(chosen === undefined ? { textBytes: 2 * TWO_BRANCH_FILE_BYTES } : {}) });
   const takes = heldTakes(walks);
   const seer = await session(main, checkouts, takes.walks);
   const read = (file: string): boolean => reads.has(join(worktree, "src", file));
@@ -1230,11 +1246,11 @@ function heldTakes(walks: WorktreeWalks): { walks: WorktreeWalks; hold: () => vo
 }
 
 /** A session past its first walk and gap. Only the walks' pacing clock and timers advance by hand, not file stamps. */
-async function pacedLook() {
+async function pacedLook(options: { readonly takeLimitMs?: number } = {}) {
   const { main, checkouts, worktrees } = await repository(["w"]);
   const worktree = worktrees[0]!;
   vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
-  const walks = new WorktreeWalks({ gapMs: 5, textBytes: 2 * TWO_BRANCH_FILE_BYTES, takeWaitMs: 10 });
+  const walks = new WorktreeWalks({ gapMs: 5, textBytes: 2 * TWO_BRANCH_FILE_BYTES, takeWaitMs: 10, ...options });
   const watching = vi.spyOn(walks, "watch");
   const held = heldTexts(walks);
   const takes = heldTakes(held.walks);
