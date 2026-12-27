@@ -105,7 +105,10 @@ export interface RunningCall {
 
 /** What one agent does: a session's own agent, or one of its subagents. */
 export interface SceneAgent {
-  /** A Write tool call naming `path`; `cwd`, the folder the hook names (the agent's folder by default). */
+  /**
+   * A Write naming `path` from `cwd`, the agent's folder by default. Its result can precede the steer.
+   * For attribution, read this answer and the writer's `turnEnd()` or the subagent's `stop()`.
+   */
   write(path: string, text: string, options?: { cwd?: string; failed?: boolean }): Promise<Answer>;
   /** A Write tool call that writes and is not ended: `end` is its result; a turn's end before it interrupts it. */
   beginWrite(path: string, text: string, options?: { cwd?: string }): Promise<RunningCall>;
