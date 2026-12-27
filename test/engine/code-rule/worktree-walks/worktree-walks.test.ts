@@ -672,20 +672,43 @@ describe("WorktreeWalks", () => {
 
   it("asks who wrote a file that changed again after the walk it takes found its command's write, at the file's last change", async () => {
     const { checkouts, worktrees } = await repository();
-    const { first, second, path, release } = await heldTake(checkouts, worktrees, false);
-    // Another writer adds to `a.py` after the first session's command ended, before the first session reads it.
+    const { first, second, path, release } = await heldTake(checkouts, worktrees, "command");
+    // Another writer adds to `a.py` after the first session's command ended. A command of the second session in `w3`
+    // begins after that, and the first session reads `a.py` again while it runs: a time taken as it reads would name
+    // that command.
     const tick = join(dirname(worktrees[2]!), "tick");
     await writeFile(tick, "");
     await awaitClockAfter(tick);
     await writeFile(path, "old\nmine\nmore\n");
-    release();
-    await first.bridge.settleWorktreeWalk();
+    await awaitClockAfter(path);
+    await commanded([second], worktrees[2]!, async () => {
+      release();
+      await first.bridge.settleWorktreeWalk();
+    });
     await turn(second);
     await first.bridge.settleWorktreeWalk();
-    // A walk reading `a.py` now finds it written after the command: no session claims the change.
-    expect(first.auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.edits, batch.attributed?.attribution])).toEqual([
+    // `a.py` last changed between the two commands: no session claims the change.
+    expect(attributions(first)).toEqual([
       [[{ path: "../w3/src/g.py", language: "python", generatedText: "g = 1\n" }], "unattributed"],
       [[{ path: "../w3/src/a.py", language: "python", previousText: "old\n", generatedText: "old\nmine\nmore\n" }], "unattributed"],
+    ]);
+  });
+
+  it("asks who wrote a file its command rewrote after the walk it takes found another writer's change, at the file's last change", async () => {
+    const { checkouts, worktrees } = await repository();
+    const { first, second, path, release } = await heldTake(checkouts, worktrees, "other");
+    // The first session's next command adds to `a.py`, and the first session reads it again while that command runs.
+    await commanded([first], worktrees[2]!, async () => {
+      await writeFile(path, "old\nmine\nmore\n");
+      release();
+      await first.bridge.settleWorktreeWalk();
+    });
+    await turn(second);
+    await first.bridge.settleWorktreeWalk();
+    // The command wrote `a.py` last: the change is the first session's, though the walk it took found another writer's.
+    expect(attributions(first)).toEqual([
+      [[{ path: "../w3/src/g.py", language: "python", generatedText: "g = 1\n" }], "unattributed"],
+      [[{ path: "../w3/src/a.py", language: "python", previousText: "old\n", generatedText: "old\nmine\nmore\n" }], "writer"],
     ]);
   });
 
@@ -709,16 +732,21 @@ describe("WorktreeWalks", () => {
  * Opens `first` in `w1` and `second` in `w2` of `repository()`'s `worktrees`, then holds `first`'s take of the walk
  * that finds `g.py` written in `w3`, on its audit of it; then one walk sees `a.py` there change and the next sees
  * nothing new, so `first`, still taking the first, takes only the last, which keeps no text of `a.py`. `release` lets
- * the take go on. With `declared`, a program declares that `first` wrote every file of `w3` (`declaring`), so each
- * change there is its own whenever made, as no call of a session held on its lane could make it; without, a command of
- * `first` in `w3` writes `a.py` and ends, and the walk reads it while the command runs. `second` works in `main`
- * beside it, not in `w3`: it writes there from calls in its own folder, which claim nothing, and its walks of `main`
- * are the ones `first` takes.
+ * the take go on. `found` says who wrote the change of `a.py` the walk finds. With `declared`, a program declares that
+ * `first` wrote every file of `w3` (`declaring`), so each change there is its own whenever made, as no call of a session
+ * held on its lane could make it; with `command`, a command of `first` in `w3` writes `a.py` and ends, and the walk
+ * reads it while the command runs; with `other`, a call of `second` writes it, which claims nothing. `second` works in
+ * `main` beside it, not in `w3`: it writes there from calls in its own folder, which claim nothing, and its walks of
+ * `main` are the ones `first` takes.
  */
-async function heldTake(checkouts: readonly string[], worktrees: readonly string[], declared = true): Promise<{ first: Session; second: Session; path: string; release: () => void }> {
+async function heldTake(
+  checkouts: readonly string[],
+  worktrees: readonly string[],
+  found: "declared" | "command" | "other" = "declared",
+): Promise<{ first: Session; second: Session; path: string; release: () => void }> {
   const w3 = worktrees[2]!;
   const walks = new WorktreeWalks({ gapMs: 0 });
-  const first = await session(worktrees[0]!, checkouts, walks, declared ? declaring(w3) : {});
+  const first = await session(worktrees[0]!, checkouts, walks, found === "declared" ? declaring(w3) : {});
   const second = await session(worktrees[1]!, checkouts, walks, { works: [checkouts[0]!, worktrees[1]!] });
   const entered = Promise.withResolvers<void>();
   const held = Promise.withResolvers<void>();
@@ -734,13 +762,18 @@ async function heldTake(checkouts: readonly string[], worktrees: readonly string
   await entered.promise;
   const path = join(w3, "src", "a.py");
   const walked = async (): Promise<void> => {
-    await shell(second.bridge, "shell-2", () => declared ? writeFile(path, "old\nmine\n") : undefined);
+    await shell(second.bridge, "shell-2", () => found === "command" ? undefined : writeFile(path, "old\nmine\n"));
     await second.bridge.settleWorktreeWalk();
   };
-  if (declared) await walked();
-  else await commanded([first], w3, async () => { await writeFile(path, "old\nmine\n"); await walked(); });
+  if (found === "command") await commanded([first], w3, async () => { await writeFile(path, "old\nmine\n"); await walked(); });
+  else await walked();
   await turn(second);
   return { first, second, path, release: held.resolve };
+}
+
+/** The edits of each audit `seer` had, with who the audit put them to. */
+function attributions(seer: Session): unknown[] {
+  return seer.auditGeneratedEdits.mock.calls.map(([, batch]) => [batch.edits, batch.attributed?.attribution]);
 }
 
 describe("a walk's take on the session's lane", () => {
