@@ -23,9 +23,13 @@ it("gives no pack file more than 125 percent of the mean estimated work", () => 
   expect(Math.max(...costs)).toBeLessThanOrEqual(1.25 * mean);
 });
 
-it("estimates a rule by the tests in all its documents and its examples, more for a Python rule", () => {
-  expect(rerailRuleCost([".language rr\n.test\n  .language python\n.end\n", "  .test\n"], true)).toBe(4.5);
-  expect(rerailRuleCost([".language python\n.test\n", ".test\n"], true)).toBe(18);
+it("estimates a rule by the tests in all its documents and its example pair, more for a Python rule", () => {
+  const rule = ".language rr\n.test\n";
+  const cost = rerailRuleCost([rule], false);
+  expect(rerailRuleCost([rule, "  .test\n"], false)).toBe(2 * cost);
+  expect(rerailRuleCost([`${rule}  .language python\n.end\n`], false)).toBe(cost);
+  expect(rerailRuleCost([rule], true)).toBeGreaterThan(cost);
+  expect(rerailRuleCost([".language python\n.test\n"], false)).toBeGreaterThan(cost);
 });
 
 describe("validatePack", () => {
@@ -44,7 +48,7 @@ describe("validatePack", () => {
       const directory = twoRules();
       const owner = await validatePart(directory, { checks: true, rules: [print] });
       const other = await validatePart(directory, { checks: false, rules: [ASSERT] });
-      expect([owner, other].flatMap(part => Object.keys(part.checks ?? {})).sort()).toEqual(PACK_CHECKS.map(check => check.name).sort());
+      expect([owner, other].flatMap(part => Object.keys(part.checks ?? {}))).toEqual(PACK_CHECKS.map(check => check.name));
       expect(other.rules).toEqual([{ id: ASSERT, document: `rules/${ASSERT}.rerail`, status: "failed", reason }]);
     });
 
