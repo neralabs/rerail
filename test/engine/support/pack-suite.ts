@@ -96,7 +96,7 @@ export interface PackPart {
 
 /**
  * The packs with `.rerail` rules, each with its rule ids, and the estimated work of each such rule that has any, by
- * `<pack>/<rule>`. A pack's first `.rerail` rule carries the pack's checks.
+ * `<pack>/<rule>`. A pack's first `.rerail` rule carries the pack's checks, so it is always listed.
  */
 export function packWork() {
   const files: Record<string, number> = {};
@@ -110,13 +110,13 @@ export function packWork() {
     for (const [at, rule] of rerail.entries()) {
       const documents = [rule.document, ...(rule.parts ?? [])].map(document => ruleText(id, document));
       const cost = rerailRuleCost(documents, rule.examples !== undefined) + (at === 0 ? listed.length * COST.packRule : 0);
-      if (cost > 0) files[`${id}/${rule.id}`] = cost;
+      if (cost > 0 || at === 0) files[`${id}/${rule.id}`] = cost;
     }
   }
   return { shared, files };
 }
 
-/** Heaviest first, each to the lightest file. Keep JSON and rules without cases with the pack's checks. */
+/** Heaviest first, each to the lightest file. Keep JSON rules, and those with neither tests nor examples, with the pack's checks. */
 function dealPackRules(): PackPart[][] {
   const { shared, files } = packWork();
   const assigned = assignShards(Object.keys(files), { files, firstShardExtraMs: 0 }, RERAIL_PACK_FILES);

@@ -812,7 +812,7 @@ A `.rerail` rule can take seconds to validate. `test/engine/support/pack-suite.t
 `.test` blocks in its documents and its example pair, both dearer for a rule that names Python, and a pack's eight
 checks from the number of rules it lists; its first `.rerail` rule carries them. The weights fit the times of CI's
 runners. Starting with the heaviest rule, the suite gives each rule to the lightest of the sixteen files in
-`test/engine/catalog/packs-rerail/`. Rules with no cases stay with the pack's first `.rerail` rule.
+`test/engine/catalog/packs-rerail/`. Rules with neither tests nor examples stay with the pack's first `.rerail` rule.
 
 That file runs the pack's checks and tests its JSON rules. It passes its own `.rerail` rule IDs as `rerailRules` to
 `validatePack`. The other files call `validateRerailRules` for their part of checks 2 and 3, so CI can test parts of
