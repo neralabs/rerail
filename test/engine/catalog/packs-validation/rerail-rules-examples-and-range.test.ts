@@ -30,11 +30,11 @@ it("gives no pack file more estimated work than the lightest one, but for the la
 });
 
 it("estimates a rule by the tests in all its documents and its example pair, more for a Python rule", () => {
-  const rule = ".language rr\n.test cases exactly\n";
-  const python = ".language python\n.test cases exactly\n";
+  const rule = ".policy a\n.language rr\n.test cases exactly\n";
+  const python = ".policy a\n.language python\n.test cases exactly\n";
   const cost = rerailRuleCost([rule], false);
   expect(cost).toBeGreaterThan(0);
-  expect(rerailRuleCost([rule, "  .test more\n"], false)).toBe(2 * cost);
+  expect(rerailRuleCost([rule, "  .test more\n.test again\n# no .test here\n"], false)).toBe(3 * cost);
   expect(rerailRuleCost([`${rule}  .language python\n.end\n`], false)).toBe(cost);
   const pair = rerailRuleCost([rule], true) - cost;
   expect(pair).toBeGreaterThan(0);
@@ -50,6 +50,7 @@ it("reads a listed rule's work from its documents and example pair, and a pack's
       expect(ruleWork(id, rule), rule.id).toBe(rerailRuleCost(documents, rule.examples !== undefined));
     }
   }
+  expect(ruleWork("python", { id: "gone", document: "rules/gone.rerail" })).toBe(0);
   expect(checksWork("python")).toBeGreaterThan(checksWork("rerail"));
 });
 
