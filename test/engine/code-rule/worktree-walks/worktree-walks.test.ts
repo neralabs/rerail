@@ -287,7 +287,7 @@ describe("WorktreeWalks", () => {
   // With no time to wait in the queue, the first session finishes both looks before the Write returns.
   it("reads on past a hook holding another session's audits and keeps the text of each part for that session", async () => {
     const { main, checkouts, worktrees: [w1, w2, w3] } = await repository();
-    const walks = new WorktreeWalks({ gapMs: 0, textBytes: 2 * TWO_BRANCH_FILE_BYTES, takeWaitMs: 0 });
+    const walks = new WorktreeWalks({ gapMs: 0, textBytes: 2 * TWO_BRANCH_FILE_BYTES, takeWaitMs: 0, takeLimitMs: UNREACHED_WAIT_MS });
     // Both watch `w2`, so each walk is for both; only the held one watches `w3`, so its reader alone hands what changes there.
     const first = await session(w1!, checkouts, walks, { works: [w1!, w2!] });
     const second = await session(main, checkouts, walks, { works: [main, w2!, w3!] });
@@ -300,10 +300,10 @@ describe("WorktreeWalks", () => {
       await walks.idle();
     };
     // The hook stays held until both looks have finished. A bound for the failure alone: a look that waits for it ends here.
-    expect(await within(look(), 40_000)).toBe(true);
+    expect(await within(look(), 25_000)).toBe(true);
     for (const [index, path] of theirs.entries()) await writeFile(path, twoBranchText(`b${index}`, 1));
     await awaitClockAfter(theirs.at(-1)!);
-    expect(await within(look(), 40_000)).toBe(true);
+    expect(await within(look(), 25_000)).toBe(true);
     const beforeRelease = judged(first);
     await finishWrite();
     await turn(second);
