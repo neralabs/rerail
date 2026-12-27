@@ -112,7 +112,8 @@ The pull request says what the examples show and what they leave out.
 - The React pack's practice rules are the model: own rules beside a tool-pack's ports, listed in its
   `conformance.json` `own`. Their cases are pack test data in an archive of their own,
   `packs/react/upstream/react-practice/` (written by Rerail, listed in its `UPSTREAM.md`, no upstream tool or
-  generator), run by `test/cli/react-practice-rules.test.ts`. A pack with no tool-pack follows
+  generator). Run both files of the practice suite with `npx vitest run test/cli/react-practice-rules`.
+  A pack with no tool-pack follows
   [language-packs.md, "A pack for a supported language"](language-packs.md#a-pack-for-a-supported-language).
 - Each example sits at a path inside the rule's scope; a conversation rule's examples carry no path.
 - The changeset is needed because the rule changes what the pack publishes.

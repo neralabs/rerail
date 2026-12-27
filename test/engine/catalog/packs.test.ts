@@ -21,7 +21,7 @@ import { coreFloor, dimensionedRules, HELD_OFF_SINCE, heldOffRules, LANGUAGE_SIN
 import { compareDeterministicStrings } from "../../../src/engine/stable-json.js";
 import { fixturesPath } from "../../support/oracles.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
-import { describePacks, listedRules, PACKS, packs, RERAIL_PACK_FILES, rerailPackFile, rerailPackShare, rerailRuleCount } from "../support/pack-suite.js";
+import { describePacks, listedRules, PACKS, packs, RERAIL_PACK_FILES, rerailPackFile, rerailPackParts, rerailRuleCount } from "../support/pack-suite.js";
 
 // The exemplar is a language only tests plan: the registry module lists it for this file, and the engine refuses it as a
 // planned language (test/engine/support/exemplar-registry.ts, exemplar-engine.ts).
@@ -35,11 +35,14 @@ const FIXTURES = fixturesPath("packs");
 describePacks(packs.filter(id => rerailRuleCount(id) === 0));
 
 describe("the packs with rules written in .rerail", () => {
-  it("fall, each once, to the files of packs-rerail/ by their names, one for each share", () => {
+  it("fall, each .rerail rule once and each pack's checks once, to the files of packs-rerail/ by their names, one for each share", () => {
     const files = readdirSync(join(dirname(fileURLToPath(import.meta.url)), "packs-rerail"));
-    const shares = files.map(file => rerailPackShare(rerailPackFile(new URL(`packs-rerail/${file}`, import.meta.url).href)));
+    const parts = files.flatMap(file => rerailPackParts(rerailPackFile(new URL(`packs-rerail/${file}`, import.meta.url).href)));
     expect(files.sort(compareDeterministicStrings)).toEqual(Array.from({ length: RERAIL_PACK_FILES }, (_, at) => `share-${at + 1}.test.ts`).sort(compareDeterministicStrings));
-    expect(shares.flat().sort(compareDeterministicStrings)).toEqual(packs.filter(id => rerailRuleCount(id) > 0));
+    const shared = packs.filter(id => rerailRuleCount(id) > 0);
+    expect(parts.filter(part => part.checks).map(part => part.id).sort(compareDeterministicStrings)).toEqual(shared);
+    const expected = shared.flatMap(id => listedRules(id).map(rule => `${id} ${rule.id}`));
+    expect(parts.flatMap(part => part.rules.map(rule => `${part.id} ${rule}`)).sort(compareDeterministicStrings)).toEqual(expected.sort(compareDeterministicStrings));
   });
 });
 

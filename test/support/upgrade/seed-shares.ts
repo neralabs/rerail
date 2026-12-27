@@ -15,7 +15,7 @@ export interface SharedProperty {
 }
 
 export const NO_LOSS: SharedProperty = { seeds: 12, files: 3, file: n => `migrate-properties-${n}.test.ts` };
-export const CRASH: SharedProperty = { seeds: 4, files: 2, file: n => `migrate-properties-crash-${n}.test.ts` };
+export const CRASH: SharedProperty = { seeds: 4, files: 4, file: n => `migrate-properties-crash-${n}.test.ts` };
 
 /**
  * The seeds of `property` that the file at `url` (its `import.meta.url`) runs. Its name gives its share (`fileShare`):

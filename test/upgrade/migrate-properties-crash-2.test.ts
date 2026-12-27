@@ -1,6 +1,6 @@
 /**
  * `rerail migrate`'s crash property over drawn 0.2.x repositories and homes (`test/support/upgrade/migrate-properties.ts`
- * says what it proves; `crash.ts` lists what a modelled fault leaves out), the second of two files that share its seeds.
+ * says what it proves; `crash.ts` lists what a modelled fault leaves out), the second of four files that share its seeds.
  * A failure names its seed; `RERAIL_UPGRADE_SEEDS=<seed>-<seed>` runs that case alone, and the fuzz workflow runs many
  * more (`scripts/dev/upgrade-fuzz/run.sh`).
  */

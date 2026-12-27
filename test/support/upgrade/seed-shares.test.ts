@@ -24,10 +24,10 @@ describe("the files that share rerail migrate's seeded properties", () => {
   it("run a seed RERAIL_UPGRADE_SEEDS names alone, in one file", () => {
     vi.stubEnv("RERAIL_UPGRADE_SEEDS", "7-7");
     expect(shares(NO_LOSS)).toEqual([[], [7], []]);
-    expect(shares(CRASH)).toEqual([[], [7]]);
+    expect(shares(CRASH)).toEqual([[], [], [], [7]]);
   });
 
   it("refuse a file whose name is none of its property's files", () => {
-    expect(() => fileSeeds(CRASH, new URL(NO_LOSS.file(1), UPGRADE).href)).toThrow("migrate-properties-1.test.ts is none of migrate-properties-crash-1.test.ts to migrate-properties-crash-2.test.ts, the files that share its suite");
+    expect(() => fileSeeds(CRASH, new URL(NO_LOSS.file(1), UPGRADE).href)).toThrow("migrate-properties-1.test.ts is none of migrate-properties-crash-1.test.ts to migrate-properties-crash-4.test.ts, the files that share its suite");
   });
 });

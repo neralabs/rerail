@@ -107,6 +107,12 @@ export interface ValidatePackOptions {
    * Default: the repository's package.json version.
    */
   coreVersion?: string;
+  /**
+   * The pack.json rules written in `.rerail` whose own part of checks 2 and 3 runs (their suppression proof, their
+   * examples and their `.test` blocks), by id. Default: every one. Every other check runs whole, and a rule this
+   * leaves out passes those two checks unread.
+   */
+  rerailRules?: ReadonlySet<string>;
 }
 
 /** Validation material: kept in the repository, never published. */
@@ -1176,10 +1182,11 @@ function rerailDocumentsNamed(rule: ListedRule, result: Extract<Compiled, { kind
 /**
  * Checks 2 and 3 on the rules written in `.rerail`: each document of one sets `suppress` lines only as a port of the
  * tool whose comments they are, and carries a `.test` block; its examples, run through the `.rerail` runner with every
- * document of the rule, catch and pass as they say; and every document's `.test` blocks pass.
+ * document of the rule, catch and pass as they say; and every document's `.test` blocks pass. Only for the rules
+ * `options.rerailRules` names, when it names some.
  */
-async function checkRerailRules({ directory, fail }: Validation, { pack, compiled }: ReadPack, loaded: LoadedPack | undefined): Promise<void> {
-  for (const rule of pack?.rules ?? []) {
+async function checkRerailRules({ directory, options, fail }: Validation, { pack, compiled }: ReadPack, loaded: LoadedPack | undefined): Promise<void> {
+  for (const rule of (pack?.rules ?? []).filter(listed => options.rerailRules?.has(listed.id) !== false)) {
     const result = compiled.get(rule.id);
     if (result?.kind !== "rerail") continue;
     const port = portOfDocument(loaded, rule.document);
@@ -1624,6 +1631,33 @@ function ruleResults({ pack, compiled }: ReadPack, ruleFailures: ReadonlyMap<str
     if (result?.kind === "not-supported-yet") return { id: rule.id, document: rule.document, status: "not-supported-yet", reason: result.reason };
     return { id: rule.id, document: rule.document, status: "ok" };
   });
+}
+
+/**
+ * Only the named `.rerail` rules' part of checks 2 and 3. The engine reads their documents and parts, and proof
+ * needs the upstream tool for suppression comments. Neither needs check 4 to compile and score the pack's ports.
+ * Only validatePack gives a verdict on the pack.
+ */
+export async function validateRerailRules(directory: string, ids: ReadonlySet<string>): Promise<Pick<PackValidation, "rules">> {
+  const failures = new Map<string, string[]>();
+  const fail: Fail = (_check, text, rule) => {
+    if (rule === undefined) throw new Error(text);
+    if (!failures.has(rule)) failures.set(rule, [text]);
+  };
+  const validation: Validation = { directory, id: basename(directory), options: {}, fail };
+  const { pack: listed, packJson } = readPackJson(validation);
+  if (listed === undefined) return { rules: [] };
+  const rules = listed.rules.filter(rule => ids.has(rule.id) && extname(rule.document) === RERAIL_DOCUMENT_EXTENSION);
+  const pack = { ...listed, rules };
+  const described = describeRerailDocuments(directory, pack);
+  const compiled = new Map<string, Compiled>();
+  for (const rule of rules) {
+    const result = compileListed(validation, rule, described);
+    if (result !== undefined) compiled.set(rule.id, result);
+  }
+  const read = { pack, packJson, compiled };
+  await checkRerailRules(validation, read, loadPorts(validation));
+  return { rules: ruleResults(read, failures) };
 }
 
 /**
