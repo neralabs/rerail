@@ -350,23 +350,37 @@ describe("WorktreeWalks", () => {
       .toEqual({ read: [1, 1, 1], held: files * TWO_BRANCH_FILE_BYTES });
   });
 
-  // The take's own work never ends. It holds the next part for the take's 30 ms and no longer, and the session takes both
-  // parts once it can.
-  it("reads on past a take that is stuck once its time is over, and keeps the parts for that session", async () => {
+  // The take's own work never ends. It holds the next part for the take's 30 ms and no longer. Another writer's three
+  // files then make a look of two parts, which waits for the stuck take no more: the session keeps the walk it is taking
+  // and the newest one, and once it can go on it judges every file, reading again the texts it gave up.
+  it("reads on past a take that is stuck once its time is over, and keeps the newest walk alone for that session", async () => {
     const { walks, watch, watcher, seer, worktree, takes } = await pacedLook({ takeLimitMs: 30 });
     const begun = vi.spyOn(watcher, "start");
     takes.hold();
-    const paths = await commandWrites(seer, worktree, ["a0", "a1", "a2"]);
+    await commandWrites(seer, worktree, ["a0", "a1", "a2"]);
     await takes.entered;
     await vi.advanceTimersByTimeAsync(29);
     expect(begun).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1);
     expect(begun).toHaveBeenCalledTimes(2);
     await walks.idle();
+    const others = ["b0", "b1", "b2"].map(name => join(worktree, "src", `${name}.py`));
+    for (const path of others) await writeFile(path, twoBranchText(basename(path, ".py"), 0));
+    await awaitClockAfter(others.at(-1)!);
+    watch.request();
+    // The gap after the first look is as long as that look, 30 ms.
+    await vi.advanceTimersByTimeAsync(30);
+    // The clock stands still from here: a look that waits for the stuck take again never begins its second part.
+    await vi.waitUntil(() => begun.mock.calls.length === 4, { interval: 0, timeout: 10_000 });
+    await walks.idle();
     takes.release();
     await watch.settled();
-    expect({ read: paths.map(path => reads.get(path)), judged: judged(seer) }).toEqual({
-      read: [1, 1, 1], judged: ["a0", "a1", "a2"].map(name => `../w/src/${name}.py writer ${twoBranchText(name, 0)}`),
+    expect({ taken: takes.count(), judged: judged(seer) }).toEqual({
+      taken: 2,
+      judged: [
+        ...["a0", "a1", "a2"].map(name => `../w/src/${name}.py writer ${twoBranchText(name, 0)}`),
+        ...["b0", "b1", "b2"].map(name => `../w/src/${name}.py unattributed ${twoBranchText(name, 0)}`),
+      ],
     });
   });
 
@@ -1220,15 +1234,16 @@ async function heldWrite(seer: Session, folder: string): Promise<() => Promise<v
 }
 
 /** Hold each take before its first read from `hold` until `release`. `entered` resolves as the first take is held. */
-function heldTakes(walks: WorktreeWalks): { walks: WorktreeWalks; hold: () => void; entered: Promise<void>; release: () => void } {
+function heldTakes(walks: WorktreeWalks): { walks: WorktreeWalks; hold: () => void; entered: Promise<void>; release: () => void; count: () => number } {
   const entered = Promise.withResolvers<void>();
   const released = Promise.withResolvers<void>();
   releases.push(released.resolve);
-  const state = { holding: false };
+  const state = { holding: false, count: 0 };
   const held = (walk: WatcherWalk | undefined): WatcherWalk | undefined => walk === undefined ? undefined : {
     ...walk,
     take: async (taken, turn) => {
       if (state.holding) {
+        state.count += 1;
         entered.resolve();
         await released.promise;
       }
@@ -1242,7 +1257,7 @@ function heldTakes(walks: WorktreeWalks): { walks: WorktreeWalks; hold: () => vo
   } as unknown as WorktreeWalks;
   // A session through them is one of the daemon of the sessions given `walks` itself.
   daemons.set(through, daemonOf(walks));
-  return { walks: through, hold: () => { state.holding = true; }, entered: entered.promise, release: released.resolve };
+  return { walks: through, hold: () => { state.holding = true; }, entered: entered.promise, release: released.resolve, count: () => state.count };
 }
 
 /** A session past its first walk and gap. Only the walks' pacing clock and timers advance by hand, not file stamps. */

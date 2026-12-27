@@ -54,8 +54,8 @@ const TAKE_WAIT_MS = 1_000;
 
 /**
  * How long the next part waits for each session's take in all, its own work included (`#taken`): well past what the
- * reads, Git checks and audits of a full room take, so only a take that is stuck reaches it. Its session then keeps the
- * part, and the other sessions' walks go on.
+ * reads, Git checks and audits of a full room take, so only a take that is stuck reaches it (`Watching.stuck`). The other
+ * sessions' walks then go on.
  */
 const TAKE_LIMIT_MS = 30_000;
 
@@ -401,6 +401,12 @@ interface Watching {
    */
   taking: Promise<void> | undefined;
   waiting: Delivery[];
+  /**
+   * Whether the walk it is taking has lasted past `TAKE_LIMIT_MS`. Until that take ends, no part waits for it, and each
+   * newer walk replaces the one that waits, part or not, so a session that stays stuck keeps two walks' texts at most.
+   * Its next take rereads each changed file whose text it lacks, as after any walk it missed.
+   */
+  stuck: boolean;
   /** Whether the last walk handed to it left files to the next for room (`partialRoots`). */
   leftForRoom: boolean;
   /** Its part in the walk it is taking now (`taking`): it takes that walk before any that begins meanwhile. */
@@ -421,7 +427,7 @@ interface Delivery {
   readonly answers: number;
   /**
    * A part of a look in parts: its walk left files to the next for room, or read on after one that did. No later walk
-   * holds its texts again, so a newer walk never replaces it (`#deliver`).
+   * holds its texts again, so a newer walk replaces it only for a session that is stuck (`#deliver`).
    */
   readonly part: boolean;
 }
@@ -838,7 +844,7 @@ export class WorktreeWalks {
 
   watch(watcher: WorktreeWatcher): WorktreeWatch {
     const watching: Watching = {
-      watcher, requested: false, asked: 0, answered: 0, nextWalkAt: 0, taking: undefined, waiting: [], leftForRoom: false,
+      watcher, requested: false, asked: 0, answered: 0, nextWalkAt: 0, taking: undefined, waiting: [], stuck: false, leftForRoom: false,
       takingPart: undefined, ahead: undefined, countWait: undefined, worktrees: new Set(), closed: false,
     };
     this.#watching.push(watching);
@@ -1096,15 +1102,18 @@ export class WorktreeWalks {
 
   /**
    * Wait out the take's own work, up to `TAKE_LIMIT_MS`. Only time queued behind another caller counts against this
-   * part's shorter wait, across all the shares the take hands out. If a hook still holds the lane, or the take is stuck,
-   * read on and leave the session its parts in order (`#deliver`). A take that returns without reading, as a session
+   * part's shorter wait, across all the shares the take hands out. If a hook still holds the lane, read on and leave the
+   * session its parts in order (`#deliver`); a take that is stuck is not waited for again. A take that returns without reading, as a session
    * closes, ends the wait at once.
    */
   async #taken(watching: Watching): Promise<void> {
     const { taking, ahead } = watching;
-    if (taking === undefined) return;
+    if (taking === undefined || watching.stuck) return;
     const expired = Promise.withResolvers<void>();
-    const limit = setTimeout(expired.resolve, this.#takeLimitMs);
+    const limit = setTimeout(() => {
+      watching.stuck = true;
+      expired.resolve();
+    }, this.#takeLimitMs);
     limit.unref?.();
     let left = this.#takeWaitMs;
     watching.countWait = previous => {
@@ -1390,8 +1399,9 @@ export class WorktreeWalks {
   #deliver(watching: Watching, delivery: Omit<Delivery, "part">, partial: boolean): void {
     if (watching.closed) return;
     // A session still taking an earlier walk takes only the newest after it: what changed since its snapshot is all
-    // there, but for the texts of each part of a look in parts, which no later walk reads again.
-    if (watching.waiting.at(-1)?.part === false) watching.waiting.pop();
+    // there, but for the texts of each part of a look in parts, which no later walk reads again. A stuck session gives
+    // those up too, and rereads them (`Watching.stuck`).
+    if (watching.stuck || watching.waiting.at(-1)?.part === false) watching.waiting.pop();
     watching.waiting.push({ ...delivery, part: partial || watching.leftForRoom });
     watching.leftForRoom = partial;
     watching.taking ??= this.#takeAll(watching);
@@ -1402,6 +1412,7 @@ export class WorktreeWalks {
       for (let next = watching.waiting.shift(); next !== undefined && !watching.closed; next = watching.waiting.shift()) {
         watching.takingPart = next.walk;
         await next.walk.take(next.found, read => this.#inTurn(read)).catch(() => undefined);
+        watching.stuck = false;
         watching.answered = Math.max(watching.answered, next.answers);
       }
     } finally {
