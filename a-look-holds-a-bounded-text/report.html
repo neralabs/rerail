@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Pull request 1968 report</title>
+<title>Pull request report</title>
 <style>
 /* Base: the team page's tokens, type, layout, figures and tables. */
 /* Layout: a contents rail beside one reading column; every idea is a figure with a caption that says what to notice. */
@@ -320,16 +320,16 @@ td .src { display: block; font-size: 13px; color: var(--muted); margin-top: 3px;
 </nav>
 <main>
 <header class="hero" id="decision">
-  <div class="eyebrow">Decision report &middot; Rerail pull request #1968</div>
+  <div class="eyebrow">Decision report &middot; Rerail pull request, not opened yet</div>
   <h1>Daemon: a commit or branch switch in another worktree uses less memory</h1>
   <div class="q"><div class="ql">1. The one question</div>
-  <p>Should the daemon read other worktrees in 64 MiB parts and count only queue time against a 1 s wait?</p>
+  <p>Should the daemon read other worktrees in 64 MiB parts, each waiting up to 30 s for a session, 1 s behind other calls?</p>
   </div>
-  <p class="rec"><b>We recommend:</b> yes. Each session can finish checking a part, however long that takes. A session queued behind another call for a second keeps its parts for later so the others can go on.</p>
+  <p class="rec"><b>We recommend:</b> yes. A normal check of a part ends well within that. A session that is stuck, or queued for a second, keeps its parts for later so the others can go on.</p>
   <div class="big">
-    <div><b class="w">920 lines</b><span>in 5 files. 420 ship, 500 are tests and text.</span></div><div><b class="w">Bug fix review</b><span>No high-risk path. Performance with no visible change.</span></div><div><b class="w">Waits on nothing</b><span>It stands alone and merges with main cleanly.</span></div><div><b class="w">5 not verified</b><span><a href="#gaps">Part 8</a> lists each.</span></div>
+    <div><b class="w">955 lines</b><span>in 5 files. 439 ship, 516 are tests and text.</span></div><div><b class="w">Bug fix review</b><span>No high-risk path. Performance with no visible change.</span></div><div><b class="w">Waits on nothing</b><span>It stands alone and merges with main cleanly.</span></div><div><b class="w">5 not verified</b><span><a href="#gaps">Part 8</a> lists each.</span></div>
   </div>
-  <p class="state">Read from <a href="https://github.com/neralabs/rerail/pull/1968">GitHub</a> on 26 December 2026, at head 43e62b301529.</p>
+  <p class="state">Read from <a href="https://github.com/neralabs/rerail/tree/JeanFrancoisGagne/a-look-holds-a-bounded-text">GitHub</a> on 26 December 2026, at head d990962d35bf.</p>
 </header>
 <section id="intent"><h2>2. Intent, and the gap</h2>
 <figure class="fg flat"><table class="tc it"><colgroup><col style="width:15%"><col style="width:25%"><col style="width:29%"><col style="width:31%"></colgroup><thead><tr><th>Change</th><th>Intended</th><th>Found</th><th>Now</th></tr></thead><tbody><tr><td class="k"><b>Text a walk holds</b></td><td class="in" data-l="Intended">The daemon&#x27;s memory does not grow with the worktree&#x27;s size. <span class="tagx">issue #1914</span></td><td class="fo" data-l="Found">A commit in a new worktree or a branch switch can leave every file to check, 450 MB of text at 11,000 files of 40 KB. <span class="tagx">issue #1914, code</span></td><td class="now" data-l="Now"><b>Closes the gap</b> for the text one walk of other worktrees keeps. A file that does not fit waits for the next part. Total daemon memory can still grow.</td></tr></tbody></table>
@@ -344,7 +344,7 @@ td .src { display: block; font-size: 13px; color: var(--muted); margin-top: 3px;
 <figcaption>Start with code-rule-bridge.ts, then worktree-walks.ts and the cases.</figcaption></figure>
 <details class="ev"><summary>Each limit, and each check that does not hold yet</summary><div class="table-wrap"><table class="tc tight"><colgroup><col style="width:18%"><col style="width:22%"><col style="width:60%"></colgroup><thead><tr><th>Change</th><th>Check</th><th>Its limit, or why it does not hold yet</th></tr></thead><tbody><tr><td class="k">Texts held</td><td data-l="Check">rules scan: nothing new</td><td data-l="Its limit, or why it does not hold yet">A held session keeps each part it has not checked. Together they can exceed the room.</td></tr><tr><td class="k">Texts held</td><td data-l="Check">Windows 11: no new failure</td><td data-l="Its limit, or why it does not hold yet">A change put back to HEAD&#x27;s text before its part reads it goes unseen.</td></tr><tr><td class="k">Texts held</td><td data-l="Check">CI at this head</td><td data-l="Its limit, or why it does not hold yet">Our fork&#x27;s CI at this head is still to run.</td></tr></tbody></table></div></details>
 </section><section id="changes"><h2>5. The changes</h2>
-<ul class="lines"><li><span class="chip medium"><i></i>Medium risk</span> <b>A room for text</b>: Each walk keeps up to 64 MiB. Only queue time counts against the wait between parts.</li></ul>
+<ul class="lines"><li><span class="chip medium"><i></i>Medium risk</span> <b>A room for text</b>: Each walk keeps 64 MiB. A part waits for a session within two limits.</li></ul>
 </section><section id="decisions"><h2>6. The decisions</h2>
 <p>We made no choice here that a maintainer could have made differently.</p>
 </section><section id="fits"><h2>7. How it fits</h2>
@@ -364,7 +364,7 @@ td .src { display: block; font-size: 13px; color: var(--muted); margin-top: 3px;
 <details class="ev"><summary>One limit that stays</summary>
 <p><b>Limits that stay.</b></p>
 <ul class="facts">
-<li>A held session keeps parts over the room. Only time queued behind other calls counts against 1 s per session per part. A take that never finishes its own work can still block later parts.</li>
+<li>A held session keeps parts over the room. Time queued behind other calls counts against 1 s per session per part, and the whole take against 30 s.</li>
 </ul></details>
 </section><section id="asks"><h2>9. What we ask of you</h2>
 <p>We ask no ruling.</p>

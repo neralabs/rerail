@@ -1,16 +1,16 @@
 # Daemon: a commit or branch switch in another worktree uses less memory
 
-For [pull request #1968](https://github.com/neralabs/rerail/pull/1968), head 43e62b301529. [report.html](report.html) is the same report as one page: download it and open it.
+For the pull request of branch `JeanFrancoisGagne/a-look-holds-a-bounded-text`, not opened yet, head d990962d35bf. [report.html](report.html) is the same report as one page: download it and open it.
 
 ## 1. The decision
 
-**Should the daemon read other worktrees in 64 MiB parts and count only queue time against a 1 s wait?**
+**Should the daemon read other worktrees in 64 MiB parts, each waiting up to 30 s for a session, 1 s behind other calls?**
 
-**We recommend:** yes. Each session can finish checking a part, however long that takes. A session queued behind another call for a second keeps its parts for later so the others can go on.
+**We recommend:** yes. A normal check of a part ends well within that. A session that is stuck, or queued for a second, keeps its parts for later so the others can go on.
 
 | Size | Risk and review | Waits on | Not verified |
 |---|---|---|---|
-| 920 lines in 5 files: 420 ship, 500 are tests and text | Bug fix. No high-risk path. Performance with no visible change. | Nothing. It stands alone and merges with main cleanly. | 5 |
+| 955 lines in 5 files: 439 ship, 516 are tests and text | Bug fix. No high-risk path. Performance with no visible change. | Nothing. It stands alone and merges with main cleanly. | 5 |
 
 ## 2. Intent, and the gap
 
@@ -53,7 +53,7 @@ Start with code-rule-bridge.ts, then worktree-walks.ts and the cases.
 
 ## 5. The changes
 
-**A room for text**, medium risk: Each walk keeps up to 64 MiB. Only queue time counts against the wait between parts.
+**A room for text**, medium risk: Each walk keeps 64 MiB. A part waits for a session within two limits.
 
 **6. The decisions:** we made no choice here that a maintainer could have made differently.
 
@@ -77,7 +77,7 @@ Built on main with the first two parts of #1914 and #1961. Merges cleanly with m
 
 **Limits that stay**
 
-- A held session keeps parts over the room. Only time queued behind other calls counts against 1 s per session per part. A take that never finishes its own work can still block later parts.
+- A held session keeps parts over the room. Time queued behind other calls counts against 1 s per session per part, and the whole take against 30 s.
 
 </details>
 
