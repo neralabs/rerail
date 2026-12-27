@@ -61,6 +61,30 @@ export function rerailRuleCount(id: string): number {
   return listedRules(id).filter(rule => rule.document.endsWith(".rerail")).length;
 }
 
+/** Budget four ordinary cases for a pack's checks together, including its initial compile and port checks. */
+export const PACK_CHECK_COST = 4;
+
+/** Leave an unreadable document to check 1 rather than failing collection of every share. */
+function ruleText(id: string, document: string): string {
+  try {
+    return readFileSync(join(PACKS, id, document), "utf8");
+  } catch {
+    return "";
+  }
+}
+
+/**
+ * Count the engine runs: one per .test in any part and two per example pair. In a single-worker run the rules
+ * whose main document names Python took about three times as long per case as the rest, across all packs.
+ */
+export function rerailRuleCost(id: string, rule: ReturnType<typeof listedRules>[number]): number {
+  const main = ruleText(id, rule.document);
+  const documents = [main, ...(rule.parts ?? []).map(part => ruleText(id, part))];
+  const tests = documents.reduce((sum, text) => sum + (text.match(/^[ \t]*\.test\b/gmu)?.length ?? 0), 0);
+  const examples = rule.examples === undefined ? 0 : 2;
+  return (tests + examples) * (/^\.language[ \t]+python\b/mu.test(main) ? 3 : 1);
+}
+
 /**
  * What one file validates of a pack: its id, the exact rule ids to declare as tests, and whether to assert the checks.
  */
