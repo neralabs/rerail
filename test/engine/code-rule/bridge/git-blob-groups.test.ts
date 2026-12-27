@@ -66,15 +66,16 @@ describe("CodeRuleBridge's readings of Git's blobs", () => {
     const { bridge, auditGeneratedEdits } = await opened(root);
     // A checkout with a known HEAD starts reading line endings while the new HEAD is still being read.
     const read = lineEndings.readGitCrlfPaths;
+    let readingHead = false;
     using crlf = vi.spyOn(lineEndings, "readGitCrlfPaths").mockImplementationOnce((...args) => {
-      expect(gitFileReads.reading).toContain(root);
+      readingHead = gitFileReads.reading.includes(root);
       return read(...args);
     });
     blobGroups.held.length = 0;
     blobGroups.bytes = 1_000;
     asyncGitCalls.args.length = 0;
     await expect(shell(bridge, () => git(root, "switch", "--quiet", "other"))).resolves.toEqual([]);
-    expect(crlf).toHaveBeenCalled();
+    expect(readingHead).toBe(true);
     // Each file's blob at the new HEAD (600 bytes) and at the one before (500): one file a group.
     expect(blobGroups.held).toEqual([new Array<number>(20).fill(1_100)]);
     expect(blobGroups.asked).toBe(GROUP_BYTES);
