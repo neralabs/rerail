@@ -1,7 +1,8 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { asyncGitCalls, blobGroups } from "./support/bridge-mocks.js";
+import * as lineEndings from "../../../../src/engine/git-crlf-reader.js";
+import { asyncGitCalls, blobGroups, gitFileReads } from "./support/bridge-mocks.js";
 import { awaitClockAfter, conflictingBranches, crlfBranches, git, opened, registerBridgeCleanup, shell, twoBranches, workspace } from "./support/bridge-harness.js";
 
 vi.mock("../../../../src/engine/git-head-reader.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGitHeadReader(await importOriginal()));
@@ -47,13 +48,32 @@ function looksOnBranches(): boolean {
 }
 
 describe("CodeRuleBridge's readings of Git's blobs", () => {
+  it("asks Git for neither line endings nor blobs for a shell edit outside a repository", async () => {
+    const root = await workspace();
+    const file = join(root, "src", "a.py");
+    await writeFile(file, "old\n");
+    await awaitClockAfter(file);
+    const { bridge, auditGeneratedEdits } = await opened(root);
+    asyncGitCalls.args.length = 0;
+    await shell(bridge, () => writeFile(file, "old\nmine\n"));
+    expect(auditGeneratedEdits).toHaveBeenCalledOnce();
+    expect(asyncGitCalls.args.filter(args => args.includes("config") || args.includes("check-attr") || args.includes("cat-file"))).toEqual([]);
+  });
+
   it("holds a switch's blobs a group at a time, each closed at the first file past the bound, and audits none of the files", async () => {
     const { root } = await branchesOfMany(20, 100);
     const { bridge, auditGeneratedEdits } = await opened(root);
+    // A checkout with a known HEAD starts reading line endings while the new HEAD is still being read.
+    const read = lineEndings.readGitCrlfPaths;
+    using crlf = vi.spyOn(lineEndings, "readGitCrlfPaths").mockImplementationOnce((...args) => {
+      expect(gitFileReads.reading).toContain(root);
+      return read(...args);
+    });
     blobGroups.held.length = 0;
     blobGroups.bytes = 1_000;
     asyncGitCalls.args.length = 0;
     await expect(shell(bridge, () => git(root, "switch", "--quiet", "other"))).resolves.toEqual([]);
+    expect(crlf).toHaveBeenCalled();
     // Each file's blob at the new HEAD (600 bytes) and at the one before (500): one file a group.
     expect(blobGroups.held).toEqual([new Array<number>(20).fill(1_100)]);
     expect(blobGroups.asked).toBe(GROUP_BYTES);
