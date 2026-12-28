@@ -72,7 +72,7 @@ fancy-regex = "=0.17.0"
 regex = "=1.13.2"
 regex-automata = "=0.4.19"
 regex-syntax = "=0.8.12"
-rusqlite = { version = "=0.41.1", features = ["bundled", "column_decltype", "functions", "hooks", "limits", "modern_sqlite", "series", "vtab"] }
+rusqlite = { version = "=0.44.0", features = ["bundled", "column_decltype", "functions", "hooks", "limits", "modern_sqlite", "series", "vtab"] }
 fallible-iterator = "0.3"
 # CPython's facts (`cpython`).
 rerail-cpython = { path = "../cpython", default-features = false }
@@ -129,4 +129,4 @@ metal = "0.33.0"
 # This crate's own test build turns on its test hooks, as the engine's does (`test-hooks`).
 rerail-lang-python = { path = ".", features = ["test-hooks"] }
 ast-grep-language = { version = "=0.51.0", default-features = false, features = ["tree-sitter-bash", "tree-sitter-c", "tree-sitter-cpp", "tree-sitter-c-sharp", "tree-sitter-css", "tree-sitter-go", "tree-sitter-html", "tree-sitter-java", "tree-sitter-json", "tree-sitter-kotlin", "tree-sitter-lua", "tree-sitter-php", "tree-sitter-ruby", "tree-sitter-rust", "tree-sitter-scala", "tree-sitter-swift"] }
-rusqlite = { version = "=0.41.1", features = ["bundled", "limits", "hooks", "array"] }
+rusqlite = { version = "=0.44.0", features = ["bundled", "limits", "hooks", "array"] }

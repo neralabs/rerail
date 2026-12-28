@@ -19,7 +19,7 @@ rerail-blocks = { path = "../blocks" }
 rustc-hash = "=2.1.4"
 
 [dev-dependencies]
-rusqlite = { version = "=0.41.1", features = ["bundled", "limits", "hooks", "array"] }
+rusqlite = { version = "=0.44.0", features = ["bundled", "limits", "hooks", "array"] }
 # This crate's own test build turns on its test hooks, as the engine's does (`test-hooks`).
 rerail-overlay = { path = ".", features = ["test-hooks"] }
 # The tests open stores (the overlay holds one through `FactStore`).
