@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import * as lineEndings from "../../../../src/engine/git-crlf-reader.js";
 import * as heads from "../../../../src/engine/git-head-reader.js";
+import { gitStartCounts } from "../../../../src/engine/git-start.js";
 import { asyncGitCalls, blobGroups } from "./support/bridge-mocks.js";
 import { awaitClockAfter, conflictingBranches, crlfBranches, git, opened, registerBridgeCleanup, shell, shellInWorktree, twoBranches, workspace } from "./support/bridge-harness.js";
 
@@ -55,10 +56,11 @@ describe("CodeRuleBridge's readings of Git's blobs", () => {
     await writeFile(file, "old\n");
     await awaitClockAfter(file);
     const { bridge, auditGeneratedEdits } = await opened(root);
-    asyncGitCalls.args.length = 0;
+    // Every start this process makes, those that block its thread too.
+    const { total } = gitStartCounts();
     await shellInWorktree(bridge, () => writeFile(file, "old\nmine\n"));
     expect(auditGeneratedEdits).toHaveBeenCalledOnce();
-    expect(asyncGitCalls.args).toEqual([]);
+    expect(gitStartCounts().total - total).toBe(0);
   });
 
   it("recovers staged text below a checkout created after the session opened, before its first commit", async () => {

@@ -1,1 +1,1 @@
-When a shell command edits a file outside a Git repository, Rerail checks the edit without starting Git at the command's result or at the end of the turn.
+When a shell command changes a file outside any Git repository, Rerail checks the edit without starting Git, unless a folder above the file holds a `.git` or `HEAD` entry. Opening a session there still starts Git.
