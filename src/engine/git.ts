@@ -1468,7 +1468,10 @@ async function gitStdout(cwd: string, args: readonly string[], signal: AbortSign
  */
 type GitRead = { readonly ended: "printed"; readonly stdout: string } | { readonly ended: "failed" | "timed-out" };
 
-/** Git reads its configuration anywhere, and answers any other question only inside a repository. */
+/**
+ * Whether `args`, a command `readGit` runs, needs a repository. Of those commands only `config` answers outside one: add
+ * here any other that does, such as `--version` or `hash-object`, or its read fails there without starting Git.
+ */
 function needsRepository(args: readonly string[]): boolean {
   return args[0] !== "config";
 }
