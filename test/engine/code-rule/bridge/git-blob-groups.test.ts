@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import * as lineEndings from "../../../../src/engine/git-crlf-reader.js";
 import * as heads from "../../../../src/engine/git-head-reader.js";
-import { gitStartCounts } from "../../../../src/engine/git-start.js";
+import { gitStartCounts, resetGitStartCounts } from "../../../../src/engine/git-start.js";
+import { effectOf } from "../../../support/engine/tool-effects.js";
 import { asyncGitCalls, blobGroups } from "./support/bridge-mocks.js";
 import { awaitClockAfter, conflictingBranches, crlfBranches, git, opened, registerBridgeCleanup, shell, shellInWorktree, twoBranches, workspace } from "./support/bridge-harness.js";
 
@@ -50,16 +51,25 @@ function looksOnBranches(): boolean {
 }
 
 describe("CodeRuleBridge's readings of Git's blobs", () => {
-  it("starts no Git for a shell edit or its turn end outside a repository", async () => {
+  it("starts no Git at open, for a shell edit or at turn end outside a repository", async () => {
     const root = await workspace();
     const file = join(root, "src", "a.py");
     await writeFile(file, "old\n");
     await awaitClockAfter(file);
-    const { bridge, auditGeneratedEdits } = await opened(root);
     // Every start this process makes, those that block its thread too.
     const { total } = gitStartCounts();
+    const { bridge, auditGeneratedEdits } = await opened(root);
     await shellInWorktree(bridge, () => writeFile(file, "old\nmine\n"));
     expect(auditGeneratedEdits).toHaveBeenCalledOnce();
+    expect(gitStartCounts().total - total).toBe(0);
+  });
+
+  it("starts no Git to look up a stash outside a repository", async () => {
+    const { bridge } = await opened(await workspace());
+    const input = { command: "git stash pop" };
+    const { total } = gitStartCounts();
+    await bridge.begin("pop", effectOf("Bash", input), input);
+    await bridge.finish("pop");
     expect(gitStartCounts().total - total).toBe(0);
   });
 
@@ -80,7 +90,10 @@ describe("CodeRuleBridge's readings of Git's blobs", () => {
 
   it("reads HEAD and line endings together on a switch, holds one group of blobs at a time and audits none of the files", async () => {
     const { root } = await branchesOfMany(20, 100);
+    resetGitStartCounts();
     const { bridge, auditGeneratedEdits } = await opened(root);
+    // In a checkout the baseline still lists both unmerged and changed files.
+    expect(gitStartCounts().byQuestion["list-changed-files"]).toEqual({ total: 2, blocking: 0 });
     const active = new Set<string>();
     let overlap = false;
     async function track<T>(name: string, read: () => Promise<T>): Promise<T> {
