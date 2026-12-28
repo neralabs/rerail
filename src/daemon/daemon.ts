@@ -18,7 +18,7 @@ import { stopAskingSubmodules } from "../engine/catalog/checkouts/declared-submo
 import type { CodingAgentState } from "../engine/adapter-contract.js";
 import {
   DAEMON_ACCESS_CODE_PATH, DAEMON_ACCESS_TOKEN_FILE, DAEMON_BROWSER_KEYS_FILE, DAEMON_LOG_FILE, DAEMON_OPEN_PATH, dashboardLink, dashboardOpenRequest, lookupDaemon, openLinkForCommand, readDaemonState,
-  relaunchDaemon, sameSecret, type DaemonHealth, type DaemonLaunchOptions, type DaemonState, type DaemonTlsFiles, type LinkOpening, type NativeStatus,
+  hookAddress, relaunchDaemon, sameSecret, type DaemonHealth, type DaemonLaunchOptions, type DaemonState, type DaemonTlsFiles, type LinkOpening, type NativeStatus,
 } from "../runtime/daemon-control.js";
 import { daemonExit } from "./daemon-exit.js";
 import type { TrayDaemon, TrayHandle, TrayRepository } from "./tray.js";
@@ -57,6 +57,7 @@ import { type LeftoverChildFolders, removeLeftoverChildFolders } from "../engine
 import { daemonMemoryBytes } from "../engine/rr/rr-budgets.js";
 import { readRuleFilesInBackground, withRuleFilesRead } from "../engine/rr/rr-rule-reads.js";
 import { repositoryRulesVersionReader } from "../engine/catalog/rule-configuration.js";
+import { rerailRunsIn } from "../engine/catalog/repository-model.js";
 import { defaultRerailDatabasePath, type RerailDatabase } from "../engine/storage/database.js";
 import { moveRuleProvenancesInWorker } from "../engine/storage/rule-provenance-move.js";
 import { enabledExperiments, mergeAssistExperimentEnabled, remoteSinkEnabled } from "../engine/experimental-features.js";
@@ -868,6 +869,7 @@ export class RerailDaemon {
         workspaceRoot,
         accessToken,
         earlierAccessTokens: earlierTokens,
+        hookStarted: (workspace, spelling) => rerailRunsIn(stores.repositoryState(workspace, spelling, true)),
         ...untakenEventsOption(options.stateFile, options.lateChecked),
         worktreeWalks,
         ...sharedMergeAssist,
@@ -1074,7 +1076,7 @@ export class RerailDaemon {
   }
 
   state(): DaemonState {
-    return {
+    const state: DaemonState = {
       pid: process.pid,
       host: this.host,
       port: this.port,
@@ -1094,6 +1096,7 @@ export class RerailDaemon {
       ...(this.#options.remoteRefused === undefined ? {} : { remoteRefused: this.#options.remoteRefused }),
       ...(this.#untakenFolder === undefined ? {} : { untakenFolder: this.#untakenFolder }),
     };
+    return { ...state, hookAddress: hookAddress(state) };
   }
 
   /**

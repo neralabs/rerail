@@ -1,5 +1,5 @@
 import { realpath } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import type { PresentationRead } from "../api/presentation-contracts.js";
 import type { AdapterDelivery, AdapterSession, EventAnswerFacts, RerailHost } from "../engine/adapter-contract.js";
 import { ruleUrl, sessionStartNote, type SessionNoteRules } from "../engine/code-rule/rerail-steer.js";
@@ -7,7 +7,7 @@ import { conflictUrl } from "../engine/merge-assist/conflict-note.js";
 import { defaultRerailHome } from "../engine/storage/rerail-home.js";
 import type { RepositoryStartState } from "../engine/catalog/repository-model.js";
 import {
-  DAEMON_STATE_FILE, daemonAccessHeaders, daemonFetch, readDaemonState, recordedDaemonStatus, recordedDaemonStatusForEvent,
+  checkoutFields, DAEMON_STATE_FILE, daemonAccessHeaders, daemonFetch, readDaemonState, recordedDaemonStatus, recordedDaemonStatusForEvent,
   type DaemonState, type RecordedDaemon,
 } from "../runtime/daemon-control.js";
 
@@ -167,9 +167,8 @@ export async function daemonRepositoryState(cwd: string, host: RerailHost, statu
  * mapped drive letter included, and the daemon's start check reads that key only when it gets the spelling.
  */
 export function presentationQuery(cwd: string, daemon: VerifiedDaemon, query: Record<string, string>): URLSearchParams {
-  const spelling = resolve(cwd);
-  const spelt = process.platform === "win32" && spelling !== daemon.workspace && daemon.state.readsSpelling === true;
-  return new URLSearchParams({ repository: daemon.workspace, ...query, ...(spelt ? { spelling } : {}) });
+  const { repository, ...spelt } = checkoutFields(cwd, daemon.workspace);
+  return new URLSearchParams({ repository, ...query, ...(daemon.state.readsSpelling === true ? spelt : {}) });
 }
 
 /**

@@ -6,8 +6,11 @@ import { steers } from "../engine/catalog/rule-mode.js";
 import { resolveSessionPaths } from "../runtime/session-paths.js";
 import { readRepositoryState } from "../presentation/hook-presentation.js";
 import {
+  ADMISSION_CUT,
   engineLink,
   engineRequestBody,
+  finishUnusedRequest,
+  openHookRequest,
   type EngineLink,
   type EngineRuntimeConfiguration,
 } from "../runtime/daemon/engine-link.js";
@@ -27,6 +30,7 @@ import {
   daemonLeftEventUntaken,
   daemonUpgrading,
   engineEndpointAt,
+  hookEventDaemon,
   runningDaemonEngineEndpoint,
   type DaemonState,
   type EngineEndpoint,
@@ -111,6 +115,8 @@ export async function hookRerailStarted(
 }
 
 export interface HookOptions {
+  /** The request whose headers already got the daemon's start answer. */
+  link?: ReturnType<typeof engineLink>;
   storageRoot?: string;
   modelPath?: string;
   databasePath?: string;
@@ -134,6 +140,39 @@ export interface HookOptions {
   waitsForDaemon?: boolean;
 }
 
+function usesHomeDaemon(options: HookOptions): boolean {
+  return options.databasePath === undefined && options.embedder === undefined && namedEngineSocket(options) === undefined;
+}
+
+/** Older daemons and explicitly managed endpoints still need the separate presentation and health reads. */
+async function checkHookStart(host: RerailHost, workspace: string, options: HookOptions, readStarted: ReadLocalStart) {
+  if (!usesHomeDaemon(options)) {
+    return await hookRerailStarted(host, workspace, options.databasePath, readStarted);
+  }
+  if (await daemonLeftEventUntaken() !== undefined || upgradingDaemon(options) !== undefined) return await readStarted(workspace);
+  const state = await hookEventDaemon().catch(() => undefined);
+  if (state === undefined) return await hookRerailStarted(host, workspace, undefined, readStarted);
+  const request = await openHookRequest(state, workspace).catch(() => undefined);
+  return request ?? await readStarted(workspace);
+}
+
+/**
+ * Ask before the session lock, so parallel hooks wait for the daemon together. Some adapters consume pending files
+ * even before their first event, and some produce no event at all. Close an unused request on every way out.
+ */
+export async function withHookStart<T>(
+  host: RerailHost, workspace: string, options: HookOptions,
+  run: (started: boolean, checked: HookOptions) => Promise<T>, readStarted: ReadLocalStart = readHookStart,
+): Promise<T> {
+  const start = await checkHookStart(host, workspace, options, readStarted);
+  if (typeof start === "boolean") return await run(start, options);
+  try {
+    return await run(true, { ...options, link: engineLink(start.endpoint, start) });
+  } finally {
+    await finishUnusedRequest(start);
+  }
+}
+
 /**
  * `options` with the daemon deadline `HOOK_DAEMON_WAIT_MS` from now. A host's hook takes it as the event arrives, so the
  * start check's read of the daemon (`hookRerailStarted`: up to 2 s, and on Windows up to 30 s more while every instance
@@ -145,13 +184,19 @@ export function withDaemonDeadline(options: HookOptions): HookOptions {
   return { daemonDeadline: arrivedAt + HOOK_DAEMON_WAIT_MS, arrivedAt, ...options };
 }
 
-/** No Rerail daemon could be reached: none answered and none could start, or its socket refused the hook. */
+/**
+ * No Rerail daemon could be reached: none answered and none could start, its socket refused the hook, or it closed the
+ * request it had admitted (`ADMISSION_CUT`).
+ */
 export class DaemonUnreachableError extends Error {
   override readonly name = "DaemonUnreachableError";
 }
 
-/** Socket errors that mean no daemon listens there, as against a daemon that answered with a failure. */
-const NO_LISTENER = new Set(["ENOENT", "ECONNREFUSED"]);
+/**
+ * Socket errors that mean no daemon listens there, as against a daemon that answered with a failure, and the cut of an
+ * admitted request, after which no daemon of the home listens until the one that cut it has closed.
+ */
+const NO_LISTENER = new Set(["ENOENT", "ECONNREFUSED", ADMISSION_CUT]);
 
 /** A send's failure as `DaemonUnreachableError` where nothing listens at the socket, a hook's or the event stream's. */
 export function unreachable(error: unknown): unknown {
@@ -241,6 +286,7 @@ async function runHostHookOnce(
     arrivedAt: options.arrivedAt ?? Date.now(),
   };
   if (options.embedder !== undefined) return await runWithEmbedder(hook, options.embedder);
+  if (options.link !== undefined) return await runWithDaemon(hook, options.link);
   // A daemon upgrading in its start answers nothing for minutes, so every hook, a session's start too, leaves its event
   // for it at once instead of waiting and losing it.
   const upgrading = upgradingDaemon(options);

@@ -3,17 +3,19 @@ import { existsSync, mkdirSync, realpathSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { defaultRerailDatabasePath, openRerailDatabase, recordCheckout, repositoryIdentityLocation } from "../../src/engine/index.js";
 import { SqliteSessionStore } from "../../src/runtime/index.js";
 import { createRerailApi, DatabaseApiStores, operations } from "../../src/api/index.js";
+import { runClaudeHook } from "../../src/hosts/claude/index.js";
 import { readPresentation } from "../../src/presentation/session-presentation.js";
-import { closeNativeTestDaemons, startNativeTestDaemon } from "../support/native-daemon.js";
+import { closeNativeTestDaemons, daemonRequests, startNativeTestDaemon } from "../support/native-daemon.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 
 describe.runIf(process.platform === "win32")("On Windows, the status line in a folder outside Git that Rerail 0.1.4 stopped through a mapped drive letter", () => {
   const made: { letters: string[]; roots: string[] } = { letters: [], roots: [] };
   afterEach(async () => {
+    vi.unstubAllEnvs();
     await closeNativeTestDaemons();
     for (const letter of made.letters.splice(0)) execFileSync("subst", [letter, "/d"], { stdio: "ignore" });
     await Promise.all(made.roots.splice(0).map(root => removeFolder(root)));
@@ -69,6 +71,15 @@ describe.runIf(process.platform === "win32")("On Windows, the status line in a f
     await startNativeTestDaemon(root);
     const footer = await readPresentation({ sessionId: "a session the daemon has not recorded", host: "claude-code", cwd: spelled });
     expect(footer).toMatchObject({ status: "not-on-here", text: "", repositoryState: "stopped" });
+  });
+
+  it("answers a hook's start check there with 204, from the folder as the hook spells it", async () => {
+    const { root, spelled } = await stoppedBy014("Hook Start");
+    vi.stubEnv("RERAIL_ENGINE_SOCKET", undefined);
+    await startNativeTestDaemon(root);
+    const start = { session_id: "a session the stop keeps quiet", cwd: spelled, hook_event_name: "SessionStart", source: "startup" };
+    const { eventAnswers } = await daemonRequests(() => runClaudeHook(start));
+    expect(eventAnswers).toEqual([204]);
   });
 
   /** The daemon's `/api/presentation` over the home's database, as `repository`'s start state and the answer's status. */
