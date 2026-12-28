@@ -20,6 +20,7 @@ import { BUSY_TIMEOUT_MS, failWhileWriteLocked, openSqliteDatabase, type RerailD
 import { hookFailureLines } from "../../../src/engine/storage/hook-records/hook-failures.js";
 import { lastObservedEventAt, SqliteSessionStore } from "../../../src/runtime/index.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+import { DEAD_PID } from "../../support/processes/dead-pid.js";
 
 const session = { sessionId: "held-session", host: "claude-code" as const, cwd: "/work" };
 const auditInput: AuditInput = {
@@ -845,10 +846,8 @@ describe("record writes while another process holds the write lock", () => {
       write: "the end of a session whose owner ended",
       arrange: async (controls: SqliteAuditControlStore, path: string): Promise<void> => {
         controls.registerOwner(session.sessionId, "background");
-        const ended = fork(join(dirname(path), "ended.cjs"), [], { stdio: "ignore" });
-        await once(ended, "exit");
         const database = new Database(path);
-        database.prepare("UPDATE policy_session_owners SET process_id = ?").run(ended.pid);
+        database.prepare("UPDATE policy_session_owners SET process_id = ?").run(DEAD_PID);
         database.close();
       },
       act: (controls: SqliteAuditControlStore): unknown => controls.endSessionsOfEndedOwners(1_000, 5_000),
@@ -869,7 +868,6 @@ describe("record writes while another process holds the write lock", () => {
     const controls = new SqliteAuditControlStore(path);
     closers.push(() => controls.close());
     sessions.openSession(session, 1_000);
-    await writeFile(join(dirname(path), "ended.cjs"), "");
     const arranged = await arrange?.(controls, path);
     const holder = holderHere(path);
     const lockWaitTry = holdNextLockWaitTry();
