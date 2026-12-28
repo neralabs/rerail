@@ -24,7 +24,7 @@ import { constants } from "node:fs";
 import { type FileHandle, lstat, open, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileStamp } from "./file-stamp.js";
-import { gitHead, gitHome, type GitQuestion, type GitReadOptions, type GitResult, runGitAsync } from "./git.js";
+import { foundGitLayout, gitHead, gitHome, type GitQuestion, type GitReadOptions, type GitResult, outsideGitAsync, runGitAsync } from "./git.js";
 import { openNoFollow } from "./no-follow.js";
 import { checkoutLayout } from "./git-guard/git-folder.js";
 
@@ -145,10 +145,12 @@ async function folderAt(path: string): Promise<string | undefined> {
 
 /** Keep the bounded, no-follow reads here. Git answers where they cannot describe the layout. */
 async function layoutOf(cwd: string): Promise<Layout | undefined> {
-  return await checkoutLayout(cwd, async path => {
+  const layout = await checkoutLayout(cwd, async path => {
     const text = await fileText(path);
     return text === "absent" ? null : text;
   });
+  if (layout !== undefined) foundGitLayout(cwd);
+  return layout;
 }
 
 /** The branch `HEAD` names (`refs/heads/...`), the commit it holds detached, or undefined where only Git can say. */
@@ -407,6 +409,7 @@ export function gitHeadReader(options: GitHeadReaderOptions = {}): GitHeadReader
     const kept = keptAnswer(held.get(cwd), read);
     if (kept !== undefined) return kept.head;
     held.delete(cwd);
+    if (read === undefined && await outsideGitAsync(cwd)) return undefined;
     const asked = await askHead(cwd, readOptions.signal);
     const vouched = vouchedBy(read, asked);
     if (vouched !== undefined) held.set(cwd, vouched);
