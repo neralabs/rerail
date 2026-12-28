@@ -74,12 +74,13 @@ async function eventFiles(rerailHome: string): Promise<string[]> {
 const eventName = (arrivedAt: number): string => `${String(arrivedAt).padStart(13, "0")}-7-1-${arrivedAt}-5.json`;
 
 /**
- * SQLite opens a separate handle without sharing deletion on Windows. No SQL runs on the event file.
- * For "None", LockFileEx also keeps the taker's handle from reading the bytes, even with backup privilege.
+ * SQLite opens a separate handle without sharing deletion on
+ * Windows; Node's own `fs.open` shares it, so its handle would hold nothing. No SQL runs on the event file.
+ * For "locked", LockFileEx also keeps the taker's handle from reading the bytes, even with backup privilege.
  */
-async function heldOpen(path: string, share: "Read" | "None", check: () => Promise<void>): Promise<void> {
+async function heldOpen(path: string, hold: "open" | "locked", check: () => Promise<void>): Promise<void> {
   using file = new DatabaseSync(path, { readOnly: true });
-  const lock = share === "None" ? loadNativeBinding().tryLockExclusive(path) : undefined;
+  const lock = hold === "locked" ? loadNativeBinding().tryLockExclusive(path) : undefined;
   if (lock === null) throw new Error(`Could not lock ${path}`);
   try {
     await check();
@@ -186,7 +187,7 @@ describe("the home's untaken events", () => {
     onTestFinished(() => stderr.mockRestore());
     const taker = untakenEventTaker(rerailHome, keeper());
     try {
-      await heldOpen(held, "Read", async () => {
+      await heldOpen(held, "open", async () => {
         await taker.taken();
         expect(existsSync(held)).toBe(true);
       });
@@ -562,18 +563,18 @@ describe("the home's untaken events", () => {
 
   // Windows lets a program hold a file so that no one can remove it, or read it either; other systems have no such hold.
   it.runIf(process.platform === "win32").each([
-    { share: "Read", hold: "open for reading", delivered: ["held"] },
-    { share: "None", hold: "with its bytes locked", delivered: [] },
+    { hold: "open", label: "open for reading", delivered: ["held"] },
+    { hold: "locked", label: "with its bytes locked", delivered: [] },
   ] as const)(
-    "count for no hook, and remove at a later pass, a file held $hold, handed on at most once",
-    async ({ share, delivered }) => {
+    "count for no hook, and remove at a later pass, a file held $label, handed on at most once",
+    async ({ hold, delivered }) => {
       const rerailHome = await home();
       await leaveUntaken(rerailHome, 7, "held", 1_000);
       const [name] = await eventFiles(rerailHome);
       const folder = untakenFolderId(rerailHome)!;
       const handler = keeper();
       const taker = untakenEventTaker(rerailHome, handler);
-      await heldOpen(join(rerailHome, UNTAKEN_EVENTS_DIR, name!), share, async () => {
+      await heldOpen(join(rerailHome, UNTAKEN_EVENTS_DIR, name!), hold, async () => {
         // As an active session's next hooks start passes while the file is held.
         for (let pass = 0; pass < 3; pass += 1) await taker.taken();
         expect(handler.events.map(event => event.body)).toEqual(delivered);
@@ -583,7 +584,7 @@ describe("the home's untaken events", () => {
       });
       await taker.taken();
       expect(await eventFiles(rerailHome)).toEqual([]);
-      // Before, a file held sharing None was lost at the pass that could not read it.
+      // Before, a file whose bytes were locked was lost at the pass that could not read it.
       expect(handler.events.map(event => event.body)).toEqual(["held"]);
     },
   );
