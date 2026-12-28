@@ -1011,8 +1011,10 @@ describe("gitExcludeFiles", () => {
 
   it("answers undefined outside a Git checkout, and when Git does not answer: no files is not its answer", async () => {
     const { root, home } = await isolatedRepository();
+    const { total } = gitStartCounts();
     expect(await gitExcludeFiles(home)).toBeUndefined();
     expect(await gitIgnoreAndConfigFiles(home)).toBeUndefined();
+    expect(gitStartCounts().total - total).toBe(0);
     const stopped = new AbortController();
     stopped.abort();
     expect(await gitExcludeFiles(root, { signal: stopped.signal })).toBeUndefined();
