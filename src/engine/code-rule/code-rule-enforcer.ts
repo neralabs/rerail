@@ -1,11 +1,13 @@
 import type { DirectoryAnalysisRegistration } from "../native/analysis-scope.js";
 import { type Dirent, type Stats } from "node:fs";
+import { readInCheckoutAsync } from "./edit-findings/checkout-file.js";
 import { lstat, mkdtemp, opendir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, posix, relative, resolve, sep } from "node:path";
 import { setImmediate as yieldToHost, setTimeout as pause } from "node:timers/promises";
-import { editViolations, type ReportBase } from "./edit-findings/generated-lines.js";
-import { deliverSteer, steerSourceOf, type SteerTarget } from "./edit-findings/steer-publication.js";
+import { afterReportedTie, editViolations, hasSurvivingGeneratedLines, type ReportBase } from "./edit-findings/generated-lines.js";
+import { deliverSteer, steerDropped, steerSourceOf, type SteerTarget } from "./edit-findings/steer-publication.js";
+import { type Gathered, type KeptBase, measuredBase, OwedEdits } from "../rr/rr-edit-runs.js";
 import { CheckoutRerailRuns, type StreamedAuditResults } from "../rr/rr-checkout-runs.js";
 import { z } from "zod";
 import {
@@ -70,7 +72,7 @@ import { assertContentStoreOwner, ownedContentStorePath } from "../native/main-i
 import { physicalPath, withinCheckout } from "../catalog/checkout-control.js";
 import { SOURCE_LANGUAGES, SOURCE_NAMES, sourceLanguageOfPath, UNLISTED_TEXT_LANGUAGE } from "./code-rule-languages.js";
 import { binaryPrefix } from "./binary-prefix.js";
-import { withinEngineDeadline } from "../native/engine-call-deadline.js";
+import { EngineCallTimeout, withinEngineDeadline } from "../native/engine-call-deadline.js";
 import { IGNORED_DIRECTORIES } from "./ignored-directories.js";
 import { SENSITIVE_FILE_NAMES, SENSITIVE_FOLDER_NAMES, sensitiveByName } from "../path-boundary.js";
 
@@ -79,15 +81,14 @@ export { SOURCE_LANGUAGES };
 
 /** The largest source file the repository walk reads. */
 export const MAX_SOURCE_BYTES = 32_000_000;
-const MAX_PENDING_BYTES = 8 * 1024 * 1024;
+/** The most bytes of edit text the enforcer keeps in memory for its checks; an edit past it is kept in a spool file. */
+export const MAX_PENDING_BYTES = 8 * 1024 * 1024;
 const AUDIT_BATCH_FILES = 32;
 const AUDIT_CHUNK_BYTES = 1024 * 1024;
 const AUDIT_MAX_DURATION_MS = 5 * 60_000;
 /** The most source files the repository walk reads. */
 export const AUDIT_MAX_FILES = 100_000;
 const AUDIT_MAX_FAILURES = 20;
-/** The recorded `package` facts of a source a superseded evaluation repackaged: never equal to any facts' JSON, so the source is resent. */
-const UNREPORTED_FACTS = "\0unreported";
 /** The most source bytes the repository walk reads in total. */
 export const AUDIT_MAX_SOURCE_BYTES = 512 * 1024 * 1024;
 /**
@@ -216,13 +217,21 @@ type WorkspaceFile = { language: CodeRuleSourceLanguage; path: string; source: s
  * has the next request that does not defer answer for this one's paths too (`#applyRequest`).
  */
 type ApplyRequest = { files: WorkspaceFile[]; removed: string[]; deferGlobal?: boolean; quiet?: boolean; carryReplaced?: boolean };
+type EditEnd =
+  | { kind: "checked" | "overtaken"; status: "completed" | "failed"; violations: CodeRuleViolation[]; failures: AuditFailure[] }
+  | { kind: "error" | "timeout" | "unreadable"; problem: AuditFailure }
+  | { kind: "superseded" | "interrupted" };
 type StoredEdit = {
   edit?: CodeRuleEdit;
   spool?: string;
+  /** A retry checks the current text but reports only unchanged lines of this earlier write. */
+  projected?: Pick<Gathered, "edit" | "base">;
   /** The edit's language, kept beside a spooled edit so its facts can be compared without reading it back. */
   language: CodeRuleSourceLanguage;
   bytes: number;
   references: number;
+  /** All native edit calls have the same deadline. A new write gets its own attempt and retry. */
+  timedOut?: boolean;
   revision: number;
   scope: AuditScope;
   mode: AuditMode;
@@ -230,6 +239,12 @@ type StoredEdit = {
   attributed: AuditAttributed;
   auditId: string | undefined;
 };
+
+/** A log audit measures its own change. Only a write that can steer carries unreported lines forward. */
+function keepsReportBase(edit: StoredEdit): boolean {
+  return edit.scope === "ai-output" && edit.mode === "steer";
+}
+
 /**
  * The edits an evaluator has yet to check, one per path, in the order they came. `next` gives first the oldest that may
  * steer the session (a mode other than `log`): a walk of the other worktrees queues what it found in `log` mode, which
@@ -284,16 +299,26 @@ class PendingEdits extends Map<string, StoredEdit> {
     return new Set([...this.values()].map(stored => stored.revision));
   }
 }
+/**
+ * A source's preimage whose lines no steer carried (`#unreported`): an edit a later one superseded or left unreported,
+ * or one whose steer was skipped or discarded before queueing.
+ */
+type UnpublishedBase = KeptBase & { readonly published: false; readonly revision?: undefined; ifDelivered?: undefined };
+/**
+ * A source's preimage whose findings went out as a steer at `revision`, which a later revision may drop before delivery.
+ * Where it is delivered, an earlier write before a tie or a later failed edit can still need reporting (`ifDelivered`).
+ */
+type PublishedBase = KeptBase & { readonly published: true; readonly revision: number; ifDelivered?: KeptBase };
 /** What `#repackagedSources` reads an edit's rechecked sources with. */
 type RecheckContext = { packages: ReadonlyMap<string, string>; cache: SourceFactsCache; serverGraph: boolean; overlay: SourceOverlay | undefined };
 /** One apply of several edits (`#applyTogether`): its evaluation, and the sources each edit repackaged. */
 type AppliedTogether = {
   evaluation: Evaluation;
   repackaged: ReadonlyMap<string, CodeRuleEdit[]>;
-  /** Marks `sources` as sent with facts no later edit matches, as `#apply`'s `unreported` does for a superseded edit. */
-  unreported: (sources: readonly CodeRuleEdit[]) => void;
 };
 type PreparedWorkspace = {
+  /** Package facts sent to this workspace, including during replay. */
+  packages: Map<string, string>;
   workspace: NativeCodeRuleDslWorkspace;
   version: string;
   provenance: readonly AuditRuleProvenance[];
@@ -692,6 +717,18 @@ function recordSentPackages(packages: Map<string, string>, edit: CodeRuleEdit, f
     if (loadNativeBinding().readsPackageManifests(file.language)) packages.set(file.path, JSON.stringify(file.package ?? null));
 }
 
+/**
+ * Whose a batch's `.rerail` check is, in the session `sessionId`: the check of the edit runs in the checkout's session,
+ * and its steer rides the edit's answer when it ends within the boundary's wait. A change no agent made (`unattributed`)
+ * is recorded as the repository's, as its JSON audit is, and steers no one; one only other sessions' agents claim is
+ * theirs to check (undefined).
+ */
+function rerailOwner(attributed: AuditAttributed, sessionId: string): AuditOwner | undefined {
+  if (attributed.attribution === "unattributed") return "repository";
+  if (attributed.claimants === undefined || attributed.claimants.some(claimant => claimant.sessionId === sessionId)) return "session";
+  return undefined;
+}
+
 /** Generated snapshots and repository audits have independent native state. */
 export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   readonly #workspaceRoot: string;
@@ -729,12 +766,14 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   #sessionId: string | undefined;
   #revision = 0;
   readonly #versions = new Map<string, number>();
+  // not checkout-keyed: workspace paths as in #versions. Only a check that covers the writer's lines can take over.
+  readonly #lastWrite = new Map<string, number>();
   readonly #workspaceRevisions = new Map<NativeCodeRuleDslWorkspace, number>();
   readonly #workspaceEvaluations = new Map<NativeCodeRuleDslWorkspace, Evaluation>();
-  /** The `package` (as JSON, `null` for none) of each ECMA source `#apply` gave a workspace, by path. */
-  readonly #workspacePackages = new Map<NativeCodeRuleDslWorkspace, Map<string, string>>();
   readonly #workspaceStorage = new Map<NativeCodeRuleDslWorkspace, Promise<boolean>>();
   readonly #pending = new PendingEdits();
+  /** Native attempts waiting for another event, outside the pump that drains `#pending`. */
+  readonly #owed: OwedEdits;
   /** A tie's change of each file the session took as its own, for the pump to put into the workspace (`#applyAdoptions`). */
   readonly #adoptions = new Map<string, StoredEdit>();
   readonly #applied = new Map<string, StoredEdit>();
@@ -759,11 +798,18 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   readonly #auditFindings = new Map<string, { revision: number; mode: AuditMode; violations: CodeRuleViolation[] }>();
   /**
    * Per source, in ai-output scope, the preimage of its oldest edit whose generated lines may not have reached the agent:
-   * an edit a later one superseded or left unreported (`published: false`), or one whose findings were published as a
-   * steer that a later revision may have dropped before delivery (`published: true`, confirmed by the runtime's
-   * `undelivered`). The source's next edit reports what it generated since then (`#reportBase`).
+   * unpublished, or published as a steer the runtime may say a later revision dropped before delivery. The source's
+   * next edit reports what it generated since then (`#reportBase`). Each keeps the text that edit left (`written`),
+   * which tells whether another program changed the file before the next edit.
    */
-  readonly #unreported = new Map<string, { base: ReportBase; published: boolean }>();
+  readonly #unreported = new Map<string, UnpublishedBase | PublishedBase>();
+  /**
+   * Applied sources whose repackaged findings were left unpublished (by a superseded manifest edit or a tie's
+   * adoption): carried across workspace replacements so replaying them with the new facts on disk never hides them
+   * from the replacement check.
+   */
+  // not checkout-keyed: workspace paths as in #unreported.
+  readonly #unreportedRepackaged = new Set<string>();
   #spoolDirectory: string | undefined;
   #spoolSequence = 0;
   readonly #spoolRemovals = new Set<Promise<void>>();
@@ -772,11 +818,9 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   #busy = false;
   /** The edit being checked, while one is. */
   #checking: StoredEdit | undefined;
-  /**
-   * The edits a check of several (`#checkTogether`) has yet to finish, by path: their revisions are not published before
-   * them. Each leaves as it ends, checked or failed; what fails them all fails those still here.
-   */
-  #unfinished: [string, StoredEdit][] = [];
+  /** Only #finishEdit removes an attempt. A revision cannot publish while any of its edits still owes a result. */
+  // not checkout-keyed: the edits this enforcer is checking, each removed when its check ends.
+  readonly #unfinished = new Map<StoredEdit, string>();
   /** Told as the pump ends a check, or ends: what a wait for the edits that may steer wakes on (`settleGeneratedEdits`). */
   readonly #checkEnds = new Set<() => void>();
   #closing = false;
@@ -841,6 +885,11 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     this.#catalog = catalog;
     this.#workspaceRoot = resolve(options.workspaceRoot);
     this.#steerDelivery = options.steerDelivery;
+    this.#owed = new OwedEdits(this.#workspaceRoot, (path, revision) => {
+      // A legacy drop answer is consumed on read and has no current revision. Leave it to the next write.
+      if (this.#sessionId === undefined || this.#steerDelivery.sourceRevision === undefined) return undefined;
+      return steerDropped(this.#steerTarget(this.#sessionId), path, revision, "native");
+    });
     this.#scope = options.scope ?? DEFAULT_AUDIT_SETTINGS.scope;
     this.#mode = options.mode ?? DEFAULT_AUDIT_SETTINGS.mode;
     // The answer before any revision, set here rather than through `#answerWith` so the field is definitely assigned.
@@ -1003,6 +1052,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   /** The agent's turn ended: the `.rerail` run after this session's edits starts without waiting for quiet. */
   turnEnded(): void {
     this.#rerail?.turnEnded();
+    this.#owed.turnEnded();
   }
 
   /**
@@ -1108,17 +1158,30 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * opens there is nothing to replace: opening prepares from the catalog as it is then.
    */
   refreshCodeRules(): void {
-    if (this.#closing || this.#sessionId === undefined) return;
+    if (this.#readRules()) this.#retryOwed();
+  }
+
+  #readRules(): boolean {
+    if (this.#closing || this.#sessionId === undefined) return false;
     try {
       this.#catalog.refresh();
       this.#reportQuarantined();
       this.#rerail?.rulesChanged();
       this.#replaceWhenChanged();
+      return true;
     } catch (error) {
-      this.#readFailures.set(
-        "catalog",
-        failure("catalog", "adapter-error", errorMessage(error), undefined, "evaluate"),
-      );
+      this.#readFailures.set("catalog", failure("catalog", "adapter-error", errorMessage(error), undefined, "evaluate"));
+      return false;
+    }
+  }
+
+  /** Checks again what this session's native checks owe; a failure to look is listed under its own name until a look succeeds. */
+  #retryOwed(): void {
+    try {
+      this.#owed.event();
+      this.#readFailures.delete("owed");
+    } catch (error) {
+      this.#readFailures.set("owed", failure("owed", "adapter-error", errorMessage(error), undefined, "evaluate"));
     }
   }
 
@@ -1137,17 +1200,12 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   }
 
   async auditGeneratedEdits(sessionId: string, batch: CodeRuleEditBatch): Promise<CodeRuleResponse> {
-    this.#enterRevision(sessionId, batch.revision);
-    const mode = batch.mode ?? this.#mode;
     const attributed = batch.attributed ?? {};
+    const owner = rerailOwner(attributed, sessionId);
+    const mode = batch.mode ?? this.#mode;
+    const retry = this.#enterRevision(sessionId, batch, owner === "session" && mode !== "log");
     const own = batch.edits.filter(edit => this.#ownsEdit(edit.path));
-    // The `.rerail` check of the edit runs in the checkout's session; its steer rides the edit's answer when it ends
-    // within the boundary's wait. A change no agent made (`unattributed`) is recorded as the repository's, as its JSON
-    // audit is, and steers no one; one only other sessions' agents claim is theirs to check.
-    if (attributed.attribution === "unattributed") this.#checkRerail(own, batch.revision, mode, "repository");
-    else if (attributed.claimants === undefined || attributed.claimants.some(claimant => claimant.sessionId === sessionId)) {
-      this.#checkRerail(own, batch.revision, mode, "session");
-    }
+    if (owner !== undefined) this.#checkRerail(own, batch.revision, mode, owner);
     if (this.#scope === "repository") return this.#auditRepositoryEdits(batch, mode, attributed);
     const scope = this.#scope;
     for (const edit of own.filter(edit => this.#readsPath(edit.path))) {
@@ -1155,62 +1213,75 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       await this.#queueGeneratedEdit(edit, batch.revision, scope, mode, attributed);
     }
     this.#schedule();
+    if (retry) this.#retryOwed();
     return this.#response(batch.revision);
   }
 
   /**
    * Takes the changes of a tie another claimant's evaluator audited as this session's own (`CodeRuleAuditor.adoptEdits`).
-   * An older edit of a file is superseded as a newer edit would supersede it, so nothing it held is published at the
-   * older revision, and its findings are not steered again. The tied text goes into the workspace, in turn with the
-   * edits queued (`#applyAdoptions`), so a rule that reads other files reads it, and audits nothing. In ai-output scope
-   * the next edit of the file measures its lines from the tie's change, published at this revision: it reports the
-   * tie's lines again only where the runtime says a newer revision dropped that steer before the agent heard it
-   * (`#reportBase`). Lines an older edit of the session left unreported stay unreported, so the next edit reports them,
-   * with the tie's.
+   * Apply the text in queue order for rules that read other files, without another audit of the tie. In ai-output
+   * scope the tie checked only its own lines. Leave an earlier write for this session's next rules read or turn end,
+   * or for its next write if that comes first (`#measureFromTie`). Each lane, the `.rerail` ones too, holds the tie's
+   * steer as its own, so one dropped before the agent hears it is checked again then (`OwedEdits.adopt`).
    */
   async adoptEdits(sessionId: string, batch: Pick<CodeRuleEditBatch, "revision" | "edits">): Promise<void> {
-    this.#enterRevision(sessionId, batch.revision);
-    for (const edit of batch.edits.filter(edit => this.#ownsEdit(edit.path))) {
+    this.#enterRevision(sessionId, batch);
+    const own = batch.edits.filter(edit => this.#ownsEdit(edit.path));
+    this.#rerail?.adopt(own, batch.revision, this.#scope, this.#mode);
+    for (const edit of own) {
       this.#versions.set(edit.path, batch.revision);
       this.#sourceFindings.delete(edit.path);
       this.#auditFindings.delete(edit.path);
       // A repository audit reads the files on disk, which hold the tie's change already.
       if (this.#scope === "repository" || !this.#readsPath(edit.path)) continue;
       await this.#supersedePending(edit.path);
-      if (this.#scope === "ai-output") this.#measureFromTie(edit);
+      if (this.#scope === "ai-output") this.#measureFromTie(edit, batch.revision);
+      this.#adoptSent(edit, batch.revision);
       await this.#queueAdoption(edit, batch.revision);
     }
     this.#schedule();
   }
 
-  /** The edit of `path` still queued, superseded by a tie's change: its lines, never reported, wait for the next edit. */
+  /**
+   * The tie's steer reaches this session at `revision` (`steerTied`): the native record holds it as its own, so a newer
+   * revision that drops it before the agent hears it checks the tie's lines again at the next event (`OwedEdits.adopt`).
+   */
+  #adoptSent(edit: CodeRuleEdit, revision: number): void {
+    const file = { edit, base: edit, revision, scope: this.#scope, mode: this.#mode, projectOnRead: true };
+    this.#owed.adopt(file, async ([dropped]) => {
+      this.#trackAudit(this.#retryCurrentFile(dropped!, {}), true);
+    });
+  }
+
+  /** A tie or a newer edit takes the path. Remove the queued attempt before awaiting its preimage. */
   async #supersedePending(path: string): Promise<void> {
     const previous = this.#pending.get(path);
-    if (previous === undefined) return;
-    // Out of the queue before any await, as `#queueGeneratedEdit` takes a superseded edit out.
+    if (previous === undefined || this.#closing) return;
     this.#pending.delete(path);
     previous.auditId ??= this.#startAudit(previous.scope, previous.mode, previous.revision, [path], null, undefined, undefined, previous.attributed);
-    this.#finishAudit(previous.auditId, "superseded", [], []);
+    this.#finishEdit(path, previous, { kind: "superseded" });
     try {
-      if (previous.scope === "ai-output")
-        this.#unreported.set(path, { base: this.#reportBase(path, await this.#preimageOf(previous)), published: false });
+      if (keepsReportBase(previous)) {
+        const { base, written } = await this.#preimageOf(previous);
+        this.#unreported.set(path, { base: previous.projected?.base ?? this.#reportBase(path, base), written, published: false });
+      }
+      this.#deferEdit(path, previous);
     } finally {
       this.#release(previous);
     }
   }
 
   /**
-   * What the next edit of a tied file measures from in ai-output scope (`#unreported`). Lines an older edit of the
-   * session never reported stay to be reported, with the tie's after them; a published older edit's base gives way to
-   * the tie's change, whose steer is the newest the session was sent for the file.
+   * The runtime has already dropped any queued steer for the older write. If the tie's steer drops too, measure
+   * both edits together. Otherwise project only the writer's unheard lines onto the next edit's starting text.
    */
-  #measureFromTie(edit: CodeRuleEdit): void {
-    if (this.#unreported.get(edit.path)?.published === false) return;
-    const base: ReportBase = {
-      ...(edit.previousText === undefined ? {} : { previousText: edit.previousText }),
-      ...(edit.previousReadError === undefined ? {} : { previousReadError: edit.previousReadError }),
-    };
-    this.#unreported.set(edit.path, { base, published: true });
+  #measureFromTie(edit: CodeRuleEdit, revision: number): void {
+    const earlier = this.#unheard(edit.path);
+    const base = earlier === undefined ? edit : measuredBase(earlier, edit);
+    this.#unreported.set(edit.path, {
+      base, written: edit.generatedText, published: true, revision,
+      ...(earlier === undefined ? {} : { ifDelivered: { base: afterReportedTie(base, edit), written: edit.generatedText } }),
+    });
   }
 
   /** Keeps a tie's change of a file for the pump to put into the workspace (`#applyAdoptions`); a later one replaces it. */
@@ -1234,8 +1305,8 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
         if (prepared === undefined || this.#closing) continue;
         const edit = await this.#load(stored);
         if (this.#closing) continue;
-        const { unreported } = await this.#apply(prepared.workspace, edit);
-        unreported();
+        const { repackaged } = await this.#apply(prepared, edit);
+        this.#markRepackaged(repackaged);
         this.#replaceAppliedEdit(path, stored, edit);
       } catch (error) {
         // The workspace keeps its older text of the file until the session's next edit of it: nothing is audited here.
@@ -1255,12 +1326,34 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     if (check !== undefined) this.#trackAudit(check, owner === "session" && mode !== "log");
   }
 
-  /** Takes `revision` as the session's newest, with the rules as they are now. */
-  #enterRevision(sessionId: string, revision: number): void {
+  /**
+   * Takes `revision` as the session's newest, with the rules as they are now. Where the batch is the session's own
+   * write (`written`), its `.rerail` checks are told first of each file whose text it could read, which that write's
+   * own check takes (`CheckoutRerailRuns.writing`), so reading the rules here starts no check of the file's older text
+   * that the write's check then supersedes. Neither a log audit nor a file the write could not read can steer, so the
+   * reading still checks a dropped warning for that file.
+   */
+  #enterRevision(sessionId: string, { revision, edits }: Pick<CodeRuleEditBatch, "revision" | "edits">, written?: boolean): boolean {
     if (this.#sessionId !== sessionId || this.#closing) throw new Error("Executable policy enforcer session mismatch");
     if (revision <= this.#revision) throw new Error("Executable policy revisions must increase");
     this.#revision = revision;
+    this.#takeWrites(edits, written);
+    // The native queue holds one edit per path. Queue the incoming batch before releasing a retry of its file.
+    if (written !== undefined && this.#scope !== "repository") return this.#readRules();
     this.refreshCodeRules();
+    return false;
+  }
+
+  #takeWrites(edits: readonly CodeRuleEdit[], written: boolean | undefined): void {
+    // Another session's tie check covers the earlier write only when it checks the whole file.
+    for (const edit of edits) {
+      const coversWrite = written === undefined ? this.#scope !== "ai-output" : written && edit.readError === undefined;
+      if (coversWrite) {
+        this.#lastWrite.set(edit.path, this.#revision);
+        this.#owed.supersede(edit.path);
+      } else this.#owed.supersede(edit.path, "log");
+    }
+    if (written) this.#rerail?.writing(edits.filter(edit => edit.readError === undefined).map(edit => edit.path));
   }
 
   /** Whether an edit of `path` is this checkout's to check: inside it, and not a file Git ignores while the lane follows `.gitignore`. */
@@ -1301,29 +1394,11 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       } finally {
         this.#storing.delete(storing);
       }
+      if (this.#pending.has(edit.path)) await this.#supersedePending(edit.path);
       if (this.#closing) {
         this.#startAudit(scope, mode, revision, [edit.path], null, undefined, undefined, attributed);
         this.#release(stored);
         return;
-      }
-      const previous = this.#pending.get(edit.path);
-      if (previous !== undefined) {
-        // Out of the queue before any await, so the pump never evaluates an edit whose audit ends here.
-        this.#pending.delete(edit.path);
-        previous.auditId ??= this.#startAudit(previous.scope, previous.mode, previous.revision, [edit.path], null, undefined, undefined, previous.attributed);
-        this.#finishAudit(previous.auditId, "superseded", [], []);
-        try {
-          // Its lines were never reported: the edit that supersedes it reports them with its own.
-          if (previous.scope === "ai-output")
-            this.#unreported.set(edit.path, { base: this.#reportBase(edit.path, await this.#preimageOf(previous)), published: false });
-        } finally {
-          this.#release(previous);
-        }
-        if (this.#closing) {
-          this.#startAudit(scope, mode, revision, [edit.path], null, undefined, undefined, attributed);
-          this.#release(stored);
-          return;
-        }
       }
       this.#pending.set(edit.path, stored);
     } catch (error) {
@@ -1391,6 +1466,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     if (this.#closing) return;
     this.#keepPendingAudits();
     this.#rerailClosed = this.#rerail?.close();
+    this.#owed.close();
     this.#closing = true;
     this.#interruptSessionAudits(options);
     this.#workspace?.workspace.close();
@@ -1399,8 +1475,11 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
 
   /** Edits cancelled before evaluation keep their work, without claiming a compiled-rule revision. */
   #keepPendingAudits(): void {
-    for (const [path, stored] of this.#pending)
+    for (const [path, stored] of this.#pending) {
       stored.auditId ??= this.#startAudit(stored.scope, stored.mode, stored.revision, [path], null, undefined, undefined, stored.attributed);
+      this.#finishEdit(path, stored, { kind: "interrupted" });
+    }
+    for (const [stored, path] of this.#unfinished) this.#finishEdit(path, stored, { kind: "interrupted" });
   }
 
   /** Ends the session's running audits, or only this evaluator's where the session's are not its to end. */
@@ -1442,7 +1521,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     this.#workspaceRevisions.clear();
     this.#workspaceStorage.clear();
     this.#workspaceEvaluations.clear();
-    this.#workspacePackages.clear();
+    this.#unreportedRepackaged.clear();
     this.#ownedAudits?.close();
   }
 
@@ -1542,24 +1621,21 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     this.#workspaceStorage.set(workspace, storage);
     this.#workspaceRevisions.set(workspace, 0);
     this.#workspaceEvaluations.set(workspace, emptyEvaluation());
-    this.#workspacePackages.set(workspace, new Map());
     const crossFile = snapshot.codeRules.some(rule => rule.crossFile);
-    return { workspace, version: snapshot.version, provenance: snapshot.provenance, codeRules: snapshot.codeRules, storage, crossFile };
+    return { workspace, packages: new Map(), version: snapshot.version, provenance: snapshot.provenance, codeRules: snapshot.codeRules, storage, crossFile };
   }
 
   #disposeWorkspace(workspace: NativeCodeRuleDslWorkspace): void {
     workspace.close();
     this.#workspaceRevisions.delete(workspace);
     this.#workspaceEvaluations.delete(workspace);
-    this.#workspacePackages.delete(workspace);
     this.#workspaceStorage.delete(workspace);
   }
 
   /**
    * Gives up on `workspace`, whose engine call ran past its deadline (`withinEngineDeadline`): closed, so the call holds
    * the engine's CPU slot no more and every other workspace's checks go on. The session's checks go on in a new
-   * workspace of the same rules, which `#run` installs before its next check, given every applied edit again; the edit
-   * the engine never finished was never applied, so it is not given again.
+   * workspace of the same rules. Replay restores applied edits only. The first timeout leaves one retry for the next event.
    */
   #giveUpOn(workspace: NativeCodeRuleDslWorkspace): void {
     workspace.close();
@@ -1608,14 +1684,20 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     // One facts cache for the pass: each package's graph is walked on disk once, not once per applied source.
     const facts = sourceFactsCache();
     for (const stored of this.#applied.values())
-      await this.#apply(replacement.workspace, await this.#load(stored), facts);
+      await this.#apply(replacement, await this.#load(stored), facts);
     return await this.#applyRequest(replacement.workspace, { files: [], removed: [] });
   }
 
   /** Makes `replacement`, given every applied edit and evaluated as `result`, the workspace that checks edits. */
   #install(replacement: PreparedWorkspace, result: Evaluation): void {
     this.#replacement = undefined;
-    if (this.#workspace !== undefined) this.#disposeWorkspace(this.#workspace.workspace);
+    if (this.#workspace !== undefined) {
+      // A quiet replay can read a manifest change that no hook reported. Only an installed replay counts.
+      for (const [path, facts] of replacement.packages) {
+        if (this.#workspace.packages.get(path) !== facts) this.#unreportedRepackaged.add(path);
+      }
+      this.#disposeWorkspace(this.#workspace.workspace);
+    }
     this.#workspace = replacement;
     this.#beginPassedOverAgain();
     this.#readFailures.delete("catalog");
@@ -1627,9 +1709,9 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * ends as superseded, and begins again as `#take` reaches its edit, so each records the rules that check it.
    */
   #beginPassedOverAgain(): void {
-    for (const stored of this.#pending.values()) {
+    for (const [path, stored] of this.#pending) {
       if (stored.auditId === undefined) continue;
-      this.#finishAudit(stored.auditId, "superseded", [], []);
+      this.#finishEdit(path, stored, { kind: "superseded" });
       stored.auditId = undefined;
     }
   }
@@ -1642,12 +1724,8 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
         const problem = failure("worker", "adapter-error", errorMessage(error), undefined, "evaluate");
         this.#readFailures.set("worker", problem);
         for (const [path, stored] of this.#pending) {
-          this.#finishAudit(
-            this.#ensureStoredAudit(stored, path, (this.#replacement ?? this.#workspace)?.provenance ?? []),
-            "failed",
-            [],
-            [problem],
-          );
+          this.#ensureStoredAudit(stored, path, (this.#replacement ?? this.#workspace)?.provenance ?? []);
+          this.#finishEdit(path, stored, { kind: "error", problem });
           this.#release(stored);
         }
         this.#pending.clear();
@@ -1667,8 +1745,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       await this.#applyAdoptions();
       const taken = this.#take();
       if (taken.length === 0) return;
-      if (taken.length === 1) await this.#check(...taken[0]!);
-      else await this.#checkTogether(taken);
+      await this.#check(taken);
     }
   }
 
@@ -1685,55 +1762,133 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     const provenance = this.#workspace?.provenance ?? [];
     for (const [path, stored] of [...ahead, entry]) this.#ensureStoredAudit(stored, path, provenance);
     const taken = this.#takenWith(entry, ahead);
-    for (const [path] of taken) this.#pending.delete(path);
+    for (const [path, stored] of taken) {
+      this.#pending.delete(path);
+      this.#unfinished.set(stored, path);
+    }
     return taken;
   }
 
   /**
    * What of `entry` and the `log` edits `ahead` of it is checked next. Where no rule of the lane reads other files,
    * `entry` alone, before them: its findings do not depend on theirs. Where one does (`crossFile`), all of them in one
-   * apply (`#checkTogether`): `entry` is checked with their texts held, as in the order they came, and waits for
-   * one apply, not one per edit.
+   * apply (`#check`): `entry` is checked with their texts held, as in the order they came, and waits for
+   * one apply, not one per edit. A shared deadline cannot say which file held up the call. Retry alone in queue
+   * order so each successful log edit still supplies its text to the steering check.
    */
   #takenWith(entry: [string, StoredEdit], ahead: [string, StoredEdit][]): [string, StoredEdit][] {
-    return this.#workspace?.crossFile === false ? [entry] : [...ahead, entry];
+    if (this.#workspace?.crossFile === false) return [entry];
+    const batch = [...ahead, entry];
+    return batch.some(([, stored]) => stored.timedOut) ? [batch[0]!] : batch;
   }
 
-  /**
-   * Checks `taken`, an edit that may steer and the `log` edits queued ahead of it, in one apply. What throws for
-   * one edit (its text's load, reading or publishing its findings) fails that edit alone (`#failEdit`), as `#check`
-   * fails its one edit, and the others go on; what throws for all (their apply, a workspace gone) fails each edit not
-   * finished yet.
-   */
-  async #checkTogether(taken: readonly [string, StoredEdit][]): Promise<void> {
+  /** A return without a result is a failed attempt, never permission to release the last copy of an edit. */
+  async #check(taken: readonly [string, StoredEdit][]): Promise<void> {
     this.#busy = true;
     this.#checking = taken.at(-1)![1];
-    this.#unfinished = [...taken];
     try {
-      await this.#evaluateTogether(taken);
+      if (taken.length === 1) await this.#evaluatePendingEdit(...taken[0]!);
+      else await this.#evaluateTogether(taken);
     } catch (error) {
-      for (const [path, stored] of [...this.#unfinished]) await this.#failEdit(path, stored, error);
+      // Publication can throw after the audit ends. A batch handles that per edit in #finishTogether.
+      if (taken.length === 1) await this.#failEdit(...taken[0]!, error);
+      else await this.#failUnfinished(error);
     } finally {
+      if (this.#unfinished.size > 0) await this.#failUnfinished(new Error("Native edit check ended without a result"));
       this.#busy = false;
       this.#checking = undefined;
-      this.#unfinished = [];
       for (const [, stored] of taken) this.#release(stored);
       this.#endCheck();
     }
   }
 
-  /**
-   * An edit whose check threw: out of the unfinished first, so the publish after its record sends the revisions the
-   * edits finished before it made ready, then failed as `#recordPendingEvaluationError` fails it. A finding it recorded
-   * before the throw stands (an audit keeps its first result).
-   */
-  async #failEdit(path: string, stored: StoredEdit, error: unknown): Promise<void> {
-    this.#leaveUnfinished(stored);
-    await this.#recordPendingEvaluationError(path, stored, error);
+  async #failUnfinished(error: unknown): Promise<void> {
+    for (const [stored, path] of this.#unfinished) await this.#failEdit(path, stored, error);
   }
 
-  #leaveUnfinished(stored: StoredEdit): void {
-    this.#unfinished = this.#unfinished.filter(([, other]) => other !== stored);
+  /** Ending an attempt records why it ended and who, if anyone, must check the edit next. */
+  #finishEdit(path: string, stored: StoredEdit, end: EditEnd): void {
+    if ("status" in end) {
+      this.#finishAudit(stored.auditId, end.status, end.violations, end.failures);
+      if (end.kind === "overtaken") this.#checkUnderReplacement(path, stored);
+    } else if ("problem" in end) {
+      this.#finishAudit(stored.auditId, "failed", [], [end.problem]);
+      if (end.kind !== "unreadable") this.#retryFailure(path, stored, end.kind);
+    } else {
+      this.#finishAudit(stored.auditId, end.kind, [], []);
+    }
+    this.#unfinished.delete(stored);
+  }
+
+  #retryFailure(path: string, stored: StoredEdit, reason: "timeout" | "error"): void {
+    if (reason !== "timeout" || !stored.timedOut) this.#deferEdit(path, stored);
+    if (reason === "timeout") stored.timedOut = true;
+  }
+
+  /** A newer version replaces a log snapshot. A steer still needs a check on disk until another write takes it. */
+  #stillOwed(path: string, stored: StoredEdit): boolean {
+    if (stored.mode === "log") return this.#versions.get(path) === stored.revision;
+    return (this.#lastWrite.get(path) ?? 0) <= stored.revision;
+  }
+
+  /** Keep the stored text, including a spool that failed to load, until a retry takes it or a newer write replaces it. */
+  #deferEdit(path: string, stored: StoredEdit): void {
+    if (this.#closing || stored.edit?.readError !== undefined) return;
+    const { revision, scope, mode, language } = stored;
+    const edit = stored.edit ?? { path, language };
+    const base = keepsReportBase(stored) ? this.#failedBase(path, stored, edit) : edit;
+    if (!this.#stillOwed(path, stored)) return;
+    this.#keepFailed({ edit, base, revision, scope, mode, projectOnRead: mode === "steer" }, stored);
+  }
+
+  #keepFailed(file: Gathered, stored: StoredEdit): void {
+    stored.references++;
+    this.#owed.defer(file, async ([due]) => {
+      // A log audit checks its own snapshot. A steer must describe the file the agent can see now.
+      if (stored.mode === "log") this.#retryEdit(due!, stored);
+      else this.#trackAudit(this.#retryStored(due!, stored), true);
+    }, () => this.#release(stored));
+  }
+
+  async #retryStored(file: Gathered, stored: StoredEdit): Promise<void> {
+    try {
+      const report = this.#reportingEdit(stored, await this.#load(stored));
+      await this.#retryCurrentFile({ ...file, ...report }, stored.attributed, stored.timedOut);
+    } catch (error) {
+      if (this.#owed.current([file]).length) this.#keepFailed(file, stored);
+      throw error;
+    } finally {
+      this.#release(stored);
+    }
+  }
+
+  /** A failed publish still owes its base. An older steer that reached the agent owes nothing. */
+  #failedBase(path: string, stored: StoredEdit, edit: CodeRuleEdit): ReportBase {
+    this.#markUnreported(path, stored.revision);
+    // The runtime's drop query may itself have thrown. Leave it to the next check. If the earlier steer
+    // reached the agent, the first failed edit after it is still owed, even across a newer write.
+    const prior = this.#unreported.get(path);
+    if (prior !== undefined) {
+      if (prior.published && stored.edit !== undefined) prior.ifDelivered ??= { base: stored.edit, written: stored.edit.generatedText };
+      return prior.base;
+    }
+    // A spool owns its preimage until the pump loads it again.
+    if (stored.edit !== undefined) this.#unreported.set(path, { base: edit, written: edit.generatedText, published: false });
+    return edit;
+  }
+
+  /** Transfer one reference into the pump, with a fresh audit but the original attribution and reporting scope. */
+  #retryEdit({ edit: { path }, revision }: Gathered, stored: StoredEdit): void {
+    if (this.#closing || this.#versions.get(path) !== stored.revision) {
+      this.#release(stored);
+      return;
+    }
+    this.#owed.supersede(path, stored.mode);
+    this.#versions.set(path, revision);
+    stored.revision = revision;
+    stored.auditId = undefined;
+    this.#pending.set(path, stored);
+    this.#schedule();
   }
 
   /**
@@ -1749,14 +1904,14 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     // None could be read: what their reads made ready is published as the edit that may steer ends, as `#check` does.
     if (loaded.length === 0) return await this.#publishFor(...taken.at(-1)!);
     if (prepared === undefined) throw new Error("Policy workspace could not be initialized");
-    await this.#finishAllTogether(prepared.workspace, loaded);
+    await this.#finishAllTogether(prepared, loaded);
   }
 
   /** Applies `loaded` in one apply, then reads each edit's findings: the last, the one that may steer, first. */
-  async #finishAllTogether(workspace: NativeCodeRuleDslWorkspace, loaded: readonly [string, StoredEdit, CodeRuleEdit][]): Promise<void> {
+  async #finishAllTogether(prepared: PreparedWorkspace, loaded: readonly [string, StoredEdit, CodeRuleEdit][]): Promise<void> {
     for (const [path] of loaded) this.#readFailures.delete(path);
     this.#readFailures.delete("worker");
-    const applied = await this.#applyTogether(workspace, loaded.map(([, , edit]) => edit));
+    const applied = await this.#applyTogether(prepared, loaded.map(([, , edit]) => edit));
     for (const [path, stored, edit] of loaded) this.#replaceAppliedEdit(path, stored, edit);
     const [steering, ...others] = [loaded.at(-1)!, ...loaded.slice(0, -1)];
     await this.#finishTogether(steering!, applied);
@@ -1771,10 +1926,9 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * published. A throw while it does fails it alone (`#failEdit`).
    */
   async #finishTogether([path, stored, edit]: [string, StoredEdit, CodeRuleEdit], applied: AppliedTogether): Promise<void> {
-    this.#leaveUnfinished(stored);
     const repackaged = applied.repackaged.get(path) ?? [];
     try {
-      await this.#finishPendingEvaluation(path, stored, edit, applied.evaluation, repackaged, () => applied.unreported(repackaged));
+      await this.#finishPendingEvaluation(path, stored, edit, applied.evaluation, repackaged);
     } catch (error) {
       await this.#failEdit(path, stored, error);
     }
@@ -1810,25 +1964,9 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   #readable(path: string, stored: StoredEdit, edit: CodeRuleEdit): boolean {
     const readFailure = this.#readFailureForEdit(path, edit);
     if (readFailure === undefined) return true;
-    this.#leaveUnfinished(stored);
     this.#readFailures.set(path, readFailure);
-    this.#finishAudit(stored.auditId, "failed", [], [readFailure]);
+    this.#finishEdit(path, stored, { kind: "unreadable", problem: readFailure });
     return false;
-  }
-
-  async #check(path: string, stored: StoredEdit): Promise<void> {
-    this.#busy = true;
-    this.#checking = stored;
-    try {
-      await this.#evaluatePendingEdit(path, stored);
-    } catch (error) {
-      await this.#failEdit(path, stored, error);
-    } finally {
-      this.#busy = false;
-      this.#checking = undefined;
-      this.#release(stored);
-      this.#endCheck();
-    }
   }
 
   async #evaluatePendingEdit(path: string, stored: StoredEdit): Promise<void> {
@@ -1837,19 +1975,13 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     stored.auditId ??= this.#startAudit(stored.scope, stored.mode, stored.revision, [path], prepared, undefined, undefined, stored.attributed);
     const edit = await this.#load(stored);
     if (this.#closing) return;
-    const readFailure = this.#readFailureForEdit(path, edit);
-    if (readFailure !== undefined) {
-      this.#readFailures.set(path, readFailure);
-      this.#finishAudit(stored.auditId, "failed", [], [readFailure]);
-      await this.#publishReady();
-      return;
-    }
+    if (!this.#readable(path, stored, edit)) return this.#publishReady();
     if (prepared === undefined) throw new Error("Policy workspace could not be initialized");
     this.#readFailures.delete(path);
     this.#readFailures.delete("worker");
-    const { evaluation, repackaged, unreported } = await this.#apply(prepared.workspace, edit);
+    const { evaluation, repackaged } = await this.#apply(prepared, edit);
     this.#replaceAppliedEdit(path, stored, edit);
-    await this.#finishPendingEvaluation(path, stored, edit, evaluation, repackaged, unreported);
+    await this.#finishPendingEvaluation(path, stored, edit, evaluation, repackaged);
   }
 
   #readFailureForEdit(path: string, edit: CodeRuleEdit): AuditFailure | undefined {
@@ -1862,11 +1994,17 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   #replaceAppliedEdit(path: string, stored: StoredEdit, edit: CodeRuleEdit): void {
     const previous = this.#applied.get(path);
     if (previous !== undefined) this.#release(previous);
-    if (edit.deleted) this.#applied.delete(path);
-    else {
+    if (edit.deleted) {
+      this.#applied.delete(path);
+      this.#unreportedRepackaged.delete(path);
+    } else {
       stored.references += 1;
       this.#applied.set(path, stored);
     }
+  }
+
+  #markRepackaged(sources: readonly CodeRuleEdit[]): void {
+    for (const source of sources) this.#unreportedRepackaged.add(source.path);
   }
 
   /**
@@ -1880,22 +2018,29 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     edit: CodeRuleEdit,
     result: Evaluation,
     repackaged: readonly CodeRuleEdit[],
-    unreported: () => void,
   ): Promise<void> {
     const failures = result.failures.map((item) => ({ ...item, stage: "evaluate" as const }));
     const reported = this.#reportedAgain(stored, repackaged, result);
-    const base = stored.scope === "ai-output" ? this.#reportBase(path, edit) : edit;
-    const own = editViolations(stored.scope, edit, result.violations, base);
-    this.#finishAudit(stored.auditId, result.status === "completed" ? "completed" : "failed", [...own, ...[...reported.values()].flat()], failures);
-    if (this.#isSuperseded(path, stored)) {
-      if (stored.scope === "ai-output") this.#unreported.set(path, { base, published: false });
-      unreported();
+    const { edit: written, base } = this.#reportingEdit(stored, edit);
+    const own = editViolations(stored.scope, written, result.violations, base, edit.generatedText);
+    const kind = this.#isSuperseded(path, stored) ? "overtaken" : "checked";
+    this.#finishEdit(path, stored, { kind, status: result.status, violations: [...own, ...[...reported.values()].flat()], failures });
+    if (kind === "overtaken") {
+      if (keepsReportBase(stored)) this.#unreported.set(path, { base, written: written.generatedText, published: false });
+      this.#markRepackaged(repackaged);
       return;
     }
-    this.#recordPublished(path, stored, edit, own, base);
+    this.#unreportedRepackaged.delete(path);
+    for (const source of repackaged) this.#recordRepackaged(source, stored, reported.get(source.path));
+    this.#recordPublished(path, stored, written, own, base);
     this.#evaluation = result;
     this.#storeReadyViolations(path, stored, edit, own, reported);
     await this.#steerAgainThenPublish(stored, reported);
+  }
+
+  #reportingEdit(stored: StoredEdit, edit: CodeRuleEdit): Pick<Gathered, "edit" | "base"> {
+    if (stored.projected) return stored.projected;
+    return { edit, base: keepsReportBase(stored) ? this.#reportBase(edit.path, edit) : edit };
   }
 
   /**
@@ -1906,7 +2051,8 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   #reportedAgain(stored: StoredEdit, repackaged: readonly CodeRuleEdit[], result: Evaluation): Map<string, CodeRuleViolation[]> {
     const reported = new Map<string, CodeRuleViolation[]>();
     for (const source of repackaged) {
-      const findings = editViolations(stored.scope, source, result.violations);
+      const { edit, base } = this.#applied.get(source.path)?.projected ?? { edit: source, base: source };
+      const findings = editViolations(stored.scope, edit, result.violations, base, source.generatedText);
       if (
         stored.scope === "touched-files" ||
         JSON.stringify(findings) !== JSON.stringify(this.#sourceFindings.get(source.path)?.violations ?? [])
@@ -1920,10 +2066,137 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     return this.#versions.get(path) !== stored.revision || this.#replacement !== undefined;
   }
 
+  /** A newer write checks itself. A rules change only replays the text, without publishing findings.
+   * Leave the current edit in the pump, which installs the replacement before taking the next check. */
+  #checkUnderReplacement(path: string, stored: StoredEdit): void {
+    if (this.#closing) return;
+    if (this.#versions.get(path) !== stored.revision) return this.#deferEdit(path, stored);
+    stored.references++;
+    stored.auditId = undefined;
+    this.#pending.set(path, stored);
+  }
+
+  /** A manifest can change a source's findings without writing the source. A lost steer must retry that
+   * source at the reporting revision: applying the same manifest again would see unchanged facts. */
+  #recordRepackaged(source: CodeRuleEdit, report: StoredEdit, findings: CodeRuleViolation[] | undefined): void {
+    const { path } = source;
+    this.#unreportedRepackaged.delete(path);
+    const applied = this.#applied.get(path);
+    if (findings === undefined || !applied || (this.#versions.get(path) ?? 0) > report.revision) return;
+    this.#owed.supersede(path, report.mode);
+    this.#versions.set(path, report.revision);
+    applied.revision = report.revision;
+    applied.scope = report.scope;
+    applied.mode = report.mode;
+    applied.attributed = report.attributed;
+    const { edit, base } = applied.projected ?? { edit: source, base: source };
+    this.#recordPublished(path, applied, edit, findings, base);
+  }
+
   #recordPublished(path: string, stored: StoredEdit, edit: CodeRuleEdit, own: readonly CodeRuleViolation[], base: ReportBase): void {
-    if (stored.scope !== "ai-output") return;
-    if (edit.deleted || !own.some((violation) => steers(violation.mode))) this.#unreported.delete(path);
-    else this.#unreported.set(path, { base, published: true });
+    const { scope, mode, revision } = stored;
+    if (mode === "log") return;
+    const warns = !edit.deleted && own.some((violation) => steers(violation.mode));
+    if (scope === "ai-output") this.#rememberPublication(stored, edit, base, warns);
+    if (!warns) return;
+    if (this.#steerDelivery.sourceRevision === undefined) return;
+    const file = this.#owed.note({ edit, base, revision, scope, mode, projectOnRead: true });
+    const { attributed } = stored;
+    this.#owed.sent([file], new Map([[path, "queued"]]), async ([dropped]) => {
+      this.#trackAudit(this.#retryCurrentFile(dropped!, attributed), true);
+    });
+  }
+
+  #rememberPublication(stored: StoredEdit, edit: CodeRuleEdit, base: ReportBase, warns: boolean): void {
+    const { path } = edit;
+    const { revision } = stored;
+    const prior = this.#unreported.get(path);
+    // A retry at the tie's revision covers the earlier lines. If both steers drop, we still need the tie's lines too.
+    if (stored.projected && prior?.revision === revision) {
+      delete prior.ifDelivered;
+    } else if (warns) {
+      this.#unreported.set(path, { base, written: edit.generatedText, published: true, revision });
+    } else this.#unreported.delete(path);
+  }
+
+  /** A different session can advance the source without sending this checkout a batch. */
+  #retryRevision(file: Gathered, version: number): number {
+    const current = this.#sessionId === undefined ? undefined : this.#steerDelivery.sourceRevision?.(this.#sessionId, this.#presentPath(file.edit.path));
+    return Math.max(file.revision, version, current ?? 0);
+  }
+
+  async #retryCurrentFile(file: Gathered, attributed: AuditAttributed, timedOut = false): Promise<void> {
+    const { path, language } = file.edit;
+    const version = this.#versions.get(path);
+    if (version === undefined) return;
+    // Let a log batch finish its own audit before taking its queue slot.
+    if (version >= file.revision) await this.#pump;
+    const revision = this.#retryRevision(file, version);
+    const edit = await this.#currentEdit(path, language);
+    if (!this.#owesFromDisk(file, edit, attributed)) return;
+    const stored = await this.#retryFromDisk(file, edit, version, attributed);
+    // A new write takes the record. A log batch or another session's change only makes this read stale: it waits for
+    // the turn's end, which checks the file again.
+    if (stored && this.#retryStillCurrent(file, version, revision)) {
+      stored.timedOut = timedOut;
+      this.#retryEdit({ ...file, revision }, stored);
+      return;
+    }
+    if (stored) this.#release(stored);
+    this.#owed.deferUnwritten([file], async ([due]) => {
+      this.#trackAudit(this.#retryCurrentFile(due!, attributed, timedOut), true);
+    });
+  }
+
+  #retryStillCurrent(file: Gathered, version: number, revision: number): boolean {
+    return this.#owed.current([file]).length > 0 && this.#versions.get(file.edit.path) === version && this.#retryRevision(file, version) === revision;
+  }
+
+  /**
+   * Whether `edit`, the file on disk now, still holds lines the check from disk owes `file`. In ai-output scope one that
+   * is gone or holds none of the agent's lines owes nothing more, and one that cannot be read is recorded with the
+   * failure the edit's own check records (`#readFailureForEdit`): each is forgotten, so no later event reads it again.
+   * Nothing is recorded or forgotten for a file a newer write took while this retry waited: that write's check owes it.
+   */
+  #owesFromDisk(file: Gathered, edit: CodeRuleEdit, attributed: AuditAttributed): boolean {
+    const { scope, mode, revision } = file;
+    if (scope !== "ai-output" || (edit.generatedText !== undefined && hasSurvivingGeneratedLines(scope, file.edit, file.base, edit.generatedText))) return true;
+    if (this.#owed.current([file]).length === 0) return false;
+    const unread = this.#readFailureForEdit(edit.path, edit);
+    if (unread !== undefined) this.#recordImmediate(scope, mode, revision, [edit.path], [unread], attributed);
+    this.#owed.forget([file]);
+    return false;
+  }
+
+  async #retryFromDisk(file: Gathered, edit: CodeRuleEdit, version: number, attributed: AuditAttributed): Promise<StoredEdit | undefined> {
+    const { scope, mode } = file;
+    const { path } = edit;
+    try {
+      const stored = await this.#store(edit, version, scope, mode, attributed);
+      if (scope === "ai-output") stored.projected = { edit: file.edit, base: file.base };
+      return stored;
+    } catch (error) {
+      this.#recordImmediate(scope, mode, file.revision, [path], [failure("spool", "adapter-error", errorMessage(error), path, "persistence")], attributed);
+      return undefined;
+    }
+  }
+
+  async #currentEdit(path: string, language: CodeRuleSourceLanguage): Promise<CodeRuleEdit> {
+    try {
+      const generatedText = await this.#currentText(path);
+      return { path, language, generatedText };
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") return { path, language, deleted: true };
+      return { path, language, readError: errorMessage(error) };
+    }
+  }
+
+  /** The text of the regular file this path names in its checkout now, read as every check from disk reads it. */
+  async #currentText(path: string): Promise<string> {
+    if (!this.#ownsEdit(path)) throw new Error("Source no longer belongs to this checkout");
+    const bytes = await readInCheckoutAsync(this.#workspaceRoot, path, MAX_SOURCE_BYTES);
+    if (bytes.includes(0)) throw new Error(BINARY_SOURCE_MESSAGE);
+    return bytes.toString("utf8");
   }
 
   #readyViolationsAt(revision: number): Map<string, CodeRuleViolation[]> {
@@ -1939,8 +2212,6 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     const readyViolations = this.#readyViolationsAt(stored.revision);
     // Each source the evaluation reported again owns its findings: a later edit of it in the same batch replaces them,
     // and its later revisions supersede them (`#versions`).
-    for (const source of reported.keys())
-      if ((this.#versions.get(source) ?? 0) < stored.revision) this.#versions.set(source, stored.revision);
     for (const [slot, violations] of [[path, own] as const, ...reported]) {
       readyViolations.set(slot, violations);
       // What the source reports now supersedes what an audit steered for it before.
@@ -1984,38 +2255,58 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       await this.#publish(revision, group.sources, group.violations, group.mode, { kind: "resteer" }, true);
   }
 
-  async #recordPendingEvaluationError(path: string, stored: StoredEdit, error: unknown): Promise<void> {
+  async #failEdit(path: string, stored: StoredEdit, error: unknown): Promise<void> {
     if (this.#closing) return;
     const problem = failure("worker", "adapter-error", errorMessage(error), path, "evaluate");
-    // Recorded before the publish, which waits for the runtime and may throw, so neither holds this audit open.
     this.#readFailures.set(path, problem);
-    this.#finishAudit(stored.auditId, "failed", [], [problem]);
+    this.#finishEdit(path, stored, { kind: error instanceof EngineCallTimeout ? "timeout" : "error", problem });
+    await this.#publishAfterFailure(path);
+  }
+
+  /** A later delivery failure belongs to the unsent files, not the edit whose failure released them. */
+  async #publishAfterFailure(path: string): Promise<void> {
     try {
       await this.#publishReady();
-    } catch (publishError) {
-      // Recorded as `#check` records a publish that throws after a check or a read failure, so the evaluator goes on to
-      // the next queued edit. The publish it makes again sends the revisions the throw left untried and those ready since.
-      await this.#recordPendingEvaluationError(path, stored, publishError);
+    } catch (error) {
+      if (this.#closing) return;
+      this.#readFailures.set(path, failure("worker", "adapter-error", errorMessage(error), path, "evaluate"));
+      await this.#publishAfterFailure(path);
     }
   }
   /**
    * Where the edit of `path` measures what it generated: from the preimage of the source's oldest edit whose lines may
    * not have reached the agent (`#unreported`), else from its own preimage. A published edit counts only when the
    * runtime says a newer revision dropped its steer before delivery. An earlier edit whose own preimage was unknown
-   * carries that forward, so the edit reports its whole file (`#selectViolations`) as the earlier one would have.
+   * carries that forward, so the edit reports its whole file (`#selectViolations`) as the earlier one would have. Where
+   * the edit's own preimage shows another program changed the file since the earlier edit, that preimage is moved onto
+   * the text that program left (`measuredBase`), so the edit reports none of that program's lines.
    */
   #reportBase(path: string, edit: ReportBase): ReportBase {
-    const dropped = this.#sessionId !== undefined && (this.#steerDelivery.undelivered?.(this.#sessionId, this.#presentPath(path)) ?? false);
-    const outstanding = this.#unreported.get(path);
-    if (outstanding === undefined) return edit;
-    return !outstanding.published || dropped ? outstanding.base : edit;
+    const kept = this.#unheard(path);
+    return kept === undefined ? edit : measuredBase(kept, edit);
   }
+
+  #unheard(path: string): KeptBase | undefined {
+    const outstanding = this.#unreported.get(path);
+    const dropped = this.#steerDropped(path, outstanding?.revision);
+    return outstanding?.published && !dropped ? outstanding.ifDelivered : outstanding;
+  }
+  /** Whether the runtime dropped this auditor's steer of `path`, at or after `revision` where it can say, before delivery. */
+  #steerDropped(path: string, revision: number | undefined): boolean {
+    if (this.#sessionId === undefined) return false;
+    const presented = this.#presentPath(path);
+    if (this.#steerDelivery.wasUndelivered === undefined) return this.#steerDelivery.undelivered?.(this.#sessionId, presented) ?? false;
+    return revision !== undefined && this.#steerDelivery.wasUndelivered(this.#sessionId, presented, revision, "native");
+  }
+
   /** A superseded edit's preimage; one that cannot be read back is unknown, so it reports its whole file. */
-  async #preimageOf(stored: StoredEdit): Promise<ReportBase> {
+  async #preimageOf(stored: StoredEdit): Promise<KeptBase> {
+    if (stored.projected) return { base: stored.projected.base, written: stored.projected.edit.generatedText };
     try {
-      return await this.#load(stored);
+      const edit = await this.#load(stored);
+      return { base: edit, written: edit.generatedText };
     } catch (error) {
-      return { previousReadError: `Superseded edit could not be read back: ${errorMessage(error)}` };
+      return { base: { previousReadError: `Superseded edit could not be read back: ${errorMessage(error)}` }, written: null };
     }
   }
   /**
@@ -2591,12 +2882,10 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    * evaluation waits for the pass's end.
    */
   async #apply(
-    workspace: NativeCodeRuleDslWorkspace,
+    { workspace, packages }: PreparedWorkspace,
     edit: CodeRuleEdit,
     pass?: SourceFactsCache,
-  ): Promise<{ evaluation: Evaluation; repackaged: CodeRuleEdit[]; unreported: () => void }> {
-    const packages = this.#workspacePackages.get(workspace);
-    if (packages === undefined) throw new Error("Policy workspace was disposed");
+  ): Promise<{ evaluation: Evaluation; repackaged: CodeRuleEdit[] }> {
     const serverGraph = workspace.readsServerGraph();
     const cache = pass ?? sourceFactsCache();
     const overlay = pass === undefined ? overlayOf(edit) : undefined;
@@ -2617,20 +2906,14 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     const evaluation = await this.#sendFiles(workspace, edit, files, pass);
     recordSentPackages(packages, edit, files);
     if (pass === undefined) workspace.evictInactive();
-    // A superseded evaluation's repackaged sources: no facts match the mark, so the next edit reaching them resends them.
-    const unreported = () => {
-      for (const { path } of repackaged) if (packages.has(path)) packages.set(path, UNREPORTED_FACTS);
-    };
-    return { evaluation, repackaged, unreported };
+    return { evaluation, repackaged };
   }
 
   /**
    * One apply (`#applyRequest`) of what `#apply` sends for each of `edits`: each text with its facts, the deletions
    * removed, and the applied sources an edit gives other facts (`#recheckedFolder`), each once, none of `edits` again.
    */
-  async #applyTogether(workspace: NativeCodeRuleDslWorkspace, edits: readonly CodeRuleEdit[]): Promise<AppliedTogether> {
-    const packages = this.#workspacePackages.get(workspace);
-    if (packages === undefined) throw new Error("Policy workspace was disposed");
+  async #applyTogether({ workspace, packages }: PreparedWorkspace, edits: readonly CodeRuleEdit[]): Promise<AppliedTogether> {
     const context = { packages, cache: sourceFactsCache(), serverGraph: workspace.readsServerGraph(), sent: new Set(edits.map(edit => edit.path)) };
     const files: WorkspaceFile[] = [];
     const repackaged = new Map<string, CodeRuleEdit[]>();
@@ -2644,10 +2927,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     for (const edit of edits) recordSentPackages(packages, edit, []);
     for (const file of files) recordSentPackages(packages, { path: file.path, language: file.language }, [file]);
     workspace.evictInactive();
-    const unreported = (sources: readonly CodeRuleEdit[]) => {
-      for (const { path } of sources) if (packages.has(path)) packages.set(path, UNREPORTED_FACTS);
-    };
-    return { evaluation, repackaged, unreported };
+    return { evaluation, repackaged };
   }
 
   /**
@@ -2695,7 +2975,11 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     return path !== edit.path && !this.#pending.has(path) && (directory === "" || path.startsWith(`${directory}/`));
   }
 
-  /** Each applied source under `directory` whose facts changed: `files` to send again, and `repackaged`, the applied edits they came from. */
+  #alreadyReported(path: string, facts: string, sent: string): boolean {
+    return !this.#unreportedRepackaged.has(path) && facts === sent;
+  }
+
+  /** Resend a source whose package changed or whose last change never reached an audit. */
   async #repackagedSources(edit: CodeRuleEdit, directory: string, { packages, cache, serverGraph, overlay }: {
     packages: ReadonlyMap<string, string>; cache: SourceFactsCache; serverGraph: boolean; overlay: SourceOverlay | undefined;
   }): Promise<{ files: WorkspaceFile[]; repackaged: CodeRuleEdit[] }> {
@@ -2705,7 +2989,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       const stored = this.#applied.get(path);
       if (stored === undefined || !this.#mayRecheck(path, edit, directory)) continue;
       const facts = await sourceFileFacts(this.#workspaceRoot, path, stored.language, cache, serverGraph, overlay);
-      if (JSON.stringify(facts.package ?? null) === sent) continue;
+      if (this.#alreadyReported(path, JSON.stringify(facts.package ?? null), sent)) continue;
       const applied = await this.#load(stored);
       if (applied.generatedText === undefined) continue;
       files.push({ path, language: applied.language, source: applied.generatedText, ...facts });
@@ -2830,7 +3114,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
   }
   /**
    * Publishes the findings of each revision none of whose edits is still queued or unfinished in a check of several
-   * (`#checkTogether`), as soon as the last of them is recorded: an edit of another call or a walk still queued holds
+   * (`#check`), as soon as the last of them is recorded: an edit of another call or a walk still queued holds
    * back none of them, so a recorded finding rides the session's next boundary. A tool call's edits go out together,
    * except one still being stored (`#store` spools it to disk) when the evaluator ends the others: its findings follow
    * in a steer of their own.
@@ -2841,6 +3125,10 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
       try {
         await this.#publishRevision(revision, byPath);
       } catch (error) {
+        // One edit can release several files' findings. Keep every unsent file, not just the one ending now.
+        for (const [path, violations] of byPath) {
+          if (violations.some(item => steers(item.mode))) this.#deferPublication(path, revision);
+        }
         // The revisions after it were never tried: ready again, for the publish that follows the failure's record.
         for (const [later, paths] of ready.slice(index + 1)) this.#readyViolations.set(later, paths);
         throw error;
@@ -2850,6 +3138,11 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
 
   /** The findings `revision` holds for the sources it still speaks for, as the answer and, steering, as a steer. */
   async #publishRevision(revision: number, byPath: ReadonlyMap<string, CodeRuleViolation[]>): Promise<void> {
+    for (const [path, violations] of byPath) {
+      if (this.#versions.get(path) === revision) continue;
+      this.#markUnreported(path, revision);
+      if (violations.some(item => steers(item.mode))) this.#deferPublication(path, revision);
+    }
     const current = [...byPath].filter(([path]) => this.#versions.get(path) === revision);
     if (current.length === 0) return;
     const violations = current.flatMap(([, pathViolations]) => pathViolations);
@@ -2865,7 +3158,7 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
    */
   #takeReady(): [number, Map<string, CodeRuleViolation[]>][] {
     const queued = this.#pending.revisions();
-    for (const [, stored] of this.#unfinished) queued.add(stored.revision);
+    for (const stored of this.#unfinished.keys()) queued.add(stored.revision);
     const ready = [...this.#readyViolations].filter(([revision]) => !queued.has(revision));
     for (const [revision] of ready) this.#readyViolations.delete(revision);
     return ready;
@@ -2892,6 +3185,14 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     );
   }
 
+  /** Marks a published preimage unreported when its steer was skipped or discarded before queueing. */
+  #markUnreported(path: string, revision: number): void {
+    const entry = this.#unreported.get(path);
+    if (entry !== undefined && entry.published && entry.revision === revision) {
+      this.#unreported.set(path, { base: entry.base, written: entry.written, published: false });
+    }
+  }
+
   async #publish(
     revision: number,
     sourceScope: readonly string[],
@@ -2901,9 +3202,22 @@ export class NativeCodeRuleEnforcer implements CodeRuleAuditor {
     generatedEdit = false,
   ): Promise<void> {
     const sessionId = this.#sessionId;
-    if (sessionId === undefined || !this.#steersNow(mode, revision, sourceScope)) return;
+    if (sessionId === undefined || !this.#steersNow(mode, revision, sourceScope)) {
+      if (mode === "steer") this.#markAllUnreported(sourceScope, revision);
+      return;
+    }
     const sourceOf = this.#steerSourceOf();
-    await deliverSteer(this.#steerTarget(sessionId), { revision, sourceScope, violations, trigger, sourceOf, generatedEdit });
+    const outcome = await deliverSteer(this.#steerTarget(sessionId), { revision, sourceScope, violations, trigger, sourceOf, generatedEdit, lane: "native" });
+    if (outcome === "discarded") this.#markAllUnreported(sourceScope, revision);
+  }
+
+  #deferPublication(path: string, revision: number): void {
+    const stored = this.#applied.get(path);
+    if (stored?.revision === revision) this.#deferEdit(path, stored);
+  }
+
+  #markAllUnreported(sourceScope: readonly string[], revision: number): void {
+    for (const path of sourceScope) this.#markUnreported(path, revision);
   }
 
   /** Whether a steer goes out for `revision` of `sourceScope` in `mode`: the session is open, steering, and nothing newer came. */

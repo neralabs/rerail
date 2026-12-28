@@ -24,6 +24,60 @@ function generatedRanges(previousText: string, generatedText: string): ByteRange
 }
 
 /**
+ * Byte ranges in `diskText` corresponding to lines this edit added (`previousText -> generatedText`) that survived
+ * unchanged after another writer modified the file on disk (`generatedText -> diskText`).
+ */
+function projectedGeneratedRanges(previousText: string, generatedText: string, diskText: string): ByteRange[] {
+  const ranges = generatedRanges(previousText, generatedText);
+  if (ranges.length === 0) return ranges;
+  const projected: ByteRange[] = [];
+  let genOffset = 0;
+  let diskOffset = 0;
+  for (const change of diffLines(generatedText, diskText)) {
+    const bytes = Buffer.byteLength(change.value);
+    if (change.added) diskOffset += bytes;
+    else if (change.removed) genOffset += bytes;
+    else {
+      projectHunk(ranges, projected, { start: genOffset, end: genOffset + bytes }, diskOffset - genOffset);
+      genOffset += bytes;
+      diskOffset += bytes;
+    }
+  }
+  return projected;
+}
+
+/** Only the overlap with this unchanged hunk belongs to the session on disk. */
+function projectHunk(ranges: readonly ByteRange[], projected: ByteRange[], hunk: ByteRange, delta: number): void {
+  for (const range of ranges) {
+    const start = Math.max(range.start, hunk.start);
+    const end = Math.min(range.end, hunk.end);
+    if (start < end) projected.push({ start: start + delta, end: end + delta });
+  }
+}
+
+/** Leave the tie's additions and replacements in the preimage: its evaluator already reported them.
+ * Only unchanged lines the earlier writer added still need to count as generated on the next write. */
+export function afterReportedTie(base: ReportBase, tie: CodeRuleEdit): ReportBase {
+  const { previousText, generatedText } = tie;
+  if (previousText === undefined || generatedText === undefined) return tie;
+  const ranges = projectedGeneratedRanges(base.previousText ?? "", previousText, generatedText);
+  const text = Buffer.from(generatedText);
+  let kept = "";
+  let at = 0;
+  for (const { start, end } of ranges) {
+    kept += text.toString("utf8", at, start);
+    at = end;
+  }
+  return { previousText: kept + text.toString("utf8", at) };
+}
+
+/** Whether any generated lines of `edit` since `base` still survive unchanged in `diskText`. */
+export function hasSurvivingGeneratedLines(scope: AuditScope, edit: CodeRuleEdit, base: ReportBase, diskText: string): boolean {
+  if (reportsWholeFile(scope, edit, base)) return true;
+  return projectedGeneratedRanges(base.previousText ?? "", edit.generatedText!, diskText).length > 0;
+}
+
+/**
  * Whether an ai-output edit generated `violation`: its span meets a generated range. A violation with no span is about
  * the whole file (a `file.path` match, a `file` query), which the edit generated only by creating the file.
  */
@@ -45,17 +99,21 @@ export function reportsWholeFile(scope: AuditScope, edit: CodeRuleEdit, base: Re
 
 /**
  * An edit's violations among `violations`: in touched-files scope every one in its file, otherwise those in the lines
- * it generated since `base` (its own preimage unless given).
+ * it generated since `base` (its own preimage unless given), projected onto `diskText` when another writer modified
+ * the file on disk while leaving some of this edit's lines intact.
  */
 export function editViolations(
   scope: AuditScope,
   edit: CodeRuleEdit,
   violations: readonly CodeRuleViolation[],
   base: ReportBase = edit,
+  diskText?: string,
 ): CodeRuleViolation[] {
   const pathViolations = violations.filter((violation) => violation.path === edit.path);
   if (reportsWholeFile(scope, edit, base)) return pathViolations;
-  const ranges = generatedRanges(base.previousText ?? "", edit.generatedText!);
+  const ranges = diskText === undefined || diskText === edit.generatedText
+    ? generatedRanges(base.previousText ?? "", edit.generatedText!)
+    : projectedGeneratedRanges(base.previousText ?? "", edit.generatedText!, diskText);
   // A new file has no earlier text and no error reading one.
   const created = base.previousText === undefined;
   return pathViolations.filter((violation) => generatedBy(violation, ranges, created));

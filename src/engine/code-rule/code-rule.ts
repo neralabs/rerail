@@ -1537,6 +1537,8 @@ export interface GeneratedEditFindings {
   readonly violations: readonly CodeRuleViolation[];
   /** Where each of their rules comes from, as the content names it. */
   readonly sourceOf: SteerSourceOf;
+  /** What the steer answers, which its first line says: an edit's check where none is given. */
+  readonly trigger?: SteerTrigger;
 }
 
 export interface SteerMetadata {
@@ -1548,6 +1550,8 @@ export interface SteerMetadata {
   /** The rules behind the content, for the person's line (`buildSteer`); absent with `ruleIds`. */
   rules?: readonly SteerRule[];
   background?: boolean;
+  /** Check lane that produced this steer, kept in memory so dropped-steer queries stay isolated per lane. */
+  lane?: string;
   /** Marks a steer produced by the session's generated edits settling, with the findings it renders. */
   generatedEdit?: GeneratedEditFindings;
 }
@@ -1571,6 +1575,16 @@ export interface RuleSteerDelivery {
    * answer is consumed. An ai-output auditor then reports that steer's lines again with the source's next edit.
    */
   undelivered?(sessionId: string, path: string): boolean;
+  /**
+   * Whether a steer or held finding for `path` at or after `revision` was dropped before reaching the agent.
+   * Non-consuming, and isolated to `lane` when provided, so one lane's drop never causes another delivered lane to duplicate-steer.
+   */
+  wasUndelivered?(sessionId: string, path: string, revision: number, lane?: string): boolean;
+  /**
+   * The revision the session holds `path` at now: a steer of it at an older revision no longer speaks for it, and is
+   * dropped. Undefined once the session closed.
+   */
+  sourceRevision?(sessionId: string, path: string): number | undefined;
   /**
    * A note to the session's agent naming no finding: `.rerail` rules Rerail turned off because a run of them passed
    * its budget (decision 0796). It rides the agent's next answer, as a steer does, and is said once.

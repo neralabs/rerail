@@ -958,7 +958,16 @@ one and each worktree) share.
   a run over the whole checkout after edits, a scan's run), so a ready checkout's check waits only for the turn going
   on. No run waits in the queue longer than its own deadline: one whose turn has not come by then starts no process
   and records each of its rules as not checked, saying how long it waited behind how many runs, so every check's audit
-  ends within its wait and its deadline. The children's memory together is bounded (`RERAIL_RR_MEMORY_MB`, half the
+  ends within its wait and its deadline. An edit check that missed its turn or failed, or whose steer was dropped
+  before the agent read it, is checked again without another write of the file: once right away (a file-local check
+  at the place it kept in the queue, a native check at the next event), then only at the agent's turn end while it
+  keeps failing. A check stopped at its own time or memory limit is not run again; native checks retry alone, once,
+  each edit of a batch that reached its 60 s deadline. A check one of whose `.rerail` rule files changed since Rerail
+  read it waits for the next reading of the rules (a rule edited by hand under `created-rules/` may need a daemon
+  restart). At turn end, the wait for checks that can steer includes the session's queued file-local checks. What is
+  owed is kept in the daemon's memory: a check still owed when its session or the daemon ends is not run.
+  [Decision 0799](final-shape/decisions/0799-an-edit-whose-rerail-check-did-not-run-is-checked-again.md) has the rest.
+  The children's memory together is bounded (`RERAIL_RR_MEMORY_MB`, half the
   machine's by default, which also bounds each child on its own; past it, the session no check used for longest and
   none is using or waiting for now is ended, and one a check waits for only once every other is). Each child's engine
   has `RERAIL_RR_THREADS` threads, half the cores by default. `RERAIL_RR_QUIET_MS` replaces the 10-second quiet period.

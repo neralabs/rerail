@@ -98,7 +98,9 @@ export class CheckoutRerailRuns {
     this.#local = new RerailLocalChecks({ ...host, rules: localRules, catalogRevision, pool: this.#localPool });
     this.#edits = new RerailEditRuns({ ...host, rules: crossRules, catalogRevision, queue: editQueue(host.workspaceRoot) });
     this.#session = holdCheckoutRrSession(host.workspaceRoot);
-    this.#checks = new RerailEditChecks({ ...host, rules: crossRules, catalogRevision, session: this.#session, fallBack: files => this.#fallBack(files) });
+    this.#checks = new RerailEditChecks({
+      ...host, rules: crossRules, catalogRevision, session: this.#session, fallBack: files => this.#fallBack(files),
+    }, this.#edits.owed);
   }
 
   /**
@@ -192,6 +194,27 @@ export class CheckoutRerailRuns {
     return Promise.all(waited).then(() => undefined);
   }
 
+  /**
+   * The session wrote `paths`, which `gather` checks next: each record of its checks keeps a dropped steer's preimage
+   * of them for those writes (`OwedEdits.claim`), so the rules read before then (`rulesChanged`) check none of their
+   * older text.
+   */
+  writing(paths: readonly string[]): void {
+    this.#local.writing(paths);
+    for (const path of paths) this.#edits.owed.claim(path);
+  }
+
+  /**
+   * The session took `edits`, a tie's change another claimant's evaluator checked, as its own at `revision`
+   * (`CodeRuleAuditor.adoptEdits`): the file-local checks' record and the record the resident checks share with the
+   * runs after edits each hold that check's steer as their own (`OwedEdits.adopt`). A dropped one is checked again by
+   * the runs after edits: another program's change drops it with the file's text no longer the tie's, which the
+   * resident checks leave to them.
+   */
+  adopt(edits: readonly CodeRuleEdit[], revision: number, scope: AuditScope, mode: AuditMode): void {
+    for (const lane of [this.#local, this.#edits]) lane.adopt(edits, revision, scope, mode);
+  }
+
   /** `check`, which no boundary waits for, left to end; one a turn's end waits for (`settled`) is kept until it does. */
   #leaveUnwaited(check: Promise<void>, settled: boolean): void {
     const ended = check.catch((error: unknown) => {
@@ -214,12 +237,15 @@ export class CheckoutRerailRuns {
    * The checkout's rules were read again: a run after edits that carries rules since changed starts again, and where
    * the rules changed, or the session starts again (`CheckoutRrSession.startsAgain`), the session runs them in the
    * background, a run the boundary that read them may wait for (`takeRulesWarming`). The first rules the session warms
-   * are opening's to wait for (`open`), not a boundary's.
+   * are opening's to wait for (`open`), not a boundary's. An edit whose check waited for this reading, as a rule of it
+   * had changed since the catalog's last one, is checked again, after the warm-up asked for its worker.
    */
   rulesChanged(): void {
     this.#edits.rulesChanged();
     const changed = this.#warmed !== undefined;
     const warmed = this.#warm();
+    this.#local.rulesChanged();
+    this.#checks.rulesChanged();
     if (!changed || warmed === undefined) return;
     const runs = [warmed.cross, warmed.local].filter((run): run is Promise<void> => run !== undefined);
     if (runs.length > 0) this.#rulesWarming = runs.length === 1 ? runs[0] : Promise.all(runs).then(() => undefined);
@@ -257,6 +283,7 @@ export class CheckoutRerailRuns {
 
   /** The agent's turn ended: a run after edits waiting for quiet starts now, and deferred local edits retry if disk matches. */
   turnEnded(): void {
+    this.#checks.turnEnded();
     this.#edits.turnEnded();
     const retried = this.#local.turnEnded();
     if (retried !== undefined) this.#leaveUnwaited(retried, true);
