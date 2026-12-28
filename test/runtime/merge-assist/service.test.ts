@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -6,6 +5,7 @@ import { join } from "node:path";
 import { eq } from "drizzle-orm";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+import { DEAD_PID } from "../../support/processes/dead-pid.js";
 import { lookupCheckout, mergeAssistState, openRerailDatabase, type GithubReadiness, type MergeAssistStatus } from "../../../src/engine/index.js";
 import { PULL_REQUEST_LIMIT, type GithubRepository, type PullRequestListing, type PullRequestSummary } from "../../../src/runtime/merge-assist/github.js";
 import { createMergeAssistService, MergeAssistError, type MergeAssistRuntime } from "../../../src/runtime/merge-assist/service.js";
@@ -798,8 +798,7 @@ describe("Merge Assist service", { timeout: 30_000 }, () => {
     now += 10 * 60_000;
     expect(await service.scan(ws.repo)).toMatchObject({ scanning: false, lastScan: { at: "2026-11-03T14:10:00Z" } });
 
-    const gone = spawnSync(process.execPath, ["-e", ""]).pid;
-    mark(gone);
+    mark(DEAD_PID);
     now += 60_000;
     expect(await service.scan(ws.repo)).toMatchObject({ scanning: false, lastScan: { at: "2026-11-03T14:11:00Z" } });
   });

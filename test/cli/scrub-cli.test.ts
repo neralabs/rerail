@@ -18,6 +18,7 @@ import { backupPrivilegeSwitch } from "../support/platform/backup-privileges.js"
 import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
 import { linkFolder } from "../support/platform/links.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
+import { DEAD_PID } from "../support/processes/dead-pid.js";
 
 /** The writers of a session's records and their stores, which the runtime's index does not export. */
 const sessionRecords = await vi.importActual<typeof import("../../src/runtime/session-records.js")>("../../src/runtime/session-records.js");
@@ -340,12 +341,11 @@ describe("rerail scrub", () => {
     mkdirSync(temp);
     for (const name of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(name, temp);
     try {
-      const { pid: gone } = spawnSync(process.execPath, ["-e", ""]);
       const started = Math.round(performance.timeOrigin);
-      const left = join(home, RR_CHILDREN_FOLDER, `session-${gone}-${started}-a1b2c3`);
+      const left = join(home, RR_CHILDREN_FOLDER, `session-${DEAD_PID}-${started}-a1b2c3`);
       const running = join(home, RR_CHILDREN_FOLDER, `run-${process.pid}-${started}-d4e5f6`);
       // A command's, run with no home it could write.
-      const leftInTemp = join(temp, `${TEMP_CHILD_FOLDER_PREFIX}run-${gone}-${started}-g7h8i9`);
+      const leftInTemp = join(temp, `${TEMP_CHILD_FOLDER_PREFIX}run-${DEAD_PID}-${started}-g7h8i9`);
       for (const folder of [left, running, leftInTemp]) {
         mkdirSync(join(folder, "out"), { recursive: true });
         writeFileSync(join(folder, "out", "outputs.rro"), "the source a run read");

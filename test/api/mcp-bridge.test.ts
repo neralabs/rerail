@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, realpath, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createServer } from "node:net";
@@ -12,6 +11,7 @@ import { holdEngineEndpoint, testEngineEndpoint } from "../support/platform/engi
 import { linkFolder } from "../support/platform/links.js";
 import { otherUserPid } from "../support/other-user-pid.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
+import { DEAD_PID } from "../support/processes/dead-pid.js";
 
 /** The Rerail home and which daemon pid answers on each local port; a step may change either to stage a restart. */
 interface Machine {
@@ -101,13 +101,6 @@ async function recordDaemon(home: string, daemon: RecordedDaemon): Promise<void>
     packageRoot: "/tmp/rerail-bridge-test-package",
     ...(daemon.accessToken === undefined ? {} : { accessToken: daemon.accessToken }),
   }));
-}
-
-/** The pid of a process that has already exited. */
-function exitedPid(): number {
-  const pid = spawnSync(process.execPath, ["-e", ""]).pid;
-  if (pid === undefined) throw new Error("no pid for the exited process");
-  return pid;
 }
 
 async function runBridge(lines: readonly string[], steps: readonly FetchStep[], setup: BridgeSetup = {}): Promise<BridgeRun> {
@@ -238,7 +231,7 @@ describe("Rerail MCP bridge", () => {
     ["records a daemon whose process has exited", "exited"],
   ] as const)("answers with an error and dials nothing when the home %s", async (_case, recorded) => {
     const request = JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/list" });
-    const daemon = recorded === null ? null : { pid: exitedPid(), port: 51_234 };
+    const daemon = recorded === null ? null : { pid: DEAD_PID, port: 51_234 };
     const run = await runBridge([request], [], { daemon });
     expect(run.requests).toEqual([]);
     expect(run.probes).toEqual([]);

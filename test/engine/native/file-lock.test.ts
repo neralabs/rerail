@@ -11,6 +11,7 @@ import { processState } from "../../../src/engine/process-liveness.js";
 import { onlyFileIn, refuseFileOperation, watchPublication } from "../../support/platform/durable-writes.js";
 import { holdRemovals } from "../../support/platform/held-removal.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+import { DEAD_PID } from "../../support/processes/dead-pid.js";
 import { raceForLock, raceSize, sourceModule } from "../../support/processes/lock-race.js";
 
 vi.mock("node:fs", async original => {
@@ -68,9 +69,6 @@ const withoutEngine = {
 } satisfies LockRequest;
 
 const folderOf = (home: string): string => join(home, LOCKS_DIR, "work-without-engine");
-
-/** A pid no process has: above Linux's default limit, and odd, which no Windows pid is. */
-const DEAD_PID = 2 ** 22 - 1;
 
 /** The folder lock as a holder with `pid` leaves it. */
 async function folderHeldBy(home: string, pid: number): Promise<string> {

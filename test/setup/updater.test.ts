@@ -24,15 +24,13 @@ import { codeRule } from "../support/rule-configuration-builders.js";
 import type { NpmRunner, Progress } from "../../src/runtime/index.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { linkFolder } from "../support/platform/links.js";
+import { DEAD_PID } from "../support/processes/dead-pid.js";
 import { raceForLock, raceSize, sourceModule } from "../support/processes/lock-race.js";
 
 const temporaryDirectories: string[] = [];
 afterEach(async () => {
   await Promise.all(temporaryDirectories.splice(0).map((path) => removeFolder(path)));
 });
-
-// The swapper's pid must stay unused until recovery. An exited child's can be reused, but this exceeds 32 bits.
-const ABSENT_PID = 2 ** 32;
 
 class FakeRegistry implements PackageRegistry {
   readonly resolvedChannels: string[] = [];
@@ -470,7 +468,7 @@ describe("ManagedUpdater", () => {
     const target = join(home, "versions", "1.0.0");
     await mkdir(target, { recursive: true });
     // The swapping process is gone: it was killed between its two renames.
-    const left = `current.${ABSENT_PID}.0b9d.old`;
+    const left = `current.${DEAD_PID}.0b9d.old`;
     await symlink(target, join(home, left), "junction");
     const updater = new ManagedUpdater({ home, packageRoot, packageVersion: "1.0.0", registry: new FakeRegistry("1.0.0") });
     await updater.status();
@@ -485,7 +483,7 @@ describe("ManagedUpdater", () => {
     const target = join(home, "versions", "1.0.0");
     await mkdir(target, { recursive: true });
     const swapping = `current.${process.pid}.0b9d.old`;
-    const abandoned = `current.${ABSENT_PID}.1c2e.old`;
+    const abandoned = `current.${DEAD_PID}.1c2e.old`;
     await symlink(target, join(home, abandoned), "junction");
     await symlink(target, join(home, swapping), "junction");
     const updater = new ManagedUpdater({ home, packageRoot, packageVersion: "1.0.0", registry: new FakeRegistry("1.0.0") });

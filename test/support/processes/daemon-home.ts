@@ -11,8 +11,7 @@ import { DAEMON_STATE_FILE, readDaemonState } from "../../../src/runtime/index.j
 /** The checkout under test, whose `dist/` holds the daemon and the CLI that starts it. */
 export const packageRoot = resolve(import.meta.dirname, "..", "..", "..");
 
-/** A pid no live process can hold on the platforms Rerail supports. */
-export const DEAD_PID = 2 ** 22 - 1;
+export { DEAD_PID } from "./dead-pid.js";
 
 /** Waits until `holds` is true, polling, for at most `ms`; the error names `what` was waited for. */
 export async function until(holds: () => boolean | Promise<boolean>, ms = 10_000, what = "the condition"): Promise<void> {

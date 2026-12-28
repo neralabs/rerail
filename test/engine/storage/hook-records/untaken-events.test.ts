@@ -1,6 +1,5 @@
-import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { on, once } from "node:events";
+import { on } from "node:events";
 import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, symlinkSync, watch, writeFileSync } from "node:fs";
 import { mkdtemp, readdir, rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -24,6 +23,7 @@ import {
   type UntakenPass,
 } from "../../../../src/engine/storage/hook-records/untaken-events.js";
 import { removeFolder, removeFolderSync } from "../../../support/platform/remove-folder.js";
+import { DEAD_PID } from "../../../support/processes/dead-pid.js";
 
 /** By path, what runs just before the taker opens an event's file: a file put under its name after it was looked at. */
 const beforeOpen = vi.hoisted(() => new Map<string, () => void>());
@@ -72,10 +72,6 @@ async function eventFiles(rerailHome: string): Promise<string[]> {
 
 /** An event's name in the folder, as `leaveUntaken` names one, for the daemon 7. */
 const eventName = (arrivedAt: number): string => `${String(arrivedAt).padStart(13, "0")}-7-1-${arrivedAt}-5.json`;
-
-// A recently exited writer's pid can belong to another process by the next pass. This decimal name fits
-// sidecarWriter, but the pid fits neither a Windows DWORD nor a signed 32-bit pid_t.
-const ABSENT_PID = 2 ** 32;
 
 /**
  * SQLite opens a separate handle without sharing deletion on Windows. No SQL runs on the event file.
@@ -145,9 +141,7 @@ describe("the home's untaken events", () => {
     const rerailHome = await home();
     const folder = join(rerailHome, UNTAKEN_EVENTS_DIR);
     mkdirSync(folder, { recursive: true });
-    const writer = spawn(process.execPath, ["-e", ""], { stdio: "ignore", windowsHide: true });
-    await once(writer, "exit");
-    const ended = `${eventName(1_000)}.${String(writer.pid)}.${randomUUID()}.tmp`;
+    const ended = `${eventName(1_000)}.${DEAD_PID}.${randomUUID()}.tmp`;
     const running = `${eventName(2_000)}.${String(process.pid)}.${randomUUID()}.tmp`;
     writeFileSync(join(folder, ended), "{}");
     writeFileSync(join(folder, running), "{}");
@@ -164,7 +158,7 @@ describe("the home's untaken events", () => {
   it("say once, with its path, the sidecar of a writer that has ended that no pass can remove, and try it at each", async () => {
     const rerailHome = await home();
     // A folder under the sidecar's name: no removal takes it, on every system.
-    const stuck = join(rerailHome, UNTAKEN_EVENTS_DIR, `${eventName(1_000)}.${ABSENT_PID}.${randomUUID()}.tmp`);
+    const stuck = join(rerailHome, UNTAKEN_EVENTS_DIR, `${eventName(1_000)}.${DEAD_PID}.${randomUUID()}.tmp`);
     mkdirSync(stuck, { recursive: true });
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     onTestFinished(() => stderr.mockRestore());
@@ -186,7 +180,7 @@ describe("the home's untaken events", () => {
     const rerailHome = await home();
     const folder = join(rerailHome, UNTAKEN_EVENTS_DIR);
     mkdirSync(folder, { recursive: true });
-    const held = join(folder, `${eventName(1_000)}.${ABSENT_PID}.${randomUUID()}.tmp`);
+    const held = join(folder, `${eventName(1_000)}.${DEAD_PID}.${randomUUID()}.tmp`);
     writeFileSync(held, "{}");
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     onTestFinished(() => stderr.mockRestore());

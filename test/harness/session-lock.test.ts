@@ -16,13 +16,11 @@ import { ENGINE_CHALLENGE_HEADER, ENGINE_PROOF_PATH, encodeRerailEventResult, en
 import { serveText } from "../support/hook-events.js";
 import { recordAsDaemon, testEngineEndpoint } from "../support/platform/engine-endpoint.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
+import { DEAD_PID } from "../support/processes/dead-pid.js";
 import { startTestRepository } from "../support/started-repository.js";
 
 vi.mock("node:fs/promises", { spy: true });
 vi.mock("node:fs", { spy: true });
-
-/** A pid no live process can hold on the platforms Rerail supports. */
-const DEAD_PID = 2 ** 22 - 1;
 
 const roots: string[] = [];
 afterEach(async () => {

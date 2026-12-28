@@ -1,4 +1,4 @@
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, realpath } from "node:fs/promises";
@@ -12,6 +12,7 @@ import { ingestEngineEvent, startEngineService, type EngineService } from "../..
 import { SqliteSessionStore } from "../../../src/runtime/session-store.js";
 import { testEmbedder } from "../../support/hook-events.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+import { DEAD_PID } from "../../support/processes/dead-pid.js";
 import { startTestRepository } from "../../support/started-repository.js";
 
 // A daemon that died leaves its owner rows naming its pid, which the system can give the next daemon (a container, a
@@ -350,7 +351,7 @@ describe("a daemon that runs on after another on the same records died", () => {
       const session = { host: "claude-code" as const, sessionId: "x", cwd: root };
       sessions.openSession(session);
       controls.registerOwner("x", "next-event");
-      setOwner(databasePath, "x", { processId: spawnSync(process.execPath, ["-e", ""]).pid! });
+      setOwner(databasePath, "x", { processId: DEAD_PID });
       sessions.closeSession("x");
       sessions.openSession(session);
       expect(controls.endSessionsOfEndedOwners(IDLE_MS, Date.now())).toBe(1);
