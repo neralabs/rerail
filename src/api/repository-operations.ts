@@ -71,6 +71,7 @@ import {
 import { recordedRuleCatalog, WORKTREE_PACK_ID, WORKTREE_RULES_FOLDER, worktreeRuleOrigin, worktreeRulesDirectory } from "../engine/catalog/worktree-pack.js";
 import { rerailRuleFiles } from "../engine/catalog/rerail-rules/rerail-rule.js";
 import { type BudgetStop, budgetStops, clearBudgetStops, repositoryOf, ruleFingerprint } from "../engine/rr/rr-over-budget.js";
+import { requestPreparation } from "../engine/rr/programs/rr-preparation-requests.js";
 import { checkouts, libraryRules, repositories, ruleAttachments, ruleSettings, RULE_KINDS } from "../engine/storage/schema.js";
 import { ruleKindOf, type RuleDocument } from "../engine/catalog/rule-store.js";
 import { ApiError, defineOperation, writtenWhenFree, type Operation, type RerailApiStores } from "./operation.js";
@@ -867,6 +868,62 @@ async function mainCheckout<C extends { readonly checkoutPath: string; readonly 
   return undefined;
 }
 
+/**
+ * Keep the next opening from waiting for a new pack program. A setting can turn off a rule or change its options,
+ * a copy of a By Rerail rule switches the original off where the copy is added, and moving a library rule into a
+ * checkout or removing its local copy changes which rules the checkout's programs hold. Start after the write,
+ * without making the answer wait. Unchanged programs need only a store lookup.
+ */
+function preparingPrograms(operation: Operation): Operation {
+  return {
+    ...operation,
+    handler: async (stores, input, caller) => {
+      const answer = await operation.handler(stores, input, caller);
+      // The body names its target as the handler read it (`targetShape`, `folderShape`).
+      prepareTargetPrograms(dirname(stores.database().$client.name), () => changedCheckouts(resolveTarget(stores, input as TargetInput, caller, false), input));
+      return answer;
+    },
+  };
+}
+
+/**
+ * The checkouts whose rules a write to `target` changes: a checkout's own setting changes that checkout's; anything
+ * else, a repository setting written through one checkout included, changes every checkout of the repository.
+ */
+function changedCheckouts(target: Target, input: unknown): readonly { readonly checkoutPath: string }[] {
+  return target.checkout !== undefined && (input as { readonly owner?: unknown }).owner === "checkout" ? [target.checkout] : target.repository.checkouts;
+}
+
+/** Leave the reads to the daemon. */
+function prepareTargetPrograms(home: string, checkouts: () => readonly { readonly checkoutPath: string }[]): void {
+  try {
+    for (const row of checkouts()) requestPreparation(home, row.checkoutPath);
+  } catch (error) {
+    // A repository with no checkout on this disk has none to prepare.
+    if (!(error instanceof ApiError)) process.stderr.write(`rerail: could not prepare the rules a setting changed: ${error instanceof Error ? error.message : String(error)}\n`);
+  }
+}
+
+/**
+ * As `preparingPrograms`, for deleting a library rule: the delete removes its attachments, so the repositories that
+ * added it are read before the write, and their checkouts' programs are asked for after it.
+ */
+function preparingRuleUsers(operation: Operation): Operation {
+  return {
+    ...operation,
+    handler: async (stores, input, caller) => {
+      const db = stores.database();
+      const users = db.selectDistinct({ key: ruleAttachments.repositoryKey }).from(ruleAttachments)
+        .where(and(eq(ruleAttachments.sourceKind, "library_rule"), eq(ruleAttachments.sourceId, (input as { readonly id: string }).id))).all();
+      const answer = await operation.handler(stores, input, caller);
+      for (const { key } of users) {
+        prepareTargetPrograms(dirname(db.$client.name), () => requireRepository(db, key).checkouts);
+      }
+      return answer;
+    },
+  };
+}
+
 /** Library and engine errors as API errors. */
 function libraryWrite<T>(write: () => T): T {
   try {
@@ -1007,7 +1064,7 @@ export const repositoryOperations: readonly Operation[] = [
       };
     },
   }),
-  defineOperation({
+  preparingPrograms(defineOperation({
     id: "repository_settings_set",
     method: "PUT",
     path: "/api/repository/settings",
@@ -1041,8 +1098,8 @@ export const repositoryOperations: readonly Operation[] = [
       });
       return { settings: settings.map(settingRecord), ...blockNote([input.mode]) };
     },
-  }),
-  defineOperation({
+  })),
+  preparingPrograms(defineOperation({
     id: "repository_attachments_set",
     method: "PUT",
     path: "/api/repository/attachments",
@@ -1088,7 +1145,7 @@ export const repositoryOperations: readonly Operation[] = [
         ...blockNote(changes.map(change => change.mode)),
       };
     },
-  }),
+  })),
   defineOperation({
     id: "repository_start",
     method: "POST",
@@ -1314,7 +1371,7 @@ export const repositoryOperations: readonly Operation[] = [
       return { rule: libraryRecord(rule) };
     },
   }),
-  defineOperation({
+  preparingPrograms(defineOperation({
     id: "library_rules_upsert",
     method: "PUT",
     path: "/api/library-rules/{id}",
@@ -1384,8 +1441,8 @@ export const repositoryOperations: readonly Operation[] = [
       if (target === undefined) return { rule: libraryRecord(rule), copiedFromRuleId: null, attached: null, ...note };
       return { rule: libraryRecord(rule), copiedFromRuleId: null, attached: { repositoryKey: target.repository.repositoryKey, folders: [target.folder] }, ...note };
     },
-  }),
-  defineOperation({
+  })),
+  preparingRuleUsers(defineOperation({
     id: "library_rules_remove",
     method: "DELETE",
     path: "/api/library-rules/{id}",
@@ -1398,8 +1455,8 @@ export const repositoryOperations: readonly Operation[] = [
       if (!removeLibraryRule(db, input.id)) throw new ApiError(404, "rule-not-found", `library rule ${input.id} does not exist`);
       return { removed: 1 as const };
     },
-  }),
-  defineOperation({
+  })),
+  preparingPrograms(defineOperation({
     id: "library_rule_move",
     method: "POST",
     path: "/api/library-rules/{id}/move",
@@ -1469,8 +1526,8 @@ export const repositoryOperations: readonly Operation[] = [
       }
       throw new ApiError(409, "migration-failed", `Could not migrate library rule "${input.id}".`);
     },
-  }),
-  defineOperation({
+  })),
+  preparingPrograms(defineOperation({
     id: "library_rule_remove_local",
     method: "POST",
     path: "/api/library-rules/{id}/remove-local",
@@ -1528,7 +1585,7 @@ export const repositoryOperations: readonly Operation[] = [
       }
       throw new ApiError(404, "rule-not-found", `No local fallback copy of rule "${input.id}" is attached to ${target.repository.displayName}.`);
     },
-  }),
+  })),
 ];
 
 /**

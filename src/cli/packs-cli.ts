@@ -24,6 +24,7 @@ import { isRepositoryManifestPath, REPOSITORY_MANIFEST_FILE } from "../engine/ca
 import { isWorktreePack, WORKTREE_PACK_ID, worktreeRuleCatalog, worktreeRulesDirectory, type RuleFile } from "../engine/catalog/worktree-pack.js";
 import { recordedRepositoryRules, recordedRuleFiles } from "../engine/catalog/repository-rules/recorded-rules.js";
 import { openRerailDatabase, RERAIL_DATABASE_FILE, type RerailDatabase } from "../engine/storage/database.js";
+import { requestPreparation } from "../engine/rr/programs/rr-preparation-requests.js";
 import { streamProgress } from "../runtime/progress.js";
 import { workspacePacks, workspaceStartState, type WorkspacePacks } from "../runtime/repository-start.js";
 import {
@@ -639,9 +640,9 @@ function placementLines(placement: Placement, { args, home, cwd, others }: { arg
  * database is made. A coding agent's session adds to the repository it runs in, as `rules add` does, and changes no
  * other set-up repository. Returns what `rerail packs add` prints of it, and the problem when the database could not
  * be read or written (`SQLITE_BUSY` past its wait while another Rerail process writes, say); `args` are the
- * command's, for the person to run.
+ * command's, for the person to run. `added`: the checkout of each repository it added a pack to (`addedRoots`).
  */
-function addToCheckout(packs: readonly NamedPack[], args: readonly string[], home: string, cwd: string, session = agentSession()): { lines: string[]; problem?: string } {
+function addToCheckout(packs: readonly NamedPack[], args: readonly string[], home: string, cwd: string, session = agentSession()): { lines: string[]; problem?: string; added?: readonly string[] } {
   if (packs.length === 0) return { lines: [] };
   const databasePath = join(home, RERAIL_DATABASE_FILE);
   if (!existsSync(databasePath)) return { lines: [NO_DATABASE_LINE] };
@@ -652,7 +653,20 @@ function addToCheckout(packs: readonly NamedPack[], args: readonly string[], hom
     return { lines: [], problem: notAddedProblem(error) };
   }
   const others = placements.length > 1;
-  return { lines: placements.flatMap(placement => placementLines(placement, { args, home, cwd, others })) };
+  return { lines: placements.flatMap(placement => placementLines(placement, { args, home, cwd, others })), added: addedRoots(placements) };
+}
+
+/**
+ * The checkout of each repository `placements` added a pack to: the repository's packs together, or its settings of the
+ * pack added, can select a different program from the pack's defaults.
+ */
+function addedRoots(placements: readonly Placement[]): string[] {
+  return placements.flatMap(placement => "checkouts" in placement && "adding" in placement.added && placement.added.adding.length > 0 ? [placement.checkouts[0].checkoutPath] : []);
+}
+
+/** Ask the daemon for the selections that include the new placements. */
+function prepareAdded(home: string, roots: readonly string[] | undefined): void {
+  for (const root of roots ?? []) requestPreparation(home, root);
 }
 
 /**
@@ -675,6 +689,7 @@ async function add(args: readonly string[], usage: () => string, store: PackStor
   const here = addToCheckout(namedPacks(specs, catalog), args, store.home, process.cwd());
   write([...installedLines(store.home), ...mergedPackLines(added.merged), ...warnings, ...here.lines]);
   if (here.problem !== undefined) throw new Error(here.problem);
+  prepareAdded(store.home, here.added);
   const leftOut = leftOutNamedPacks(specs, catalog);
   if (leftOut.length > 0) throw new Error(leftOut.join("\n"));
   return 0;
@@ -716,6 +731,8 @@ async function remove(args: readonly string[], usage: () => string, store: PackS
     if (problem !== undefined) throw new Error(problem);
     await store.remove(removed);
   });
+  // The daemon removes obsolete images under the preparation lock.
+  requestPreparation(store.home);
   write(installedLines(store.home));
   return 0;
 }
@@ -797,6 +814,8 @@ export async function refreshPacksForCore(store: PackStore, restricted: boolean)
 /** Reports the existing pack update's failures as failures, including an offline registry. */
 async function updateInstalled(store: PackStore, channel: string, out: NodeJS.WritableStream): Promise<number> {
   const run = await updatePacks(store, streamProgress(process.stderr), undefined, channel);
+  // A core update can change the engine even when every pack is current.
+  requestPreparation(store.home);
   if (run.problems.length > 0) {
     process.stderr.write(`warning: could not check every rule pack for a newer version: ${run.problems.map(clean).join("; ")}\n`);
   }

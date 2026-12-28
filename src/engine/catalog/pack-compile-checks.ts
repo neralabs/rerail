@@ -63,14 +63,26 @@ export interface PackCompileChecks {
 }
 
 /**
+ * The last engine build `engineBuild` named, with the engine file it read the capabilities for: an edit names the build
+ * several times, and the capabilities file is read again only for another engine file. The engine carries its own copy
+ * of that file from its build, and this process names its engine as it loaded it, so the answer goes stale only where
+ * the file on disk changes under the same engine file (a checkout's edit of it): it then moves at the next engine load.
+ */
+let kept: { readonly file: string; readonly build: string } | undefined;
+
+/**
  * The engine build verdicts and kept readings hold for: the native addon this process runs, by path and by its time and
  * size as it was loaded (`loadedEngineFile`), and the capabilities rules compile against. Undefined without an engine.
  */
 export function engineBuild(): string | undefined {
   try {
     const { path: addon, mtimeMs, size } = loadedEngineFile();
-    const capabilities = readFileSync(resolve(bundledCodeRuleDslDirectory(), "capabilities.json"));
-    return createHash("sha256").update(`${addon}\0${mtimeMs}:${size}\0`).update(capabilities).digest("hex");
+    const file = `${addon}\0${mtimeMs}:${size}\0`;
+    if (kept?.file !== file) {
+      const capabilities = readFileSync(resolve(bundledCodeRuleDslDirectory(), "capabilities.json"));
+      kept = { file, build: createHash("sha256").update(file).update(capabilities).digest("hex") };
+    }
+    return kept.build;
   } catch {
     // Without the engine nothing compiles, and the catalog says so; there is nothing to keep.
     return undefined;

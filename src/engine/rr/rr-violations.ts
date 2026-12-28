@@ -143,10 +143,13 @@ export function budgetStopReason(stop: BudgetStop): string {
   return `Rerail turned it off in every checkout of this repository at ${stopTime(stop)}, because a run of it over ${stop.passedIn} ${stopPassed(stop)}. Checks skipped since in ${skipped}. It stays on in your settings. ${budgetStopFixes(stop.reason, "it")}`;
 }
 
-/** Why a run that did not get its turn within its wait (`waited`) gave no findings. */
+/**
+ * Why a run that did not get its turn within its wait (`waited`) gave no findings, and how to raise it: the wait is the
+ * run's deadline, so an edit whose rules run in several programs on one file-local worker can meet it behind its own.
+ */
 function waitedMessage(waited: RrWaited): string {
   const behind = `${waited.behind} other .rerail ${waited.behind === 1 ? "run" : "runs"}`;
-  return `Not checked: the .rerail run waited ${Math.round(waited.waitedMs / 1000)} s for its turn behind ${behind} and did not start: a run waits no longer than its deadline of ${waited.waitMs} ms.`;
+  return `Not checked: the .rerail run waited ${Math.round(waited.waitedMs / 1000)} s for its turn behind ${behind} and did not start: a run waits no longer than its deadline of ${waited.waitMs} ms. ${raised("deadline")}`;
 }
 
 /** How a run that gave no findings ended: the runner's outcome, a turn not taken within its wait, or a check not run. */

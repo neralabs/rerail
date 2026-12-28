@@ -1,11 +1,13 @@
-import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuditRecorder } from "../../../src/engine/audit/audit.js";
 import type { RuleSteerDelivery } from "../../../src/engine/code-rule/code-rule.js";
 import type { CodeRuleDslCatalog, RerailRuleEntry } from "../../../src/engine/code-rule/code-rule-dsl-catalog.js";
+import * as childProcess from "../../../src/engine/rr/rr-child-process.js";
 import { CheckoutRerailRuns } from "../../../src/engine/rr/rr-checkout-runs.js";
+import { groupProgram, prepareLocalProgram } from "../../../src/engine/rr/programs/rr-pack-program.js";
 import { CheckoutRrSession, type ResidentRrSession } from "../../../src/engine/rr/rr-checkout-session.js";
 import { type BudgetStop, ruleSetFingerprints } from "../../../src/engine/rr/rr-over-budget.js";
 import { RerailEditChecks } from "../../../src/engine/rr/rr-edit-checks.js";
@@ -13,6 +15,7 @@ import { RerailEditRuns } from "../../../src/engine/rr/rr-edit-runs.js";
 import { RerailLocalChecks } from "../../../src/engine/rr/rr-local-checks.js";
 import { RrLocalPool } from "../../../src/engine/rr/rr-local-pool.js";
 import { PoolMemory, PROCESS_SLOTS } from "../../../src/engine/rr/rr-run-slots.js";
+import { defaultRerailHome } from "../../../src/engine/storage/rerail-home.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
 const tempDirs: string[] = [];
@@ -20,16 +23,31 @@ const tempDirs: string[] = [];
 afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   while (tempDirs.length > 0) await removeFolder(tempDirs.pop()!);
 });
 
+/** The shared preparations end once `held` settles: each stores its program in `home`, or with none fails as a dead engine would. */
+function preparations(home?: string, held?: Promise<void>): void {
+  vi.spyOn(childProcess, "runChild").mockImplementation(async (_request, _options, afterExit) => {
+    await held;
+    if (home === undefined) return { status: "failed", message: "the engine ended" };
+    const directory = mkdtempSync(join(home, "child-"));
+    mkdirSync(join(directory, "image", "store"), { recursive: true });
+    writeFileSync(join(directory, "image", "store", "session.sqlite"), "prepared");
+    const outcome = { status: "completed", value: true, wallMs: 1, peakRssBytes: 0 } as const;
+    await afterExit?.(directory, outcome);
+    return outcome;
+  });
+}
+
 /** A session's `.rerail` runs of a checkout whose catalog's version stays `v1`, its edits waited for 1 s. */
 function checkoutRuns(
-  rerailRules: readonly RerailRuleEntry[] = [], localPool?: RrLocalPool, root = "/rr-checkout-runs", notes: string[] = [],
+  rerailRules: readonly RerailRuleEntry[] = [], localPool?: RrLocalPool, root = "/rr-checkout-runs",
+  delivery: RuleSteerDelivery = { async requestSteer() {} },
 ): CheckoutRerailRuns {
   const catalog = { status: { version: "v1" }, snapshot: () => ({ rerailRules }) } as unknown as CodeRuleDslCatalog;
   const audits: AuditRecorder = { start: () => "audit", finish: () => undefined, progress: () => undefined, interrupt: () => undefined };
-  const delivery: RuleSteerDelivery = { requestSteer: async () => undefined, requestNote: (_sessionId, content) => void notes.push(content) };
   return new CheckoutRerailRuns({
     sessionId: "session", workspaceRoot: root, catalog, audits, nestedCheckouts: () => [], editCheckWaitMs: 1_000,
     steerTarget: { sessionId: "session", delivery, workspaceRoot: root, presentPath: path => path, steerShell: undefined },
@@ -124,7 +142,9 @@ describe("a session's .rerail runs of one checkout", () => {
     };
     const budgetStop = vi.spyOn(CheckoutRrSession.prototype, "budgetStop", "get").mockReturnValue(undefined);
     const notes: string[] = [];
-    const runs = checkoutRuns([], undefined, "/rr-checkout-runs", notes);
+    const runs = checkoutRuns([], undefined, "/rr-checkout-runs", {
+      async requestSteer() {}, requestNote: (_sessionId, content) => void notes.push(content),
+    });
     const edit = { path: "a.ts", language: "typescript", generatedText: "x" } as const;
     try {
       await runs.gather([edit], 1, "touched-files", "steer", "session");
@@ -239,9 +259,49 @@ describe("a session's .rerail runs of one checkout", () => {
     }
   });
 
+  it("steers a quick installed pack's first edit in its own hook, measured as the session opens", async () => {
+    const [home, root] = ["rr-quick-home-", "rr-quick-pack-"].map(prefix => realpathSync(mkdtempSync(join(tmpdir(), prefix))));
+    tempDirs.push(home!, root!);
+    vi.stubEnv("RERAIL_HOME", home);
+    const build = Promise.withResolvers<void>();
+    preparations(home, build.promise);
+    vi.spyOn(CheckoutRrSession.prototype, "warm").mockResolvedValue(undefined);
+    const [path, generatedText, id] = ["a.js", "debugger;\n", "eslint-no-debugger"];
+    writeFileSync(join(root!, path), generatedText);
+    const rule: RerailRuleEntry = {
+      id, fileLocal: true, files: [], config: null, placement: [{ folder: "", mode: "steer" }],
+      documents: [{ path: `${id}.rerail`, scope: { include: [], exclude: [], text: [] }, language: "typescript" }],
+      provenance: { ruleId: id, revision: 1, payloadHash: "h", source: { kind: "pack", id: "javascript", packId: "javascript" }, repositoryKey: "repo", checkoutPath: root!, placement: [] },
+    };
+    const worker = (): ResidentRrSession => ({
+      lost: undefined, forget: () => undefined, close: async () => undefined,
+      run: async (_root, run) => {
+        const files = run.inputFiles?.length ?? 0;
+        const findings = files === 0 ? [] : [{ policy: id, path, clause: "run", code: id, message: id, line: 1, span: null, tag: null, parameters: {}, fix: null }];
+        return { status: "completed", findings, failures: [], files, wallMs: 10, peakRssBytes: 1024 };
+      },
+    });
+    const delivered: string[] = [];
+    const runs = checkoutRuns([rule], new RrLocalPool(worker, new PoolMemory(), () => 2, () => 60_000), root, {
+      async requestSteer(_session, _mode, _text, metadata) { delivered.push(...metadata?.ruleIds ?? []); },
+    });
+    try {
+      await runs.open();
+      const hook = runs.gather([{ path, language: "typescript", previousText: "", generatedText }], 1, "touched-files", "steer", "session");
+      // What the hook's answer carries: the steers delivered by the end of the check it waited for.
+      expect(await hook?.then(() => [...delivered])).toEqual([id]);
+    } finally {
+      await runs.close();
+      build.resolve();
+      // The build of the pack's program its opening asked for goes on past the close: it ends here, before its home goes.
+      await prepareLocalProgram(home!, groupProgram(root!, [rule]));
+    }
+  });
+
   for (const limit of [1, 2]) {
     it(`waits for a quick file-local check when gather takes the last free worker (pool limit ${limit})`, async () => {
       vi.spyOn(CheckoutRrSession.prototype, "warm").mockResolvedValue(undefined);
+      preparations();
       const root = realpathSync(mkdtempSync(join(tmpdir(), "rr-checkout-gather-")));
       tempDirs.push(root);
       writeFileSync(join(root, "a.ts"), "x\n");
@@ -273,6 +333,8 @@ describe("a session's .rerail runs of one checkout", () => {
         await waited;
       } finally {
         await runs.close();
+        // The build of the rule's program its opening asked for goes on past the close: it ends here, before the next case.
+        await prepareLocalProgram(defaultRerailHome(), groupProgram(root, [localRule]));
       }
     });
   }

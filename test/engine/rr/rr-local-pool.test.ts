@@ -125,6 +125,150 @@ describe("RrLocalPool", () => {
     }
   });
 
+  it("keeps one worker across edits when two stored programs take each file, as a pool with nothing stored does: a pin of a worker's room for several programs", async () => {
+    const first = makeWorker(async () => OK);
+    const start = vi.fn(() => makeWorker(async () => OK).session).mockReturnValueOnce(first.session);
+    const pool = new RrLocalPool(start, new PoolMemory(), () => 1);
+    pool.hold();
+    try {
+      const keys = ["a".repeat(64), "b".repeat(64)];
+      for (const path of ["first.js", "next.js"]) {
+        const checks = keys.map(programKey => pool.run({
+          root: "/repo", policies: [`/${programKey}.rerail`], options: {}, programKey, inputFiles: [path],
+        }));
+        expect(await Promise.all(checks)).toEqual([OK, OK]);
+      }
+      expect(start).toHaveBeenCalledTimes(1);
+    } finally {
+      await pool.release();
+    }
+  });
+
+  it("gives a later edit the worker that checked a file with the program, not one that only warmed it", async () => {
+    const warming = Promise.withResolvers<RrRunOutcome>();
+    const workers: FakeWorker[] = [];
+    const pool = new RrLocalPool(
+      () => {
+        const first = workers.length === 0;
+        const worker = makeWorker(async () => (first && worker.calls.length === 1 ? await warming.promise : OK));
+        workers.push(worker);
+        return worker.session;
+      },
+      new PoolMemory(),
+      () => 2,
+    );
+    pool.hold();
+    try {
+      const program = { root: "/repo", policies: ["/a.rerail"], options: {}, programKey: "a".repeat(64) };
+      const warm = pool.warm(program);
+      // The first edit comes while the opening's warm-up holds the first worker, which has read no file's program.
+      expect(await pool.run({ ...program, inputFiles: ["first.py"] })).toEqual(OK);
+      warming.resolve(OK);
+      await warm;
+      expect(await pool.run({ ...program, inputFiles: ["second.py"] })).toEqual(OK);
+      expect(workers.map(worker => worker.calls.map(call => call.inputFiles))).toEqual([[[]], [["first.py"], ["second.py"]]]);
+      // The worker that checked a file holds the program, so its build is not waited for (`RerailLocalChecks`).
+      expect([pool.holds(program), pool.holds({ ...program, policies: ["/b.rerail"] })]).toEqual([true, false]);
+    } finally {
+      await pool.release();
+    }
+  });
+
+  it("gives an edit the worker that compiled its program with no key, and no key, once the program is stored, as a pool with nothing stored does: a pin of the no-key rule", async () => {
+    const runs: unknown[][] = [];
+    let started = 0;
+    const pool = new RrLocalPool(() => {
+      const index = started++;
+      return {
+        lost: undefined,
+        async run(_root, run) {
+          runs.push([index, run.inputFiles, run.programKey]);
+          return OK;
+        },
+        forget: () => undefined,
+        async close() { return undefined; },
+      };
+    }, new PoolMemory(), () => 2);
+    pool.hold();
+    try {
+      // Two small programs nothing stored warm at once, each on a worker of its own that compiles it in memory.
+      const one = { root: "/repo", policies: ["/a.rerail"], options: {} };
+      const other = { ...one, policies: ["/b.rerail"] };
+      await Promise.all([pool.warm(one), pool.warm(other)]);
+      runs.length = 0;
+      // The daemon has stored the second program since, so its edit names the stored copy's key.
+      expect(await pool.run({ ...other, programKey: "b".repeat(64), inputFiles: ["a.py"] })).toEqual(OK);
+      expect(runs).toEqual([[1, ["a.py"], undefined]]);
+    } finally {
+      await pool.release();
+    }
+  });
+
+  /** Two workers whose run of a file `gates` names waits for its gate; each worker's runs are recorded. */
+  function gatedPool(gates: Record<string, Promise<RrRunOutcome>>): { pool: RrLocalPool; workers: FakeWorker[] } {
+    const workers: FakeWorker[] = [];
+    const pool = new RrLocalPool(() => {
+      const worker = makeWorker((_root, _policies, inputFiles) => gates[inputFiles?.[0] ?? ""] ?? Promise.resolve(OK));
+      workers.push(worker);
+      return worker.session;
+    }, new PoolMemory(), () => 2);
+    pool.hold();
+    return { pool, workers };
+  }
+  const stored = (name: string) => ({ root: "/repo", policies: [`/${name}.rerail`], options: {}, programKey: name.repeat(64) });
+  const filesRun = (workers: readonly FakeWorker[]) => workers.map(worker => worker.calls.map(call => call.inputFiles?.[0]));
+
+  it.each([
+    { name: "waits for the busy worker that checked a file with its program", warm: ["a", "b"], runs: [["first.js", "first.js", "held.js", "next.js"]] },
+    { name: "takes another worker while that one compiles a program cold, as a pool with nothing stored does: a pin of the cold-worker rule", warm: ["a"], runs: [["first.js", "held.js"], ["next.js"]] },
+  ])("an edit $name", async ({ warm, runs }) => {
+    const busy = Promise.withResolvers<RrRunOutcome>();
+    const { pool, workers } = gatedPool({ "held.js": busy.promise });
+    try {
+      for (const name of warm) expect(await pool.run({ ...stored(name), inputFiles: ["first.js"] })).toEqual(OK);
+      const held = pool.run({ ...stored("b"), inputFiles: ["held.js"] });
+      const next = pool.run({ ...stored("a"), inputFiles: ["next.js"] });
+      busy.resolve(OK);
+      expect(await Promise.all([held, next])).toEqual([OK, OK]);
+      expect(filesRun(workers)).toEqual(runs);
+    } finally {
+      await pool.release();
+    }
+  });
+
+  it("starts a queued edit on a free worker while one ahead of it waits for its program's busy worker", async () => {
+    const [busy, other] = [Promise.withResolvers<RrRunOutcome>(), Promise.withResolvers<RrRunOutcome>()];
+    const { pool, workers } = gatedPool({ "held.js": busy.promise, "c.js": other.promise });
+    try {
+      for (const name of ["a", "b"]) expect(await pool.run({ ...stored(name), inputFiles: ["first.js"] })).toEqual(OK);
+      const held = pool.run({ ...stored("b"), inputFiles: ["held.js"] });
+      const started = pool.run({ ...stored("c"), inputFiles: ["c.js"] });
+      const waiting = pool.run({ ...stored("a"), inputFiles: ["next.js"] });
+      const later = pool.run({ ...stored("d"), inputFiles: ["later.js"] });
+      other.resolve(OK);
+      expect(await started).toEqual(OK);
+      expect(filesRun(workers)).toEqual([["first.js", "first.js", "held.js"], ["c.js", "later.js"]]);
+      busy.resolve(OK);
+      expect(await Promise.all([held, waiting, later])).toEqual([OK, OK, OK]);
+    } finally {
+      await pool.release();
+    }
+  });
+
+  it("waits for a failed worker's exit at shutdown even after removing it from the pool", async () => {
+    const exit = Promise.withResolvers<void>();
+    const { session } = makeWorker(async () => ({ status: "failed", message: "boom" }));
+    const pool = new RrLocalPool(() => ({ ...session, close: () => exit.promise }), new PoolMemory());
+    await pool.run({ root: "/repo", policies: ["/a.rerail"], options: {}, inputFiles: ["a.ts"] });
+    const order: string[] = [];
+    const closed = pool.closeAll().then(() => order.push("closed"));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    order.push("exit");
+    exit.resolve();
+    await closed;
+    expect(order).toEqual(["exit", "closed"]);
+  });
+
   it("retires a failed worker and starts a fresh one on the next check without locking out later checks", async () => {
     const workers: FakeWorker[] = [];
     const pool = new RrLocalPool(

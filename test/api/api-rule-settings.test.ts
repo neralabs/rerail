@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,10 +13,13 @@ import { operations } from "../../src/api/operations.js";
 import { DatabaseApiStores } from "../../src/api/stores.js";
 import { checkoutRuleCatalog, repositoryRuleCounts, stoppedCheckoutsDigest } from "../../src/api/repository-operations.js";
 import {
+  addAttachment,
+  type CodeRule,
   type RuleCatalog,
   CALLER_CWD_HEADER,
   codeRuleSchema,
   defaultRerailHome,
+  getLibraryRule,
   PACKAGE_ROOT,
   readRuleCatalog,
   recordCheckout,
@@ -24,7 +27,9 @@ import {
   ruleSettings,
   upsertLibraryRule,
 } from "../../src/engine/index.js";
-import { withJsonRules } from "../support/installed-packs.js";
+import { installPackDirectory, withJsonRules } from "../support/installed-packs.js";
+import { expectStoredProgram, onPreparationRequest, prepareRequestedPrograms } from "../engine/rr/support/stored-program.js";
+import { setUpTestRepository } from "../support/repository-rules.js";
 import { fixturesPath } from "../support/oracles.js";
 import { BLOCK_STEERS_NOTE, createdRulesDirectory, readCreatedRerailRule, storeLibraryRule } from "../../src/engine/index.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
@@ -411,6 +416,73 @@ describe("rule settings: suppressions and config", () => {
     expect(await setting({ config: { option: "type" } }, { kind: "rule", id: "mine" })).toMatchObject({
       status: 400, body: { error: "invalid-setting", message: expect.stringMatching(/config applies to rules by Rerail; mine is your library rule/u) },
     });
+  });
+
+  const copied = (): CodeRule => {
+    const original = typescriptPack.documents.get(RULE)!.rule as CodeRule;
+    return { ...original, title: "Our copy", revision: original.revision + 1 };
+  };
+  /** Your library rule, added to the repository: the rule a delete, a move or a removal of its local copy changes. */
+  const YOURS = "local:mine";
+  const addYours = (): void => {
+    const rule = codeRuleSchema.parse({
+      format: "rerail.policy/v1", id: YOURS, revision: 1, mode: "steer",
+      clauses: [{ id: "c", violation: { anchor: "witness.span", code: "X", message: "x" }, forbid: { regex: { pattern: "fetch\\(", source: "file.content" } } }],
+    });
+    upsertLibraryRule(stores.database(), typescriptPack, rule, "code");
+    addAttachment(stores.database(), { repositoryKey, folder: "", sourceKind: "library_rule", sourceId: YOURS });
+  };
+  const send = async (method: string, path: string, body: unknown): Promise<{ status: number }> =>
+    await app.request(path, { method, headers: { "content-type": "application/json" }, ...body === undefined ? {} : { body: JSON.stringify(body) } });
+  const settingOf = (id = RULE): unknown => stores.database().select().from(ruleSettings).all().find(row => row.targetId === id);
+  const yoursGone = (): boolean => getLibraryRule(stores.database(), YOURS) === undefined;
+  const moved = (): boolean => existsSync(join(checkout, ".rerail", "rules", "mine.json"));
+  it.each<{ method: string; path: string; body: () => unknown; before?: () => Promise<void>; seen: () => unknown; written: unknown }>([
+    // A rule of the sample pack turned off: the checkout's program is no longer the installed pack's.
+    {
+      method: "PUT", path: "/api/repository/settings", body: () => ({ repository: repositoryKey, owner: "repository", targets: [{ kind: "rule", id: "rr-sample-assert" }], on: false }),
+      seen: () => settingOf("rr-sample-assert"), written: expect.objectContaining({ on: false }),
+    },
+    { method: "PUT", path: "/api/repository/attachments", body: () => ({ repository: repositoryKey, settings: [{ targetKind: "rule", targetId: RULE, mode: "log" }] }), seen: settingOf, written: expect.objectContaining({ mode: "log" }) },
+    { method: "PUT", path: `/api/library-rules/${RULE}`, body: () => ({ repository: repositoryKey, kind: "code", rule: copied() }), seen: settingOf, written: expect.objectContaining({ on: false }) },
+    { method: "DELETE", path: `/api/library-rules/${encodeURIComponent(YOURS)}`, body: () => undefined, before: async () => addYours(), seen: yoursGone, written: true },
+    { method: "POST", path: `/api/library-rules/${encodeURIComponent(YOURS)}/move`, body: () => ({ checkout }), before: async () => addYours(), seen: moved, written: true },
+    {
+      method: "POST", path: `/api/library-rules/${encodeURIComponent(YOURS)}/remove-local`, body: () => ({ checkout, force: true }),
+      before: async () => { addYours(); expect((await send("POST", `/api/library-rules/${encodeURIComponent(YOURS)}/move`, { checkout })).status).toBe(200); }, seen: yoursGone, written: true,
+    },
+  ])("prepares, once $method $path has answered, the programs the repository's checkout runs with what it wrote", { timeout: 120_000 }, async ({ method, path, body, before, seen, written }) => {
+    vi.stubEnv("RERAIL_HOME", root);
+    installPackDirectory(fixturesPath("packs", "rr-sample"), "rr-sample");
+    setUpTestRepository(checkout, { packs: ["rr-sample"] });
+    await before?.();
+    const atRequest: unknown[] = [];
+    const request = onPreparationRequest(() => atRequest.push(seen()));
+    try {
+      expect((await send(method, path, body())).status).toBe(200);
+      expect(atRequest).toEqual([written]);
+      await prepareRequestedPrograms();
+      await expectStoredProgram(checkout);
+    } finally {
+      request.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each<[string, (other: string) => string[]]>([["repository", other => [checkout, other].sort()], ["checkout", () => [checkout]]])("prepares the checkouts a %s setting written through one checkout changes", async (owner, prepared) => {
+    const other = join(root, "app-2");
+    mkdirSync(other);
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: other, stdio: "ignore" });
+    execFileSync("git", ["remote", "add", "origin", "git@github.com:acme/app.git"], { cwd: other, stdio: "ignore" });
+    expect(recordCheckout(stores.database(), other, "person").repositoryKey).toBe(repositoryKey);
+    const asked: (string | undefined)[] = [];
+    const request = onPreparationRequest(folder => asked.push(folder));
+    try {
+      const answer = await put("/api/repository/settings", { checkout, owner, targets: [{ kind: "rule", id: RULE }], on: false });
+      expect([answer.status, asked.sort()]).toEqual([200, prepared(other)]);
+    } finally {
+      request.mockRestore();
+    }
   });
 
   it("checks config in an attachments call before anything is written", async () => {

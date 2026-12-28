@@ -1,0 +1,1 @@
+After a pack is installed or updated, or a rule setting changes, the daemon now prepares the pack's rules in the background and keeps them, so later sessions' edits do not compile them again. An edit that needs a large pack while the daemon prepares it can wait for that preparation instead of compiling the rules itself.

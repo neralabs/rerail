@@ -3,11 +3,10 @@
  * how one linter's decisions for a port's several names combine, how verdicts across linters settle into settings, and
  * how a config file at the root is read. Ports, decisions and verdicts are built by hand.
  */
-import { chmodSync, copyFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   MAX_CONFIG_BYTES,
@@ -27,6 +26,7 @@ import { combineDecisions } from "../../../../src/engine/catalog/lint-config/lin
 import { readRepositoryLintConfig } from "../../../../src/engine/catalog/lint-config/repository-lint-config.js";
 import type { RuleCatalog, RuleConfig } from "../../../../src/engine/catalog/repository-model.js";
 import { readRuleCatalog } from "../../../../src/engine/catalog/rule-catalog.js";
+import { pythonPackOf } from "../../../support/installed-packs.js";
 import { POSIX_MODES } from "../../../support/platform/file-mode.js";
 import { linkFolder, symlinkOrSkip } from "../../../support/platform/links.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
@@ -175,21 +175,6 @@ describe("settleVerdicts", () => {
       expect(settleVerdicts(heldOff, verdicts, settled).settings).toEqual(expected);
       expect(settled).toEqual(notes);
     });
-
-    /**
-     * A copy in `folder` of the Python pack holding only the rules `ruleIds`, with their entries in its `pack.json` and
-     * their documents (and any parts) as the pack has them. Reading all of the pack's several hundred rule documents
-     * takes seconds on a loaded machine, past a test's 5 s, and no other rule of the pack bears on how these settle.
-     */
-    function pythonPackOf(folder: string, ruleIds: readonly string[]): string {
-      const python = fileURLToPath(new URL("../../../../packs/python", import.meta.url));
-      mkdirSync(join(folder, "rules"), { recursive: true });
-      const pack = JSON.parse(readFileSync(join(python, "pack.json"), "utf8")) as { rules: { id: string; document: string; parts?: string[] }[] };
-      const rules = pack.rules.filter(rule => ruleIds.includes(rule.id));
-      writeFileSync(join(folder, "pack.json"), JSON.stringify({ ...pack, rules }));
-      for (const file of ["package.json", ...rules.flatMap(rule => [rule.document, ...(rule.parts ?? [])])]) copyFileSync(join(python, file), join(folder, file));
-      return folder;
-    }
 
     // The rules are .rerail: reading them starts the engine's describe child, which takes seconds on a loaded machine.
     it("keeps Python's B009 and B010 off under a Ruff config, noting it only where the config selects them by name or prefix", { timeout: 120_000 }, async () => {

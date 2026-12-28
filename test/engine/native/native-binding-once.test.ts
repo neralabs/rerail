@@ -1,8 +1,8 @@
-import { existsSync, mkdtempSync, statSync, type PathLike, type StatSyncOptions } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync, type PathLike, type StatSyncOptions } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { packCompileChecks } from "../../../src/engine/catalog/pack-compile-checks.js";
+import { engineBuild, packCompileChecks } from "../../../src/engine/catalog/pack-compile-checks.js";
 import { nativeGitAccess } from "../../../src/engine/native/git-access.js";
 import { isWorkspaceBusy, loadNativeBinding, nativeHealth, nativePlatformSuffix, resolveNativeBindingPath } from "../../../src/engine/native/native.js";
 import { PACKAGE_ROOT } from "../../../src/engine/package-root.js";
@@ -102,6 +102,16 @@ function rebuiltAt(path: string, held: string): typeof statSync {
 // The catalog keeps the engine's verdicts on each pack under a stamp of the engine's file (pack-compile-checks.ts): a
 // stamp of a file other than the engine this process runs would hand that engine's verdicts to another engine's processes.
 describe("the catalog's engine stamp", () => {
+  // A file-local check names each program by the engine build (rr-pack-program.ts), several times for each edit.
+  it("reads the capabilities rules compile against once for the engine this process runs", () => {
+    loadNativeBinding();
+    const build = engineBuild();
+    vi.mocked(readFileSync).mockClear();
+    const builds = new Set(Array.from({ length: CALLS }, () => engineBuild()));
+    const reads = vi.mocked(readFileSync).mock.calls.filter(([path]) => String(path).endsWith("capabilities.json")).length;
+    expect({ builds: [...builds], reads }).toEqual({ builds: [build], reads: 0 });
+  });
+
   it("names the file this process loaded though a look on the disk now finds another one first", () => {
     const home = homeWithVerdict();
     const held = resolveNativeBindingPath();

@@ -18,6 +18,7 @@ import { loadRuleCatalog } from "../engine/catalog/rule-catalog.js";
 import { readSettings, setRuleSetting, type ReadSetting } from "../engine/catalog/rule-configuration.js";
 import { stderrRowLog } from "../engine/catalog/rule-quarantine.js";
 import { openRerailDatabase, RERAIL_DATABASE_FILE, type RerailDatabase } from "../engine/storage/database.js";
+import { requestPreparation } from "../engine/rr/programs/rr-preparation-requests.js";
 import { defaultRerailHome } from "../engine/storage/rerail-home.js";
 import { ruleAttachments, ruleSettings } from "../engine/storage/schema.js";
 import { stableJsonText } from "../engine/stable-json.js";
@@ -295,7 +296,10 @@ export function runPacksCalibrateCommand(args: readonly string[], usage: () => s
     { flags: ["--dry-run", "--json"], options: ["--repo"] },
     argument => `Unknown packs calibrate option: ${argument}\n\n${usage()}`,
   );
-  const calibration = calibratePacks(options.get("--repo") ?? process.cwd(), { ...where, dryRun: flags.has("--dry-run") });
+  const repo = options.get("--repo") ?? process.cwd();
+  const calibration = calibratePacks(repo, { ...where, dryRun: flags.has("--dry-run") });
+  // Only a calibration that writes settings can change the checkout's program.
+  if (!flags.has("--dry-run")) requestPreparation(where.home ?? defaultRerailHome(), resolve(repo));
   stdout.write(`${flags.has("--json") ? JSON.stringify(calibration) : calibrationText(calibration)}\n`);
   return 0;
 }

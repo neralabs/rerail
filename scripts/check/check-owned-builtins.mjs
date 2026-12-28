@@ -213,6 +213,8 @@ export const LEFT_OUT = {
     "src/engine/storage/hook-records/hook-failures.ts": "moves the full hook failure log aside as it is",
     "src/engine/file-replace/async.ts": "the shared implementation that performs the ordinary synced replacement and"
       + " the separate session-record replacement; only their two callers may load it",
+    "src/engine/rr/programs/rr-program-image.ts": "moves the closed program store as a folder after replaceFile writes its digest;"
+      + " an interrupted publication is a cache miss, and no file helper places a folder",
     "src/engine/native/file-lock.ts": "moves the folder that holds a lock into place once replaceFile has written and synced"
       + " the owner file in it: a folder, which no helper of the owner places",
     "src/setup/gpu-kernels.ts": "moves the GPU kernels package's staging prefix into place once its signature is"

@@ -19,6 +19,7 @@ import {
   codeRuleLanguageDialects,
   isCodeRuleAstLanguage,
 } from "../code-rule/code-rule-languages.js";
+import { isSampleName } from "./rr-messages.js";
 
 /**
  * The rule's mode at `path` (relative to the checkout): the deepest placement folder holding the path decides, as for
@@ -71,6 +72,54 @@ export function inRuleScope(document: Pick<RerailRunDocument, "scope" | "languag
   const { include, exclude } = document.scope;
   const included = include.length === 0 || (matchesAny(include, path) ?? true);
   return included && readsAsFile(document, path) && matchesAny(exclude, path) !== true;
+}
+
+/** Only languages with several dialects change the engine's program according to the input files. */
+function programDialects({ language }: RerailRunDocument): readonly CodeRuleDialectLabel[] {
+  if (language === null || !isCodeRuleAstLanguage(language)) return [];
+  const dialects = codeRuleLanguageDialects(language);
+  return dialects.length > 1 ? dialects : [];
+}
+
+/** Try both sides of scope boundaries, for example a source file and a test file of the same dialect. */
+function sampleNames(documents: readonly RerailRunDocument[], dialect: CodeRuleDialectLabel): Set<string> {
+  const patterns = new Set(documents.flatMap(({ scope }) => [...scope.include, ...scope.exclude]));
+  const names = new Set<string>();
+  for (const suffix of CODE_RULE_DIALECTS[dialect].suffixes) {
+    names.add(`x${suffix}`);
+    const paths = [...patterns].flatMap(glob => probePaths(glob, suffix));
+    for (const path of paths) {
+      if (isSampleName(path) && codeRuleDialectForPath(path) === dialect) names.add(path);
+    }
+  }
+  return names;
+}
+
+/** One empty file per dialect and set of policies that read it. A checkout path selects a sample, never supplies one. */
+export function programSamples(rules: readonly Pick<RerailRuleEntry, "documents">[]) {
+  const documents = rules.flatMap(rule => rule.documents).filter(document => programDialects(document).length > 0);
+  const members = (path: string) => documents.map(document => Number(inRuleScope(document, path))).join("");
+  const samples = new Map<string, string>();
+  for (const dialect of new Set(documents.flatMap(programDialects))) {
+    for (const name of sampleNames(documents, dialect)) {
+      const scope = members(name);
+      const key = `${dialect}:${scope}`;
+      if (scope.includes("1") && !samples.has(key)) samples.set(key, name);
+    }
+  }
+  // The shared image covers all batches. A private session takes each batch on its first matching edit.
+  function take(files: readonly string[]): string[] {
+    if (samples.size === 0) return [];
+    const selected: string[] = [];
+    for (const path of files) {
+      const key = `${codeRuleDialectForPath(path)}:${members(path)}`;
+      const name = samples.get(key);
+      if (name !== undefined) selected.push(name);
+      samples.delete(key);
+    }
+    return selected;
+  }
+  return { all: [...samples.values()], take };
 }
 
 /** Whether a write of `path` is one for `rule` to judge: its placement turns it on there and one of its documents takes the file. */

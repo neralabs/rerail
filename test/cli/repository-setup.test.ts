@@ -16,6 +16,7 @@ import { folderFromAnswer, runSetup, setupPacks, startRerail, startRerailStep } 
 import { workspaceStartState } from "../../src/runtime/index.js";
 import { remoteSessionReason, runSetupCommand, type SetupIo } from "../../src/cli/setup-cli.js";
 import { ManagedUpdater } from "../../src/setup/index.js";
+import { expectStoredProgram, onPreparationRequest, prepareRequestedPrograms } from "../engine/rr/support/stored-program.js";
 import { directoryPackStore, repositoryPackVersions } from "../support/directory-pack-store.js";
 import { installPack, installPackDirectory, removeInstalledPacks } from "../support/installed-packs.js";
 import { repositoryPath } from "../support/oracles.js";
@@ -68,12 +69,23 @@ describe("set-up and the repository's own lint config", { timeout: SETUP_TIMEOUT
     // The pack starts ban-tslint-comment off already: the config's off changes nothing, so it is not named.
     expect(asked.text()).not.toContain(TSLINT_COMMENT);
 
-    await runSetup(agentIo(), request(setup, environment, { answer: "start", repo: setup.repo, packs: TYPESCRIPT }));
-    expect(rulesOf(setup, [TYPE_DEFINITIONS, TSLINT_COMMENT, TS_COMMENT])).toEqual({
+    const starts: ReturnType<typeof rulesOf>[] = [];
+    // The pack's own request comes first, before the repository has settings; the checkout's comes after they are written.
+    const requested = onPreparationRequest(folder => {
+      if (folder !== undefined) starts.push(rulesOf(setup, [TYPE_DEFINITIONS, TSLINT_COMMENT, TS_COMMENT]));
+    });
+    try {
+      await runSetup(agentIo(), request(setup, environment, { answer: "start", repo: setup.repo, packs: TYPESCRIPT }));
+      await prepareRequestedPrograms(setup.databasePath);
+    } finally {
+      requested.mockRestore();
+    }
+    await expectStoredProgram(setup.repo, setup.databasePath);
+    expect(starts).toEqual([{
       [TYPE_DEFINITIONS]: { on: true, config: { option: "type" } },
       [TSLINT_COMMENT]: { on: false, config: null },
       [TS_COMMENT]: { on: false, config: null },
-    });
+    }]);
   });
 
   it("keeps the pack's values for the ESLint ports when it cannot read eslint.config.ts statically, and takes an .oxlintrc.json off", async () => {

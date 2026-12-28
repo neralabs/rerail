@@ -17,8 +17,9 @@
  */
 import type { ChildProcess } from "node:child_process";
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { constants as osConstants, getPriority, setPriority, tmpdir } from "node:os";
 import { createRequire } from "node:module";
+import type { Socket } from "node:net";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { spawn, spawnSync } from "../child-process.js";
@@ -315,7 +316,8 @@ class Watched {
 /** `child` watched to its end: killed at its deadline, past its memory budget or on `signal`. */
 function watch(child: ChildProcess, resultFile: string, options: RrChildOptions): Promise<RrChildOutcome> {
   const watched = new Watched(child, options.budgets, options.reported);
-  const deadline = setTimeout(() => watched.kill("deadline"), options.budgets.deadlineMs);
+  // The child keeps this process up while it should (`letProcessEnd`); its deadline never does by itself.
+  const deadline = setTimeout(() => watched.kill("deadline"), options.budgets.deadlineMs).unref();
   const abort = (): void => watched.kill("aborted");
   options.signal?.addEventListener("abort", abort, { once: true });
   child.on("message", message => watched.report(message));
@@ -330,8 +332,38 @@ function watch(child: ChildProcess, resultFile: string, options: RrChildOptions)
   });
 }
 
+/**
+ * `child` below this process's priority (`RrBudgets.givesWay`): nice 19 where nice is a share of the processor; below
+ * normal on Windows, whose classes are strict, so an idle one would get no core while anything else runs. A process
+ * already that low keeps its own, which the child inherits. `platform`: whose classes it follows.
+ */
+export function giveWay(child: ChildProcess, platform: NodeJS.Platform = process.platform): void {
+  letProcessEnd(child);
+  const lower = platform === "win32" ? osConstants.priority.PRIORITY_BELOW_NORMAL : osConstants.priority.PRIORITY_LOW;
+  if (child.pid === undefined || getPriority() >= lower) return;
+  try {
+    setPriority(child.pid, lower);
+  } catch {
+    // A child that has already ended has none to set; one the system refused runs at this process's.
+  }
+}
+
+/**
+ * `child` keeps this process up no longer than the process's own work does: no session waits for a child that gives way
+ * (`buildYields`), so a command ends once its work has, and the child is killed as the process exits (`killLiveOnExit`).
+ */
+function letProcessEnd(child: ChildProcess): void {
+  child.unref();
+  child.channel?.unref();
+  (child.stderr as Socket | null)?.unref();
+}
+
 /** The child started on the request `requestOf` makes, and its outcome once it ends; its temporary directory is gone by then. */
-export async function runChild(requestOf: RrChildRequestOf, options: RrChildOptions): Promise<RrChildOutcome> {
+export async function runChild(
+  requestOf: RrChildRequestOf,
+  options: RrChildOptions,
+  afterExit?: (directory: string, outcome: RrChildOutcome) => Promise<void>,
+): Promise<RrChildOutcome> {
   if (options.signal?.aborted === true) return { status: "killed", reason: "aborted", wallMs: 0, peakRssBytes: 0 };
   const found = nodeForChildren();
   if ("missing" in found) return notStarted(found.missing);
@@ -344,7 +376,10 @@ export async function runChild(requestOf: RrChildRequestOf, options: RrChildOpti
       stdio: ["ignore", "ignore", "pipe", "ipc"],
     });
     live.set(child, directory);
-    return await watch(child, resultFile, options);
+    if (options.budgets.givesWay === true) giveWay(child);
+    const outcome = await watch(child, resultFile, options);
+    await afterExit?.(directory, outcome);
+    return outcome;
   } finally {
     removeDirectory(directory);
   }
