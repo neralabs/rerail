@@ -1469,6 +1469,14 @@ async function gitStdout(cwd: string, args: readonly string[], signal: AbortSign
 type GitRead = { readonly ended: "printed"; readonly stdout: string } | { readonly ended: "failed" | "timed-out" };
 
 /**
+ * Whether `args`, a command `readGit` runs, needs a repository. Of those commands only `config` answers outside one: add
+ * here any other that does, such as `--version` or `hash-object`, or its read fails there without starting Git.
+ */
+function needsRepository(args: readonly string[]): boolean {
+  return args[0] !== "config";
+}
+
+/**
  * Runs a Git command as `gitOutput` does, and says how it ended. Git's stderr goes to the null device, as `streamGit`'s
  * does: no answer reads it, and a process Git started that outlives Git (a repository's clean filter can leave one)
  * holds it for as long as it runs and writes there as much as it likes, while the read answers once Git has exited and
@@ -1476,6 +1484,8 @@ type GitRead = { readonly ended: "printed"; readonly stdout: string } | { readon
  * worktree files runs under the guard {@link runGit} puts on such a call ({@link readerGuard}).
  */
 async function readGit(cwd: string, args: readonly string[], signal: AbortSignal | undefined, maxBuffer: number, question: GitQuestion): Promise<GitRead> {
+  // Check before the guard: it can start Git twice just to prepare a listing.
+  if (needsRepository(args) && await outsideGitAsync(cwd)) return { ended: signal?.aborted === true ? "timed-out" : "failed" };
   // Git's version, the guard's config listing and the read share the read's one time limit, as a guarded runGit call's do.
   const left = timeLeftFromFirstStart(DEFAULT_TIMEOUT_MS);
   const guard = await readerGuard(cwd, args, { signal, left });
@@ -1662,8 +1672,7 @@ export async function gitIgnoreAndConfigFiles(
   options: GitReadOptions & { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform } = {},
 ): Promise<{ readonly excludeFiles: string[] | undefined; readonly configFiles: string[] } | undefined> {
   const { env = process.env, platform = process.platform } = options;
-  const local = await outsideGitAsync(cwd).then(outside => outside ? undefined :
-    gitOutput(cwd, ["rev-parse", "--git-path", "info/exclude", "--git-path", "config", "--git-path", "config.worktree"], options.signal, "read-ignore-files"));
+  const local = await gitOutput(cwd, ["rev-parse", "--git-path", "info/exclude", "--git-path", "config", "--git-path", "config.worktree"], options.signal, "read-ignore-files");
   if (local === undefined) return undefined;
   if (local === "") return { excludeFiles: [], configFiles: [] };
   const [exclude, config, worktreeConfig] = local.split("\n");
@@ -1839,7 +1848,8 @@ export async function gitCrlfPaths(
   const { platform = process.platform, signal } = options;
   const asked = paths.filter(path => !path.includes("\0"));
   const rules = new Map<string, CrlfRule>();
-  if (asked.length === 0) return rules;
+  // Its configuration alone makes no rule, so none is read where no attribute can be.
+  if (asked.length === 0 || await outsideGitAsync(cwd)) return rules;
   const [autocrlf, coreEol, attributes] = await Promise.all([
     gitOutput(cwd, ["config", "--get", "core.autocrlf"], signal, "read-config"),
     gitOutput(cwd, ["config", "--get", "core.eol"], signal, "read-config"),
@@ -2437,10 +2447,12 @@ interface GitStream extends GitReadOptions {
 /**
  * Runs `git -C <cwd> <args>` under `runGit`'s safe configuration without blocking, writes `stream.input` to it and hands
  * each chunk it prints to `stream.onData`. Settles once Git is done ({@link settleWhenDone}) and has exited
- * ({@link GitReadOptions}); without Git, or once `stream.signal` is aborted, it starts nothing. Run again with the Git
- * found again when the one kept is gone ({@link readWithGit}); a start that found no program printed nothing.
+ * ({@link GitReadOptions}); without Git, outside a repository (which each command it runs needs), or once `stream.signal`
+ * is aborted, it starts nothing. Run again with the Git found again when the one kept is gone ({@link readWithGit}); a
+ * start that found no program printed nothing.
  */
 async function streamGit(cwd: string, args: readonly string[], stream: GitStream): Promise<void> {
+  if (await outsideGitAsync(cwd)) return;
   await readWithGit({ timeoutMs: stream.timeout ?? DEFAULT_TIMEOUT_MS, signal: stream.signal }, async (executable, limits) => {
     const { promise, resolve: settle } = Promise.withResolvers<void>();
     const child = startOrError(() => startGit(executable, [...SAFE_CONFIG, "-C", cwd, ...args], { ...gitEnvironment(executable), GIT_TERMINAL_PROMPT: "0" }, "ignore", stream.question));
@@ -2625,7 +2637,7 @@ export async function readGitBlobGroups(
   const asked = changes.map(revisions => revisions.filter(revision => !/[\r\n]/u.test(revision)));
   const groups = blobGroups(asked, options.groupBytes, take);
   const revisions = asked.flat();
-  if (revisions.length > 0 && !await outsideGitAsync(cwd)) {
+  if (revisions.length > 0) {
     await streamGit(cwd, ["cat-file", "--batch"], {
       input: revisions.map(revision => `${revision}\n`).join(""),
       onData: batchReader(revisions, options.maxBlobBytes, groups),
