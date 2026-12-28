@@ -8,7 +8,7 @@ import { managedCoreVersion, installedPackDirectories, readRuleCatalog } from ".
 import { scrubSecrets } from "../engine/secret-scrub.js";
 import { defaultRerailDatabasePath, openRerailDatabase, type RerailDatabase } from "../engine/storage/database.js";
 import { defaultRerailHome } from "../engine/storage/rerail-home.js";
-import { checkoutRuleFiles, checkouts, events, libraryRules, rules, sessionInCheckout, sessions, steerFeedback } from "../engine/storage/schema.js";
+import { checkoutRuleFiles, checkouts, events, eventsOfKind, libraryRules, rules, sessionInCheckout, sessions, steerFeedback } from "../engine/storage/schema.js";
 import { hasHelpFlag, isHelpFlag, writeCommandUsage } from "./usage/usage.js";
 
 /**
@@ -111,7 +111,7 @@ function steeredSession(
   return database.select({ sessionId: sessions.sessionId, host: sessions.host })
     .from(events).innerJoin(sessions, eq(sessions.sessionId, events.sessionId))
     .where(and(
-      eq(events.kind, "steering-delivered"),
+      eventsOfKind("steering-delivered"),
       inArray(sessions.repositoryId, repositoryIds),
       scope,
       // A receipt whose text is no JSON names no rule: `json_each` would raise on it for the whole lookup. Only a list's

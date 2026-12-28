@@ -356,10 +356,9 @@ function windowEvents(database: RerailDatabase, found: ReadonlyArray<{ sessionId
 }
 
 /**
- * The context from before its first event in `stored` of each session in `earlier`: whether its task came before, and
- * its last calls. Two index reads per session, so a long session's history before the window is never loaded. Only a
- * session that started before the window is read from the window on: one that started in it is read whole and needs
- * no lookup, so a window of thousands of short sessions makes none.
+ * For each session that started before the window, look back from its first event in `stored`. Prompts and calls
+ * are outside the kind index. SQLite can walk the session's entire earlier history looking for a prompt with text.
+ * It reads backwards for the last CALLS_BEFORE calls. Sessions that started in the window need neither lookup.
  */
 function contextsBefore(database: RerailDatabase, stored: readonly StoredEvent[], earlier: ReadonlySet<string>): Map<string, SessionContext> {
   const before = (kind: string) => and(

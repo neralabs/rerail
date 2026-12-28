@@ -406,10 +406,28 @@ const SCHEMA_OBJECTS = RERAIL_SCHEMA_STATEMENTS
  */
 export const UNNAMED_SCHEMA_STATEMENTS: readonly string[] = RERAIL_SCHEMA_STATEMENTS.filter(statement => !SCHEMA_OBJECT_NAME.test(statement));
 
-/** The tables, indexes and triggers of this build's DDL that the file lacks. */
+/**
+ * Builds sharing a database must not take turns replacing this index. Keep its name for builds that check only
+ * names. An unmarked index predates the partial index. Replace only older generations, never a different rendering.
+ */
+const EVENT_KIND_INDEX = "events_session_kind_sequence";
+const TAG_AT = sql`instr(sql, ${schema.EVENT_KIND_INDEX_TAG})`;
+const STALE_EVENT_KIND_INDEX = sql`type = 'index' AND name = ${EVENT_KIND_INDEX} AND (
+  ${TAG_AT} = 0 OR CAST(substr(sql, ${TAG_AT} + ${schema.EVENT_KIND_INDEX_TAG.length}) AS INTEGER) < ${schema.EVENT_KIND_INDEX_GENERATION}
+)`;
+
+/** A reader whose kind list differs can still read the rows through events_session_sequence. */
 function missingSchemaObjects(database: RerailDatabase): string[] {
-  const present = new Set(database.all<{ name: string }>(sql`SELECT name FROM sqlite_master`).map(row => row.name));
+  const current = database.$client.readonly ? sql`` : sql`WHERE NOT (${STALE_EVENT_KIND_INDEX})`;
+  const present = new Set(database.all<{ name: string }>(sql`SELECT name FROM sqlite_master ${current}`).map(row => row.name));
   return SCHEMA_OBJECTS.filter(name => !present.has(name));
+}
+
+/** Check again under the write lock. CREATE INDEX IF NOT EXISTS cannot replace an index with the same name. */
+function dropStaleEventKindIndex(database: RerailDatabase): void {
+  if (database.all(sql`SELECT 1 FROM sqlite_master WHERE ${STALE_EVENT_KIND_INDEX}`).length > 0) {
+    database.run(sql`DROP INDEX ${sql.identifier(EVENT_KIND_INDEX)}`);
+  }
 }
 
 function openChecked(path: string, readonly: boolean, migrations: readonly Migration[], supported: number): RerailDatabase {
@@ -486,6 +504,7 @@ function runSteps(database: RerailDatabase, path: string, migrations: readonly M
   const ended = upgrading === undefined ? () => undefined : announceUpgrade(path, upgrading);
   const said: (typeof schema.upgradeNotices.$inferInsert)[] = [];
   try {
+    dropStaleEventKindIndex(database);
     const floor = migrate(database, { fresh: version === 0, floor: version, say: (message, source) => said.push({ message, ...source }) }, RERAIL_SCHEMA_STATEMENTS, migrations);
     // The DDL has created the table. Keep each omission in the same commit as the step that will not run again.
     for (const notice of said) database.insert(schema.upgradeNotices).values(notice).run();

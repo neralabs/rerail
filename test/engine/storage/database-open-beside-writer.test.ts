@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -7,6 +8,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { DatabaseUpgradeWaitError, UNNAMED_SCHEMA_STATEMENTS, openRerailDatabase } from "../../../src/engine/storage/database.js";
 import { schemaUpgradeFile } from "../../../src/engine/storage/schema-upgrade.js";
 import { RERAIL_MIGRATIONS, addColumn, type Migration } from "../../../src/engine/storage/migrations.js";
+import { EVENT_KIND_INDEX_GENERATION } from "../../../src/engine/storage/schema.js";
+import { RERAIL_SCHEMA_STATEMENTS } from "../../../src/engine/storage/schema-sql.generated.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
 
 const folders: string[] = [];
@@ -134,6 +137,46 @@ describe("a writable open while another connection holds the database's write lo
     opened(path, [...RERAIL_MIGRATIONS, noteStep(runs)]);
     expect({ runs: runs.count, note: hasNote(path) }).toEqual({ runs: 1, note: true });
   }, 30_000);
+});
+
+describe("the event kind index across builds", () => {
+  const index = "events_session_kind_sequence";
+  const definition = (client: Database.Database) => client.prepare<[], { sql: string }>(`SELECT sql FROM sqlite_master WHERE name = '${index}'`).get()!.sql;
+
+  it.each(["newer", "reformatted"])("keeps a %s event kind index without waiting for a writer", async change => {
+    const path = await currentFile();
+    const client = opened(path);
+    const changed = change === "newer"
+      ? `CREATE INDEX ${index} ON events(session_id, kind, sequence) WHERE /* event-kind-index:10 */ kind IN ('rule-coverage', 'call')`
+      : definition(client).replace(" WHERE ", " WHERE   ");
+    expect(changed).not.toBe(definition(client));
+    client.exec(`DROP INDEX ${index}; ${changed}`);
+    holdWriteLock(path);
+    expect(definition(opened(path))).toBe(changed);
+  });
+
+  it("rebuilds the event kind index once when two openers find an older list", async () => {
+    const path = await currentFile();
+    const client = opened(path);
+    const current = definition(client);
+    client.exec(`DROP INDEX ${index}; CREATE INDEX ${index} ON events(session_id, kind, sequence) WHERE kind IN ('events-lost')`);
+    const version = Number(client.pragma("schema_version", { simple: true }));
+    const other = openAgainBeforeTheLock(path);
+    const writer = opened(path);
+    expect(other()).toBe(true);
+    expect(definition(writer)).toBe(current);
+    // SQLite advances the schema version once for DROP and once for CREATE.
+    expect(writer.pragma("schema_version", { simple: true })).toBe(version + 2);
+  });
+
+  it("gives a changed event kind index a new generation", () => {
+    // An upgraded file keeps the index its generation made: columns, condition and kind list, in the same order.
+    const fingerprints: Record<number, string> = {
+      1: "ac19fe0ac61d4586ffaf611a9d972f42a30ecfede7d84e1533214fab1df90f6e",
+    };
+    const statement = RERAIL_SCHEMA_STATEMENTS.find(text => text.includes(`\`${index}\``)) ?? "";
+    expect(createHash("sha256").update(statement).digest("hex")).toBe(fingerprints[EVENT_KIND_INDEX_GENERATION]);
+  });
 });
 
 describe("two openers that both find a step due", () => {
