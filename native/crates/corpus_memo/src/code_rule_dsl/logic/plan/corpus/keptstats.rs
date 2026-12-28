@@ -374,7 +374,8 @@ impl Keeper {
 
 impl Keeper {
     /// The keeper as kept facts of the store's corpus statistics' space (t33 step 6; decision 0096 §2 kept it as one
-    /// blob): partition `plan_part(plan)` of its fixed relations, every one put, so a write is the partition whole:
+    /// blob): partition `keeper_part(plan, program)` of its fixed relations, every one put, so a write is the partition
+    /// whole:
     ///
     /// - `keeper_build(format, plan0..3, build0..3)`: what it was counted under. The engine build that counted them
     ///   (Q102): its memo entries are of the build (decision 0077 §4), so another build's statistics name rows its memo
@@ -398,10 +399,10 @@ impl Keeper {
     ///   maps in): a later run answers the planner from it and decodes a relation's statistics only to patch them.
     /// - `keeper_holder(r, owner, n)` and `keeper_id(r, i0..i3)`: the holders and identities.
     ///
-    /// The partition is held by `program`, the memo program `plan` is made of (`plan_holder_put`): the store's
-    /// collection drops it once that program's plan is dead.
+    /// The partition is `plan`'s in `program`, the memo space whose entries it counted (`keeper_part`), and is held
+    /// by `program` (`plan_holder_put`): the store's collection drops it once that space's plan is dead.
     pub fn into_kept(mut self, plan: &[u8; 32], program: &[u8; 32], syms: &dyn Fn(&str, &[String]) -> Option<Vec<bool>>) -> crate::content_store::StoreResult<Vec<crate::content_store::kept_facts::KeptPut>> {
-        let part = plan_part(plan);
+        let part = keeper_part(plan, program);
         // Each symbol column's exact counts and watched values taken out of its statistics, for `keeper_exact` and
         // `keeper_watched`: their values are atoms, which the store's writer maps (decision 0170).
         let mut exact: Vec<(String, usize, Vec<(i64, i64)>)> = Vec::new();
@@ -551,14 +552,14 @@ impl Keeper {
         ])
     }
 
-    /// The keeper `into_kept` kept under `plan` in `kept`; `None` when none is kept, or one of another format, plan or
-    /// engine build. Its statistics stay where `kept` keeps them (`InPlace`), each relation's read as it is decoded:
-    /// `keeper_exact`'s and `keeper_watched`'s values, the store's ids, mapped to this process's by `to_local` then
-    /// (decision 0170), a relation's in one call. The sketches hash the values as they were counted, and stay as they
+    /// The keeper `into_kept` kept under `plan` for memo space `program` in `kept`; `None` when none is kept, or one of
+    /// another format, plan or engine build. Its statistics stay where `kept` keeps them (`InPlace`), each relation's
+    /// read as it is decoded: `keeper_exact`'s and `keeper_watched`'s values, the store's ids, mapped to this process's
+    /// by `to_local` then (decision 0170), a relation's in one call. The sketches hash the values as they were counted, and stay as they
     /// are: a run across numberings perturbs their estimates, never a finding.
-    pub fn of_kept(kept: &std::sync::Arc<crate::content_store::kept_facts::KeptSpace>, plan: &[u8; 32], to_local: ToLocal) -> Option<Keeper> {
+    pub fn of_kept(kept: &std::sync::Arc<crate::content_store::kept_facts::KeptSpace>, plan: &[u8; 32], program: &[u8; 32], to_local: ToLocal) -> Option<Keeper> {
         use rerail_blocks::kept::KeptRead as _;
-        let part = plan_part(plan);
+        let part = keeper_part(plan, program);
         let chain = kept.view();
         // Each relation's columns, each decoded once in order (`Col::for_each`): no row made of its own.
         let cols = |rel: &str| -> Cols {
@@ -743,6 +744,18 @@ fn ident(rel: &str) -> [u8; 32] {
 /// The partition of what is kept under `key` (a plan, or a memo space's last-program key).
 fn plan_part(key: &[u8; 32]) -> i64 {
     i64::from_le_bytes(key[..8].try_into().expect("8 bytes")) & i64::MAX
+}
+
+/// The partition of the keeper that whole program `plan` counted in memo space `program`. One whole program can run in
+/// several spaces (in a session, the `sources` phase of each of several policies), each with its own entries and last
+/// program (`memo::last_program`). Kept under the whole program alone, the keeper was the last space's, and a run in
+/// another space counted files out against entries its space never held ("its counted entry is not in the memo").
+fn keeper_part(plan: &[u8; 32], program: &[u8; 32]) -> i64 {
+    let mut hash = sha2::Sha256::new();
+    hash.update(b"rerail.corpus-statistics/keeper\0");
+    hash.update(plan);
+    hash.update(program);
+    plan_part(&hash.finalize().into())
 }
 
 /// The kept form's format, in `keeper_build`'s first column.
@@ -1000,7 +1013,7 @@ pub mod tests {
         let plan = [7u8; 32];
         store.queue_kept(super::space(), k.into_kept(&plan, &[8u8; 32], &|_, names| Some(vec![false; names.len()])).unwrap());
         store.written().unwrap();
-        let back = Keeper::of_kept(&store.kept_space(&super::space()).unwrap().expect("kept"), &plan, std::sync::Arc::new(|_| Ok(()))).expect("a keeper");
+        let back = Keeper::of_kept(&store.kept_space(&super::space()).unwrap().expect("kept"), &plan, &[8u8; 32], std::sync::Arc::new(|_| Ok(()))).expect("a keeper");
         drop(store);
         let _ = std::fs::remove_dir_all(dir);
         back
@@ -1033,6 +1046,47 @@ pub mod tests {
         let r = "r".to_owned();
         assert_eq!(after[&r].rows(), first[&r].rows());
         assert_ne!(after[&r], first[&r], "b.py's values moved");
+    }
+
+    /// One whole program runs in a memo space per its earlier phases' rows (each policy's `sources` phase in its own):
+    /// each space's keeper is kept apart, so a run reads back the files its own space counted, not the last space's.
+    #[test]
+    fn a_keeper_is_kept_per_memo_space_of_one_plan() {
+        let entry = |key: i64| {
+            let mut e = memo::Entry { key, ..memo::Entry::default() };
+            e.rows.insert("r".to_owned(), (2, [key << 32, 0].into_iter().collect()));
+            e
+        };
+        let id = |n| memo::Content::Stored(crate::content_store::SourceId::from_raw(n));
+        let rels = [("r".to_owned(), vec!["n".to_owned(), "v".to_owned()])];
+        let counted = |paths: &[&str]| {
+            let mut k = Keeper::default();
+            k.begin(&rels, &Default::default(), Default::default());
+            for (n, path) in paths.iter().enumerate() {
+                k.file(path, Some(id(n as i64 + 1)), n as i64 + 1, &entry(n as i64 + 1), &|_, _| None);
+            }
+            k.end(&|_, _, _| None).unwrap();
+            k
+        };
+        let dir = std::env::temp_dir().join(format!("rerail-keptstats-spaces-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = crate::content_store::ContentStore::open(&dir.join("store.sqlite")).unwrap();
+        let (plan, first, second) = ([7u8; 32], [8u8; 32], [9u8; 32]);
+        let syms = |_: &str, names: &[String]| Some(vec![false; names.len()]);
+        store.queue_kept(super::space(), counted(&["a.py", "b.py", "c.py"]).into_kept(&plan, &first, &syms).unwrap());
+        store.queue_kept(super::space(), counted(&["ui/d.js"]).into_kept(&plan, &second, &syms).unwrap());
+        store.written().unwrap();
+        let files = |program: &[u8; 32]| {
+            let back = Keeper::of_kept(&store.kept_space(&super::space()).unwrap().expect("kept"), &plan, program, std::sync::Arc::new(|_| Ok(()))).expect("a keeper");
+            let mut paths: Vec<String> = back.counted_files().into_iter().map(|(path, _, _)| path).collect();
+            paths.sort();
+            paths
+        };
+        assert_eq!(files(&first), ["a.py", "b.py", "c.py"]);
+        assert_eq!(files(&second), ["ui/d.js"]);
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Decision 0117 step 2: the files whose entries hold rows of a document not their own (`held_by`) are counted with
@@ -1102,7 +1156,7 @@ pub mod tests {
             v.iter_mut().for_each(|x| *x += 1000);
             Ok(())
         });
-        let mut back = Keeper::of_kept(&store.kept_space(&super::space()).unwrap().expect("kept"), &plan, to_local).expect("a keeper");
+        let mut back = Keeper::of_kept(&store.kept_space(&super::space()).unwrap().expect("kept"), &plan, &[8u8; 32], to_local).expect("a keeper");
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0, "nothing read until a relation's counts are asked");
         let mut exact = back.rels.get_mut("r").unwrap().take_exact(1).expect("r.v's counts");
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1, "one call for the relation's");

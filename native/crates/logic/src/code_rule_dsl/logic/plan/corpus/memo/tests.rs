@@ -67,6 +67,33 @@
         assert_eq!(found(&store).expect("written, found").entry(4).unwrap(), Some(entry));
     }
 
+    /// An entry remembered while its content was not stored (a file a load read, `Content::Unstored`) is queued under
+    /// its digest. The keeper counts the file under that content, and once the content is stored resolves it to its
+    /// source (`Keeper::resolve`): a run counting the file out finds its entry by that source while the write is still
+    /// queued, as it does once written. A resident session's run missed it, and failed ("its counted entry is not in
+    /// the memo") whenever the writer had not reached it yet.
+    #[test]
+    fn an_entry_queued_before_its_content_was_stored_is_found_by_its_source() {
+        use super::super::super::lower::Domain;
+        let _run = crate::code_rule_dsl::logic::profile::run_begins();
+        let dir = tempfile::tempdir().unwrap();
+        let store = ContentStore::open(&dir.path().join("store.sqlite")).unwrap();
+        let domains: BTreeMap<String, Vec<Domain>> = [("r".to_owned(), vec![Domain::Int, Domain::Int])].into();
+        let program = Program::new([3; 32], &domains);
+        let mut entry = Entry { key: 4, nodes: 9, ..Entry::default() };
+        entry.rows.insert("r".into(), (2, rerail_blocks::vector![1, 2]));
+        let id = store.put_source(b"x = 1\n", &[]).unwrap();
+        let digest = store.source_digests(&[id]).unwrap()[0].expect("its digest");
+        let found = |store: &ContentStore| Memo::Stored(store).found_all(&program, &[(Content::Stored(id), "a.js")]).unwrap().pop().flatten();
+        let waves = crate::content_store::write_back::run_waves();
+        remember_all(&store, &program, vec![(Content::Unstored(digest), "a.js".into(), 4, entry.clone())]).unwrap();
+        assert_eq!(store.memo_pack_bytes().unwrap().1, 0, "not written yet");
+        assert_eq!(found(&store).expect("queued, found by its source").entry(4).unwrap(), Some(entry.clone()));
+        drop(waves);
+        store.written().unwrap();
+        assert_eq!(found(&store).expect("written, found by its source").entry(4).unwrap(), Some(entry));
+    }
+
     /// An entry symbol past the process's atoms is refused where the entry is made (decision 0170): a read gave the
     /// store's ids unmapped. It was found only by the writer, mapping it later (`symbol 2767 is no atom of this
     /// process's (it holds 2760)`), far from the read.
