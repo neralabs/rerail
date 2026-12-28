@@ -1,0 +1,1 @@
+When an agent's command in another worktree of the repository writes files and keeps running, and another program saves one of them just after the command ends, Rerail no longer takes that program's text for the agent's edit: the agent is not steered on it, and History and Log no longer name the agent's session for it.
