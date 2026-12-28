@@ -12,6 +12,7 @@ import { fallbackPresentation, stoppedDaemonPresentation } from "../../src/prese
 import { SqliteSessionStore } from "../../src/runtime/index.js";
 import { NO_POSIX_MODES, POSIX_MODES } from "../support/platform/file-mode.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
+import { DEAD_PID } from "../support/processes/dead-pid.js";
 import { setUpTestRepository } from "../support/repository-rules.js";
 import { startTestRepository, stopTestRepository } from "../support/started-repository.js";
 
@@ -390,9 +391,8 @@ describe.skipIf(process.platform === "win32")("the status script Claude Code's s
     writeFileSync(join(home, "daemon.json"), "{}");
     // The marker names the process that started the person's status line; one that is gone does not count.
     expect(statusLine(shell, input("no-file"), { _RERAIL_CLAUDE_STATUS_PARENT: String(process.pid) })).toBe("");
-    const gone = spawnSync(process.execPath, ["-e", ""]).pid;
     rmSync(join(home, "daemon.json"));
-    expect(statusLine(shell, input("no-file"), { NO_COLOR: "1", _RERAIL_CLAUDE_STATUS_PARENT: String(gone) })).toBe("R E R A I L ✕ not running\n");
+    expect(statusLine(shell, input("no-file"), { NO_COLOR: "1", _RERAIL_CLAUDE_STATUS_PARENT: String(DEAD_PID) })).toBe("R E R A I L ✕ not running\n");
   });
 
   it.each(shells)("%s starts node with the Node status script where the person has a status line of their own", (shell) => {

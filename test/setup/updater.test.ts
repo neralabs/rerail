@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readFile, readlink, readdir, realpath, stat, symlink, writeFile } from "node:fs/promises";
@@ -25,19 +24,13 @@ import { codeRule } from "../support/rule-configuration-builders.js";
 import type { NpmRunner, Progress } from "../../src/runtime/index.js";
 import { removeFolder } from "../support/platform/remove-folder.js";
 import { linkFolder } from "../support/platform/links.js";
+import { DEAD_PID } from "../support/processes/dead-pid.js";
 import { raceForLock, raceSize, sourceModule } from "../support/processes/lock-race.js";
 
 const temporaryDirectories: string[] = [];
 afterEach(async () => {
   await Promise.all(temporaryDirectories.splice(0).map((path) => removeFolder(path)));
 });
-
-/** The pid of a process that has already exited. */
-function exitedPid(): number {
-  const pid = spawnSync(process.execPath, ["-e", ""]).pid;
-  if (pid === undefined) throw new Error("no pid for the exited process");
-  return pid;
-}
 
 class FakeRegistry implements PackageRegistry {
   readonly resolvedChannels: string[] = [];
@@ -475,7 +468,7 @@ describe("ManagedUpdater", () => {
     const target = join(home, "versions", "1.0.0");
     await mkdir(target, { recursive: true });
     // The swapping process is gone: it was killed between its two renames.
-    const left = `current.${exitedPid()}.0b9d.old`;
+    const left = `current.${DEAD_PID}.0b9d.old`;
     await symlink(target, join(home, left), "junction");
     const updater = new ManagedUpdater({ home, packageRoot, packageVersion: "1.0.0", registry: new FakeRegistry("1.0.0") });
     await updater.status();
@@ -490,7 +483,7 @@ describe("ManagedUpdater", () => {
     const target = join(home, "versions", "1.0.0");
     await mkdir(target, { recursive: true });
     const swapping = `current.${process.pid}.0b9d.old`;
-    const abandoned = `current.${exitedPid()}.1c2e.old`;
+    const abandoned = `current.${DEAD_PID}.1c2e.old`;
     await symlink(target, join(home, abandoned), "junction");
     await symlink(target, join(home, swapping), "junction");
     const updater = new ManagedUpdater({ home, packageRoot, packageVersion: "1.0.0", registry: new FakeRegistry("1.0.0") });

@@ -3,16 +3,16 @@
  * user's alone, or in the system's temporary folder where there is no home this process may write; and removed once
  * their owner is gone, a process killed outright included.
  */
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PACKAGE_ROOT } from "../../../src/engine/package-root.js";
-import { processState } from "../../../src/engine/process-liveness.js";
 import { removeLeftoverChildFolders, RR_CHILDREN_FOLDER, type RrChildOutcome, runChild, TEMP_CHILD_FOLDER_PREFIX } from "../../../src/engine/rr/rr-child-process.js";
 import { removeFolderSync } from "../../support/platform/remove-folder.js";
+import { DEAD_PID } from "../../support/processes/dead-pid.js";
 
 let root: string;
 let home: string;
@@ -34,13 +34,6 @@ afterEach(() => {
   chmodSync(home, 0o700);
   removeFolderSync(root);
 });
-
-/** The pid of a process that has ended: one started here and waited for. */
-function endedPid(): number {
-  const { pid } = spawnSync(process.execPath, ["-e", ""]);
-  expect(processState(pid!)).toBe("gone");
-  return pid!;
-}
 
 /** A child's folder named `name` in `parent` (the home's), holding a file, as a run leaves one. */
 function childFolder(name: string, parent = join(home, RR_CHILDREN_FOLDER)): string {
@@ -119,8 +112,8 @@ describe("the .rerail children's folders", () => {
 
   it("left by a process that is gone are removed, and those of a running one, and anything else there, are kept", () => {
     const started = Math.round(performance.timeOrigin);
-    const dead = childFolder(`session-${endedPid()}-${started}-a1b2c3`);
-    const deadRun = childFolder(`run-${endedPid()}-${started}-d4e5f6`);
+    const dead = childFolder(`session-${DEAD_PID}-${started}-a1b2c3`);
+    const deadRun = childFolder(`run-${DEAD_PID}-${started}-d4e5f6`);
     const live = childFolder(`run-${process.pid}-${started}-g7h8i9`);
     const other = childFolder("notes");
     const done = removeLeftoverChildFolders(home, temp);
@@ -158,10 +151,10 @@ describe("the .rerail children's folders", () => {
 
   it("left in the temporary folder by a process that is gone are removed, and only those: a link, or another's folder named alike, is not", () => {
     const started = Math.round(performance.timeOrigin);
-    const dead = childFolder(`${TEMP_CHILD_FOLDER_PREFIX}session-${endedPid()}-${started}-a1b2c3`, temp);
+    const dead = childFolder(`${TEMP_CHILD_FOLDER_PREFIX}session-${DEAD_PID}-${started}-a1b2c3`, temp);
     const live = childFolder(`${TEMP_CHILD_FOLDER_PREFIX}run-${process.pid}-${started}-d4e5f6`, temp);
     const notAChild = childFolder(`${TEMP_CHILD_FOLDER_PREFIX}tests-g7h8i9`, temp);
-    const linked = join(temp, `${TEMP_CHILD_FOLDER_PREFIX}run-${endedPid()}-${started}-j1k2l3`);
+    const linked = join(temp, `${TEMP_CHILD_FOLDER_PREFIX}run-${DEAD_PID}-${started}-j1k2l3`);
     symlinkSync(notAChild, linked, process.platform === "win32" ? "junction" : "dir");
     const done = removeLeftoverChildFolders(home, temp);
     expect(done).toEqual({ removed: [dead], inUse: [{ folder: live, owner: process.pid }], failed: [] });

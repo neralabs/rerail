@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, realpath, rename, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -18,6 +18,7 @@ import { testEmbedder } from "../../support/hook-events.js";
 import { setUpTestRepository, type TestRepositoryRules } from "../../support/repository-rules.js";
 import { startTestRepository, stopTestRepository } from "../../support/started-repository.js";
 import { removeFolder } from "../../support/platform/remove-folder.js";
+import { DEAD_PID } from "../../support/processes/dead-pid.js";
 import { effectOf } from "../../support/engine/tool-effects.js";
 
 type CodeRuleEditBatch = Parameters<CodeRuleAuditor["auditGeneratedEdits"]>[1];
@@ -713,7 +714,7 @@ describe("the engine service's idle close", () => {
     const lastHeard = heardAt("a");
     expect(lastHeard).toBeLessThanOrEqual(answeredAt);
     // The daemon dies: its stop never runs, and the process its owner row names is gone.
-    ownedBy("a", goneProcessId());
+    ownedBy("a", DEAD_PID);
     await nextService(() => lastHeard + 3 * 24 * 60 * 60_000);
     expect(ended("a")).toBe(lastHeard + 60_000);
     expect(live("a")).toBe(false);
@@ -729,7 +730,7 @@ describe("the engine service's idle close", () => {
     await start("other-daemon");
     await service.closeIdleSessions();
     expect(service.openRuntimes()).toBe(1);
-    ownedBy("at-work", goneProcessId());
+    ownedBy("at-work", DEAD_PID);
     ownedBy("other-daemon", process.ppid);
     const startedFrom = Date.now();
     await nextService(Date.now);
@@ -2190,13 +2191,6 @@ function setOwnerProcess(databasePath: string, sessionId: string, pid: number): 
   } finally {
     database.close();
   }
-}
-
-/** The id of a process that has exited, as the owner row of a daemon that died names one. */
-function goneProcessId(): number {
-  const { pid, status } = spawnSync(process.execPath, ["-e", ""]);
-  if (pid === undefined || status !== 0) throw new Error("the short-lived process did not run");
-  return pid;
 }
 
 /** When the database says `sessionId` ended, read through a connection of its own; null while it runs. */

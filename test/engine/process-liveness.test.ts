@@ -26,13 +26,11 @@ import {
 } from "../../src/engine/process-liveness.js";
 import { cmdletsWithoutModule, commandScript, MODULE_QUALIFIED_ONLY, withCommandPrefix } from "../support/platform/powershell-commands.js";
 import { exitedEveryThread as removalExitedEveryThread, removeFolder } from "../support/platform/remove-folder.js";
+import { DEAD_PID } from "../support/processes/dead-pid.js";
 
 // Spies that call through, so a test can stand a program in for Windows PowerShell, and see whether the engine loads.
 vi.mock("node:child_process", { spy: true });
 vi.mock("../../src/engine/native/native.js", { spy: true });
-
-/** A pid no live process can hold on the platforms Rerail supports. */
-const DEAD_PID = 2 ** 22 - 1;
 
 /**
  * A case's own guard against a real Windows PowerShell that never answers, as one held by a prompt or a locked module
@@ -57,6 +55,7 @@ describe("processState", () => {
 
   it("finds this process running and a pid no process holds gone", () => {
     expect(processState(process.pid)).toBe("running");
+    expect(() => process.kill(DEAD_PID, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
     expect(processState(DEAD_PID)).toBe("gone");
   });
 

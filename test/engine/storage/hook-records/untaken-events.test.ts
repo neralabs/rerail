@@ -1,12 +1,13 @@
-import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { on, once } from "node:events";
+import { on } from "node:events";
 import { chmodSync, existsSync, mkdirSync, renameSync, rmSync, symlinkSync, watch, writeFileSync } from "node:fs";
 import { mkdtemp, readdir, rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { loadNativeBinding } from "../../../../src/engine/native/native.js";
 import {
   leaveUntaken,
   UNTAKEN_EVENTS_DIR,
@@ -22,6 +23,7 @@ import {
   type UntakenPass,
 } from "../../../../src/engine/storage/hook-records/untaken-events.js";
 import { removeFolder, removeFolderSync } from "../../../support/platform/remove-folder.js";
+import { DEAD_PID } from "../../../support/processes/dead-pid.js";
 
 /** By path, what runs just before the taker opens an event's file: a file put under its name after it was looked at. */
 const beforeOpen = vi.hoisted(() => new Map<string, () => void>());
@@ -72,24 +74,19 @@ async function eventFiles(rerailHome: string): Promise<string[]> {
 const eventName = (arrivedAt: number): string => `${String(arrivedAt).padStart(13, "0")}-7-1-${arrivedAt}-5.json`;
 
 /**
- * A program other than Rerail holding `path` open, as Windows lets one: `share` is what it lets others do meanwhile.
- * "Read" lets the daemon read it but no one remove it. "None" lets no one remove it, and the program locks the file's
- * bytes too, so no one reads it either: sharing None alone keeps out no token whose backup privilege is on (an elevated
- * administrator's in Git Bash, as GitHub's Windows runner runs the tests, reads the file anyway), and a lock keeps out
- * every reader. Ends when `release` is awaited.
+ * SQLite opens a separate handle without sharing deletion on
+ * Windows; Node's own `fs.open` shares it, so its handle would hold nothing. No SQL runs on the event file.
+ * For "locked", LockFileEx also keeps the taker's handle from reading the bytes, even with backup privilege.
  */
-async function heldOpen(path: string, share: "Read" | "None"): Promise<{ release: () => Promise<void> }> {
-  const lock = share === "None" ? " $f.Lock(0, $f.Length);" : "";
-  const script = `$f = [System.IO.File]::Open('${path}', 'Open', 'Read', '${share}');${lock} [Console]::Out.WriteLine('held'); [void][Console]::In.ReadLine(); $f.Close()`;
-  const holder = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { stdio: ["pipe", "pipe", "inherit"], windowsHide: true });
-  const exited = once(holder, "exit");
-  for await (const chunk of holder.stdout) if (String(chunk).includes("held")) break;
-  return {
-    release: async () => {
-      holder.stdin.end();
-      await exited;
-    },
-  };
+async function heldOpen(path: string, hold: "open" | "locked", check: () => Promise<void>): Promise<void> {
+  using file = new DatabaseSync(path, { readOnly: true });
+  const lock = hold === "locked" ? loadNativeBinding().tryLockExclusive(path) : undefined;
+  if (lock === null) throw new Error(`Could not lock ${path}`);
+  try {
+    await check();
+  } finally {
+    lock?.release();
+  }
 }
 
 describe("the home's untaken events", () => {
@@ -145,9 +142,7 @@ describe("the home's untaken events", () => {
     const rerailHome = await home();
     const folder = join(rerailHome, UNTAKEN_EVENTS_DIR);
     mkdirSync(folder, { recursive: true });
-    const writer = spawn(process.execPath, ["-e", ""], { stdio: "ignore", windowsHide: true });
-    await once(writer, "exit");
-    const ended = `${eventName(1_000)}.${String(writer.pid)}.${randomUUID()}.tmp`;
+    const ended = `${eventName(1_000)}.${DEAD_PID}.${randomUUID()}.tmp`;
     const running = `${eventName(2_000)}.${String(process.pid)}.${randomUUID()}.tmp`;
     writeFileSync(join(folder, ended), "{}");
     writeFileSync(join(folder, running), "{}");
@@ -163,10 +158,8 @@ describe("the home's untaken events", () => {
   // Before, a pass met a sidecar it could not remove for any reason, at each pass, and said nothing.
   it("say once, with its path, the sidecar of a writer that has ended that no pass can remove, and try it at each", async () => {
     const rerailHome = await home();
-    const writer = spawn(process.execPath, ["-e", ""], { stdio: "ignore", windowsHide: true });
-    await once(writer, "exit");
     // A folder under the sidecar's name: no removal takes it, on every system.
-    const stuck = join(rerailHome, UNTAKEN_EVENTS_DIR, `${eventName(1_000)}.${String(writer.pid)}.${randomUUID()}.tmp`);
+    const stuck = join(rerailHome, UNTAKEN_EVENTS_DIR, `${eventName(1_000)}.${DEAD_PID}.${randomUUID()}.tmp`);
     mkdirSync(stuck, { recursive: true });
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     onTestFinished(() => stderr.mockRestore());
@@ -184,25 +177,20 @@ describe("the home's untaken events", () => {
   });
 
   // Windows lets a program hold a file so that no one can remove it; other systems have no such hold.
-  it.runIf(process.platform === "win32")("say nothing of the sidecar of a writer that has ended while another program holds it, and remove it once let go", async () => {
+  it.runIf(process.platform === "win32")("say nothing of the sidecar of a writer that has ended while another handle holds it, and remove it once let go", async () => {
     const rerailHome = await home();
     const folder = join(rerailHome, UNTAKEN_EVENTS_DIR);
     mkdirSync(folder, { recursive: true });
-    const writer = spawn(process.execPath, ["-e", ""], { stdio: "ignore", windowsHide: true });
-    await once(writer, "exit");
-    const held = join(folder, `${eventName(1_000)}.${String(writer.pid)}.${randomUUID()}.tmp`);
+    const held = join(folder, `${eventName(1_000)}.${DEAD_PID}.${randomUUID()}.tmp`);
     writeFileSync(held, "{}");
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     onTestFinished(() => stderr.mockRestore());
     const taker = untakenEventTaker(rerailHome, keeper());
     try {
-      const holder = await heldOpen(held, "Read");
-      try {
+      await heldOpen(held, "open", async () => {
         await taker.taken();
         expect(existsSync(held)).toBe(true);
-      } finally {
-        await holder.release();
-      }
+      });
       await taker.taken();
     } finally {
       taker.close();
@@ -575,30 +563,28 @@ describe("the home's untaken events", () => {
 
   // Windows lets a program hold a file so that no one can remove it, or read it either; other systems have no such hold.
   it.runIf(process.platform === "win32").each([
-    { share: "Read", hold: "sharing Read" },
-    { share: "None", hold: "sharing None, its bytes locked" },
+    { hold: "open", label: "open for reading", delivered: ["held"] },
+    { hold: "locked", label: "with its bytes locked", delivered: [] },
   ] as const)(
-    "count for no hook, and remove at a later pass, a file another program holds $hold, handed on at most once",
-    async ({ share }) => {
+    "count for no hook, and remove at a later pass, a file held $label, handed on at most once",
+    async ({ hold, delivered }) => {
       const rerailHome = await home();
       await leaveUntaken(rerailHome, 7, "held", 1_000);
       const [name] = await eventFiles(rerailHome);
       const folder = untakenFolderId(rerailHome)!;
       const handler = keeper();
       const taker = untakenEventTaker(rerailHome, handler);
-      const holder = await heldOpen(join(rerailHome, UNTAKEN_EVENTS_DIR, name!), share);
-      try {
-        // As an active session's next hooks start passes while the program holds the file.
+      await heldOpen(join(rerailHome, UNTAKEN_EVENTS_DIR, name!), hold, async () => {
+        // As an active session's next hooks start passes while the file is held.
         for (let pass = 0; pass < 3; pass += 1) await taker.taken();
+        expect(handler.events.map(event => event.body)).toEqual(delivered);
         expect(await eventFiles(rerailHome)).toEqual([name]);
         expect(untakenFor(rerailHome, 7, folder)).toBe(false);
         expect(untakenWaiting(rerailHome, 7)).toBeUndefined();
-      } finally {
-        await holder.release();
-      }
+      });
       await taker.taken();
       expect(await eventFiles(rerailHome)).toEqual([]);
-      // Before, a file held sharing None was lost at the pass that could not read it.
+      // Before, a file whose bytes were locked was lost at the pass that could not read it.
       expect(handler.events.map(event => event.body)).toEqual(["held"]);
     },
   );
