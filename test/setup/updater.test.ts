@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { lstat, mkdir, mkdtemp, readFile, readlink, readdir, realpath, stat, symlink, writeFile } from "node:fs/promises";
@@ -32,12 +31,8 @@ afterEach(async () => {
   await Promise.all(temporaryDirectories.splice(0).map((path) => removeFolder(path)));
 });
 
-/** The pid of a process that has already exited. */
-function exitedPid(): number {
-  const pid = spawnSync(process.execPath, ["-e", ""]).pid;
-  if (pid === undefined) throw new Error("no pid for the exited process");
-  return pid;
-}
+// The swapper's pid must stay unused until recovery. An exited child's can be reused, but this exceeds 32 bits.
+const ABSENT_PID = 2 ** 32;
 
 class FakeRegistry implements PackageRegistry {
   readonly resolvedChannels: string[] = [];
@@ -475,7 +470,7 @@ describe("ManagedUpdater", () => {
     const target = join(home, "versions", "1.0.0");
     await mkdir(target, { recursive: true });
     // The swapping process is gone: it was killed between its two renames.
-    const left = `current.${exitedPid()}.0b9d.old`;
+    const left = `current.${ABSENT_PID}.0b9d.old`;
     await symlink(target, join(home, left), "junction");
     const updater = new ManagedUpdater({ home, packageRoot, packageVersion: "1.0.0", registry: new FakeRegistry("1.0.0") });
     await updater.status();
@@ -490,7 +485,7 @@ describe("ManagedUpdater", () => {
     const target = join(home, "versions", "1.0.0");
     await mkdir(target, { recursive: true });
     const swapping = `current.${process.pid}.0b9d.old`;
-    const abandoned = `current.${exitedPid()}.1c2e.old`;
+    const abandoned = `current.${ABSENT_PID}.1c2e.old`;
     await symlink(target, join(home, abandoned), "junction");
     await symlink(target, join(home, swapping), "junction");
     const updater = new ManagedUpdater({ home, packageRoot, packageVersion: "1.0.0", registry: new FakeRegistry("1.0.0") });
