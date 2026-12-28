@@ -16,7 +16,7 @@ rerail-observe = { path = "../observe" }
 rerail-accel = { path = "../../../accel" }
 # The runs' rows (`facts::runs`).
 rerail-blocks = { path = "../blocks" }
-rustc-hash = "=2.1.4"
+rustc-hash = "=2.1.5"
 
 [dev-dependencies]
 rusqlite = { version = "=0.41.1", features = ["bundled", "limits", "hooks", "array"] }

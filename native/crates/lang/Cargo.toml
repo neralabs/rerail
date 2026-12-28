@@ -88,7 +88,7 @@ fallible-iterator = "0.3"
 ruff_python_parser = "=0.0.10"
 ruff_python_ast = "=0.0.10"
 ruff_text_size = "=0.0.10"
-rustc-hash = "=2.1.4"
+rustc-hash = "=2.1.5"
 serde_json = "1.0"
 serde_yaml_ng = "=0.10.0"
 sha1 = "0.11"
@@ -140,7 +140,7 @@ rusqlite = { version = "=0.41.1", features = ["bundled", "limits", "hooks", "arr
 
 [build-dependencies]
 # The grammars' token automata (`tape::token_automata`), built with the build.
-rustc-hash = "=2.1.4"
+rustc-hash = "=2.1.5"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 # The vendored grammars (`src/build_grammars.rs`): compiled, their parsers generated from grammar.json, SQL's read

@@ -29,7 +29,7 @@ anyhow = "1"
 # A binding's loads by SQL and the attached schema's tables (`plan_at::held`), as logic_core reads them.
 rusqlite = { version = "=0.41.1", features = ["bundled", "column_decltype", "functions", "hooks", "limits", "modern_sqlite", "series", "vtab"] }
 # The planner's records keyed by name (`Frozen`, `Shapes`).
-rustc-hash = "=2.1.4"
+rustc-hash = "=2.1.5"
 
 [dev-dependencies]
 rerail-exec = { path = ".", features = ["test-hooks"] }

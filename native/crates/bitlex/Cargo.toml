@@ -20,7 +20,7 @@ rerail-tape-format = { path = "../tape_format" }
 # Bitlex's parser. No dependencies of its own.
 bitlex = { path = "../../../tools/bitlex", default-features = false }
 # A fixed hasher, so a compile is the same each run (the questions asked, and so the program, follow the maps' order).
-rustc-hash = "=2.1.4"
+rustc-hash = "=2.1.5"
 # The provers' answers keyed by their questions' digests (`bitlex_prove::Key`, decision 0414).
 sha2 = "0.11"
 # The prover's results kept by their formulas' fingerprints (`bitlex_csat_lanes::Formula::fingerprint`, decision 0712).

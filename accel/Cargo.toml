@@ -23,7 +23,7 @@ libc = "0.2.189"
 # The learned models' trainer, registered by rerail-accel-gpu (`models::MODELS`).
 rerail-registry = { path = "../native/crates/registry" }
 # The join model's name tables (`join_model`): a short name's lookup is 150 ns under std's SipHash.
-rustc-hash = "=2.1.4"
+rustc-hash = "=2.1.5"
 # The one block policy (`blocks`, decision 0342) on every target: host blocks everywhere, blocks leased from the
 # GPU pool where the GPU lane is (`gpu::shared::lease_block_within`, decision 0266 §12).
 rerail-blocks = { path = "../native/crates/blocks" }
