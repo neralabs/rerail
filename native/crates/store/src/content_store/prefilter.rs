@@ -204,7 +204,7 @@ impl ContentStore {
         // The copies keep their keys, not their parents (sources, hashes), so the capture is
         // written with foreign keys off; that pragma is per connection and outside transactions.
         connection.execute_batch("PRAGMA foreign_keys = OFF")?;
-        let copied = (|| -> rusqlite::Result<()> {
+        let copied = (|| -> StoreResult<()> {
             connection.execute_batch(
                 "BEGIN; CREATE TEMP TABLE capture_tapes(tape_id INTEGER PRIMARY KEY);",
             )?;
@@ -219,10 +219,9 @@ impl ContentStore {
                 // The segments the tapes are in (decision 0295 step 5), beside the capture as beside the store.
                 let (from, to) = (super::object_segments::object_dir(&self.database_path), super::object_segments::object_dir(path));
                 if let Ok(entries) = std::fs::read_dir(&from) {
-                    let io = |e: std::io::Error| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
-                    crate::content_store::prepare_cache_directory(&to).map_err(io)?;
+                    crate::content_store::prepare_cache_directory(&to).map_err(StoreError::io("make folder", &to))?;
                     for e in entries.flatten() {
-                        std::fs::copy(e.path(), to.join(e.file_name())).map_err(io)?;
+                        copy_file(&e.path(), &to.join(e.file_name()))?;
                     }
                 }
             } else {
@@ -245,18 +244,18 @@ impl ContentStore {
                  DROP TABLE temp.capture_tapes;
                  COMMIT;",
             )?;
-            let io = |e: std::io::Error| rusqlite::Error::ToSqlConversionFailure(Box::new(e));
             for space in &spaces {
                 let (from, to) = (super::kept_facts::space_dir(&self.database_path, space), super::kept_facts::space_dir(path, space));
                 if let Ok(entries) = std::fs::read_dir(&from) {
-                    crate::content_store::prepare_cache_directory(&to).map_err(io)?;
+                    crate::content_store::prepare_cache_directory(&to).map_err(StoreError::io("make folder", &to))?;
                     for e in entries.flatten().filter(|e| !e.file_name().to_string_lossy().ends_with(".new")) {
-                        std::fs::copy(e.path(), to.join(e.file_name())).map_err(io)?;
+                        copy_file(&e.path(), &to.join(e.file_name()))?;
                     }
                 }
             }
             // The atoms' blocks (decision 0401), beside the capture as beside the store: what the rows copied name.
-            super::atoms::copy_blocks(&self.database_path, path).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+            super::atoms::copy_blocks(&self.database_path, path)
+                .map_err(|e| StoreError::copying(&super::atoms::atoms_dir(&self.database_path), &super::atoms::atoms_dir(path), e))?;
             Ok(())
         })();
         if copied.is_err() && !connection.is_autocommit() {
@@ -264,7 +263,7 @@ impl ContentStore {
         }
         connection.execute_batch("PRAGMA foreign_keys = ON")?;
         connection.execute_batch("DETACH DATABASE capture")?;
-        Ok(copied?)
+        copied
     }
 
     /// Deletes a tape, as collection does (its prefilter rows counted out and gone with it, and its search index), for tests of the
@@ -295,6 +294,11 @@ impl ContentStore {
         let rows = statement.query_map(values, row)?.collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
+}
+
+/// The file at `from` copied to `to`, for a capture: its error names both, since either side may be the one that failed.
+fn copy_file(from: &std::path::Path, to: &std::path::Path) -> StoreResult<()> {
+    std::fs::copy(from, to).map(drop).map_err(|e| StoreError::copying(from, to, e))
 }
 
 /// The prefilter's space as transaction `t` of the store at `store` finds it.

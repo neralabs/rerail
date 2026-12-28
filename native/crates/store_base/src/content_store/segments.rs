@@ -337,14 +337,14 @@ impl Done {
             #[cfg(any(unix, windows))]
             Done::Mapped(sealed, reader) => {
                 let path = sealed.path().to_owned();
-                let frozen = sealed.write_back(flush)?;
+                let frozen = sealed.write_back(flush).map_err(StoreError::io("write segment", &path))?;
                 drop(reader);
                 Ok(Done::Written(frozen, path))
             }
             #[cfg(not(any(unix, windows)))]
             Done::Memory(frozen, path) => {
                 let _ = flush;
-                std::fs::write(&path, frozen.bytes(0, frozen.used()))?;
+                std::fs::write(&path, frozen.bytes(0, frozen.used())).map_err(StoreError::io("write segment", &path))?;
                 Ok(Done::Written(frozen, path))
             }
             written @ Done::Written(..) => Ok(written),
@@ -383,13 +383,14 @@ impl SegmentWriter {
 
     fn lease(&self, bytes: usize) -> StoreResult<Open> {
         static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        super::prepare_cache_directory(&self.dir)?;
+        super::prepare_cache_directory(&self.dir).map_err(StoreError::io("make folder", &self.dir))?;
         let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let file = self.dir.join(format!("w-{}-{n}.seg", std::process::id()));
+        // The lease reports a failure as text that names the file, not as an `io::Error`, so it stays `Invalid`.
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         let open = Open::Mapped(rerail_accel::gpu::shared::lease_deferrable_host(kind::JOURNAL, bytes, &file).map_err(StoreError::Invalid)?);
         #[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
-        let open = Open::Mapped(rerail_blocks::deferrable::Deferrable::create(&file, kind::JOURNAL, bytes, true)?);
+        let open = Open::Mapped(rerail_blocks::deferrable::Deferrable::create(&file, kind::JOURNAL, bytes, true).map_err(StoreError::io("create segment", &file))?);
         #[cfg(not(any(unix, windows)))]
         let open = Open::Memory(rerail_blocks::alloc::host(kind::JOURNAL, bytes.next_multiple_of(rerail_blocks::block::PAGE)), file);
         rerail_blocks::journal::init(open.block(), self.slots());
@@ -490,7 +491,7 @@ impl SealedSegments {
         for (file, seg) in self.files().iter().zip(numbers) {
             let dest = segment_path(dir, *seg);
             clear_readonly(&dest);
-            super::private_files::retry_held_file_io(|| std::fs::rename(file, &dest))?;
+            super::private_files::retry_held_file_io(|| std::fs::rename(file, &dest)).map_err(|e| StoreError::naming(file, &dest, e))?;
         }
         Ok(())
     }
@@ -537,6 +538,17 @@ pub fn write_segments(dir: &Path, entries: &[(&[u8], i64, &[u8; 32])], flush: re
 mod tests {
     use super::*;
 
+    /// A store I/O error says what the store was doing and to which path, before the OS's own words.
+    #[test]
+    fn a_store_io_error_names_the_operation_and_path() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("blocked");
+        std::fs::write(&dir, []).unwrap();
+        let error = SegmentWriter::new(&dir, 1, 1).put(1, 1, &[0; 32], |_| {}).unwrap_err();
+        let cause = std::fs::create_dir(&dir).unwrap_err();
+        assert_eq!(error.to_string(), format!("content store I/O error: make folder {}: {cause}", dir.display()));
+    }
+
     #[test]
     fn an_underestimated_batch_grows_segment_directories() {
         let tmp = tempfile::tempdir().unwrap();
@@ -555,5 +567,23 @@ mod tests {
         for value in 0..32u64 {
             assert_eq!(segments.entry(value as usize).bytes(), value.to_le_bytes());
         }
+    }
+
+    /// A segment that cannot take its number's name fails naming both its file and that name.
+    #[test]
+    fn a_segment_that_cannot_be_named_names_both_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("private");
+        rerail_blocks::mapped::make_folder(&dir).unwrap();
+        let mut writer = SegmentWriter::new(&dir, 1, ALIGN);
+        writer.put(1, 1, &[0; 32], |out| out.copy_from_slice(&[7])).unwrap();
+        let mut segments = writer.seal();
+        segments.write_back(rerail_blocks::block::Flush::None).unwrap();
+        // A folder that does not exist: the move fails at once on every system, with nothing retried.
+        let gone = tmp.path().join("gone");
+        let (file, dest) = (segments.files().remove(0), segment_path(&gone, 1));
+        let error = segments.name(&gone, &[1]).unwrap_err();
+        let cause = std::fs::rename(&file, &dest).unwrap_err();
+        assert_eq!(error.to_string(), format!("content store I/O error: name {} as {}: {cause}", file.display(), dest.display()));
     }
 }

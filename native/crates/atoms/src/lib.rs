@@ -1425,17 +1425,19 @@ impl Atoms {
         if lease.is_some() {
             return Ok(());
         }
-        let open = |suffix: &str| {
-            std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(suffixed(path, suffix))
+        let lock = suffixed(path, "-atoms.lock");
+        let open = |at: &Path| {
+            std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(at).map_err(StoreError::io("open", at))
         };
-        let file = open("-atoms.lock")?;
+        let file = open(&lock)?;
         match try_lock(&file) {
             Ok(()) => {}
-            Err(TryLockError::Error(error)) => return Err(error.into()),
+            Err(TryLockError::Error(error)) => return Err(StoreError::io("lock", &lock)(error)),
             Err(TryLockError::WouldBlock) => {
                 // Asks the holder to flush and give the lease back.
-                let want = open("-atoms.want")?;
-                want.lock_shared()?;
+                let want_path = suffixed(path, "-atoms.want");
+                let want = open(&want_path)?;
+                want.lock_shared().map_err(StoreError::io("lock", &want_path))?;
                 let deadline = Instant::now() + LEASE_WAIT;
                 let mut pause = Duration::from_millis(1);
                 loop {
@@ -1443,7 +1445,7 @@ impl Atoms {
                     pause = (pause * 2).min(Duration::from_millis(20));
                     match try_lock(&file) {
                         Ok(()) => break,
-                        Err(TryLockError::Error(error)) => return Err(error.into()),
+                        Err(TryLockError::Error(error)) => return Err(StoreError::io("lock", &lock)(error)),
                         Err(TryLockError::WouldBlock) if Instant::now() < deadline => {}
                         Err(TryLockError::WouldBlock) => return Err(StoreError::Busy),
                     }

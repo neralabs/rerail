@@ -1,0 +1,1 @@
+When Rerail's store meets a file system error, the message now says what the store was doing and to which file or folder, as in `content store I/O error: make folder <path>: <the system's message>`; an atoms block's read error names the block's file too. A new data file that cannot be made keeps its old message, naming the file.

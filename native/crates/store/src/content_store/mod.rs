@@ -164,7 +164,7 @@ impl OwnFolder {
                     denied += 1;
                     continue;
                 }
-                Err(e) => return Err(StoreError::Io(e)),
+                Err(e) => return Err(StoreError::io("make folder", &path)(e)),
             }
         }
     }
@@ -312,7 +312,7 @@ impl ContentStore {
             ));
         }
         // Create the database with mode 0600 before SQLite copies its mode to the WAL.
-        private_files::prepare(path)?;
+        private_files::prepare(path).map_err(StoreError::io("prepare", path))?;
         let before = connection::file_key(path);
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_CREATE
