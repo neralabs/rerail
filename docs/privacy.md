@@ -283,7 +283,7 @@ It leaves out prompts, replies, tool data, source code and rule text. Read it be
 <summary>What the bundle holds</summary>
 
 - **Included (an allowlist):** versions, Rerail state, rule ids and modes, session timeline by event kind and tool,
-  delivered steers, violations by rule and line, notices naming scan requests or audits an upgrade left out, the daemon log's tail.
+  delivered steers, violations by rule and line, notices naming scan requests or audits an upgrade left out, counts of the Git processes the daemon started, the daemon log's tail.
 - **Never read:** prompts, replies, tool input and output, source code, rule text.
 - **Replaced:** capabilities, home folders, recorded repositories' paths and names, user and computer names. Apparent
   secrets and emails are removed.

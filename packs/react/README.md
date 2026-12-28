@@ -78,7 +78,7 @@ real violations of it; and when no existing lint rule makes the same check. A ru
 rule's details below list what it misses.
 
 Each rule is proven three ways: by its `pack.json` examples; by its cases in `upstream/react-practice/<id>.cases.json`, run by
-`test/cli/react-practice-rules.test.ts`; and by a run on 30 open-source React apps at pinned commits, whose matches
+`test/cli/react-practice-rules.test.ts` and `test/cli/react-practice-rules-2.test.ts`; and by a run on 30 open-source React apps at pinned commits, whose matches
 were read and judged real or not. `conformance.json` lists them as `own`, so the conformance gate judges them on `loads` and `compact` alone, with no upstream to compare.
 
 | Rule | Mode | Catches | Matches (repos) on 30 apps | Precision of read matches |

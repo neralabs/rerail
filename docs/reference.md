@@ -454,7 +454,7 @@ rerail daemon stop             # shut the daemon down for every checkout and cod
 <details>
 <summary>Native binding check before launch</summary>
 
-Before spawning, `rerail daemon start` probes the `better-sqlite3` binding under the daemon's Node. It rebuilds the binding in place if a Node upgrade changed the ABI. If it still fails, the launch stops with the reason rather than crashing into `~/.rerail/daemon.log`. Autostart runs the same check, and `rerail update` applies it to an installed version that fails validation.
+The daemon loads the `better-sqlite3` binding before it claims its home, so a healthy start runs no separate check. If the daemon exits early, `rerail daemon start` probes the binding under the daemon's Node. It rebuilds the binding in place if a Node upgrade changed the ABI and starts the daemon once more. If it still fails, the launch stops with the reason rather than crashing into `~/.rerail/daemon.log`. Autostart does the same, and `rerail update` checks the binding of an installed version that fails validation.
 
 </details>
 
@@ -476,7 +476,7 @@ The daemon owns the resident kernel and exposes the database over HTTP, OpenAPI 
 The daemon writes rules and work links; the shared runtime records harness events.
 
 - `/healthz` reports version, pid, database path and presence, kernel status, `installedAt`, `update` (the daily
-  update check's last answer, `{ latest, checkedAt }`, or null; [Update](#update)), `updateChannel` (the channel `update-state.json` records, the one Rerail and its rule packs update from, or null for a checkout's daemon and under a signed customer profile), and `model`: bundled model files checked once per process against `model/manifest.json`, `ok` or the problem and file. `healthy` means engine and model are ok; `status` only means the daemon answers.
+  update check's last answer, `{ latest, checkedAt }`, or null; [Update](#update)), `updateChannel` (the channel `update-state.json` records, the one Rerail and its rule packs update from, or null for a checkout's daemon and under a signed customer profile), and `model`: bundled model files checked once per process against `model/manifest.json`, `ok` or the problem and file. `healthy` means engine and model are ok; `status` only means the daemon answers. `gitStarts` counts the Git processes the daemon has started, in total, blocking and not, and by the question each answered; `rerail support-bundle` copies it.
 - `/mcp` is stateless and JSON-response. Non-POST gets `405 Allow: POST`; there is no SSE listener or transport session.
 - `/api/changes[?checkout=<path>]` stays open while the dashboard tab shows. Each message's data is a change token: it
   is sent at once, again when a commit to the database becomes readable or a pack is installed or removed, and
@@ -953,7 +953,7 @@ one and each worktree) share.
   session past its deadline or its memory is stopped and lost. A scan's run takes the runner's default deadline, since
   no agent waits for it.
   `RERAIL_RR_DEADLINE_MS` replaces all of them. The daemon's `.rerail` children share half the machine: every run
-  over a checkout, every session's check and its first run take turns in one queue, one child computing at a time. Rules whose findings depend only on the edited file are the exception: they are checked on that file alone, in single-thread workers of their own outside this queue (a quarter of the cores, at least 1 and at most 4; `RERAIL_RR_LOCAL_WORKERS` replaces that). They wait for no whole-checkout run and no other checkout's check, and a cross-file pack that passes its budget does not stop them.
+  over a checkout, every session's check and its first run take turns in one queue, one child computing at a time. Rules whose findings depend only on the edited file are the exception: they are checked on that file alone, in single-thread workers of their own outside this queue (a quarter of the cores, at least 1 and at most 4; `RERAIL_RR_LOCAL_WORKERS` replaces that). They wait for no whole-checkout run and no other checkout's check, and a cross-file pack that passes its budget does not stop them. A worker's first compile of a rule set, and a check queued behind it, may take 5 minutes; checks after that take a minute (`RERAIL_RR_DEADLINE_MS` replaces both).
   A session's check after a completed run of its rules goes before every run that reads a checkout cold (a first run,
   a run over the whole checkout after edits, a scan's run), so a ready checkout's check waits only for the turn going
   on. No run waits in the queue longer than its own deadline: one whose turn has not come by then starts no process
