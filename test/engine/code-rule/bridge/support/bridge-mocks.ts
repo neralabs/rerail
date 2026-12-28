@@ -95,8 +95,10 @@ export const listings = {
 
 /**
  * The checkout of each read of Git's files that runs now, `HEAD`'s (`readGitHead`) or the line-ending settings'
- * (`readGitCrlfPaths`). Each reads the checkout's `.git` entry to find its Git folders, through an `lstat` before the
- * open on Windows (`openNoFollow`), and a `HEAD` read checks the entry's owner with one, as Git does.
+ * (`readGitCrlfPaths`), and of each listing of its index (`gitUnmergedReader`, `gitTrackedIgnoredReader`). Each of the
+ * first two reads the checkout's `.git` entry to find its Git folders, through an `lstat` before the open on Windows
+ * (`openNoFollow`), and a `HEAD` read checks the entry's owner with one, as Git does; a listing looks there for a
+ * repository first.
  */
 export const gitFileReads = (() => {
   const reading: string[] = [];
@@ -283,8 +285,7 @@ export function mockFsPromises(actual: typeof FileSystem) {
     },
     // Each call is counted, and first runs the hook a case set for its path in `discovery.lstats`, but for the `.git`
     // entry of a checkout a reader of Git's files reads meanwhile (`gitFileReads`): that reader's look, which on
-    // Windows comes before it opens the entry, is no walk's look at it. Nor is the search for a repository
-    // (`noGitMarkers`), which looks there ahead of a read's Git: it runs no hook. A path in `heldTimes` reports
+    // Windows comes before it opens the entry, is no walk's look at it. A path in `heldTimes` reports
     // the earlier `lstat`'s times whole; one in `discovery.stamps` reports its stamp as both its modified and change
     // time. A path in both keeps its held times: a stamp sets only the two numbers, so it would leave `mtime` and
     // `ctime` disagreeing with them. No case sets both: each case sets one map, and the clean-up after each case empties
@@ -292,7 +293,7 @@ export function mockFsPromises(actual: typeof FileSystem) {
     lstat: (async (...args: Parameters<typeof actual.lstat>) => {
       if (basename(String(args[0])) !== ".git" || !gitFileReads.reading.includes(dirname(String(args[0])))) {
         discovery.calls.lstat += 1;
-        if (!/\bnoGitMarkers\b/u.test(new Error().stack ?? "")) await discovery.lstats.get(String(args[0]))?.shift()?.();
+        await discovery.lstats.get(String(args[0]))?.shift()?.();
       }
       const info = await actual.lstat(...args);
       await discovery.looks.get(String(args[0]))?.shift()?.();
@@ -328,8 +329,15 @@ export function mockGit(actual: typeof Git): typeof Git {
     if (at >= 0) list.splice(at, 1);
     return at >= 0;
   };
+  /** `read`, with the checkout of each of its listings named in `gitFileReads` while it runs. */
+  const markedReader = <T>(read: Git.GitIndexReader<T>): Git.GitIndexReader<T> => Object.assign(
+    (...args: Parameters<typeof read>) => gitFileReads.during(args[0], () => read(...args)),
+    { retain: (roots: ReadonlySet<string>) => read.retain(roots), forget: (roots: ReadonlySet<string>) => read.forget(roots) },
+  );
   return {
     ...actual,
+    gitUnmergedReader: () => markedReader(actual.gitUnmergedReader()),
+    gitTrackedIgnoredReader: () => markedReader(actual.gitTrackedIgnoredReader()),
     gitModifiedOrUntrackedPaths: async (checkout: string, options?: Git.GitReadOptions) => {
       listings.calls.push(`walk ${checkout}`);
       return taken(listings.late, checkout) ? undefined : await actual.gitModifiedOrUntrackedPaths(checkout, options);

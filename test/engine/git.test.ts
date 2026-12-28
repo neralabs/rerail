@@ -16,7 +16,7 @@ import { endProcessTree } from "../../src/engine/child-process.js";
 import {
   askedInThread, findGit, gitBehindLauncher, gitBranchTips, gitCandidates, gitCommitsBetween, gitCrlfPaths, gitExcludeFiles, gitExecutable, gitHead, gitHome, gitIgnoreAndConfigFiles, gitStartCounts,
   gitInstalled, gitLook, gitModifiedOrUntrackedListing, gitModifiedOrUntrackedPaths, GitReads, GitUnavailableError, gitUnmergedReader,
-  gitHeldAtTips, gitStartEnvironment, headMovedOnlyByCommits, ProcessGit, readGitBlobGroups, readGitBlobIds, readGitBlobs, runGit, runGitAsync, searchGitFrom,
+  gitHeldAtTips, gitStartEnvironment, headMovedOnlyByCommits, outsideGitAsync, ProcessGit, readGitBlobGroups, readGitBlobIds, readGitBlobs, runGit, runGitAsync, searchGitFrom,
 } from "../../src/engine/git.js";
 import { resetGitStartCounts } from "../../src/engine/git-start.js";
 import type { BranchTip, GitPathProbe, GitProbe } from "../../src/engine/git.js";
@@ -452,6 +452,7 @@ describe("GitReads", () => {
     await expect(reads.run(signal => gitModifiedOrUntrackedPaths(root, { signal }))).resolves.toBeUndefined();
     const outside = await mkdtemp(join(tmpdir(), "rerail-git-outside-"));
     roots.push(outside);
+    expect(await outsideGitAsync(outside)).toBe(true);
     await expect(reads.run(signal => gitModifiedOrUntrackedPaths(outside, { signal }))).resolves.toBeUndefined();
     await expect(new GitReads().run(signal => gitModifiedOrUntrackedPaths(root, { signal }))).resolves.toEqual(["b.py"]);
   });
@@ -1022,6 +1023,20 @@ describe("gitExcludeFiles", () => {
     stopped.abort();
     expect(await gitExcludeFiles(root, { signal: stopped.signal })).toBeUndefined();
     expect(await gitIgnoreAndConfigFiles(root, { signal: stopped.signal })).toBeUndefined();
+  });
+
+  it("starts no Git for a file's contents, ids or line endings outside a repository", async () => {
+    const { root, home } = await isolatedRepository();
+    await writeFile(join(home, "a.py"), "1\n");
+    const read = async (cwd: string) => {
+      const { total } = gitStartCounts();
+      const blobs = await readGitBlobs(cwd, ["HEAD:./a.py"], { maxBlobBytes: 1_000 });
+      const ids = await readGitBlobIds(cwd, ["HEAD:./a.py"]);
+      const endings = await gitCrlfPaths(cwd, ["a.py"], { platform: "win32" });
+      return { found: blobs.size + ids.size + endings.size, starts: gitStartCounts().total - total };
+    };
+    expect(await read(home)).toEqual({ found: 0, starts: 0 });
+    expect((await read(root)).starts).toBeGreaterThan(0);
   });
 
   it("names the configuration files that can set core.excludesFile: the repository's, the worktree's and the global ones", async () => {

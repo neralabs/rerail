@@ -1845,7 +1845,8 @@ export async function gitCrlfPaths(
   const { platform = process.platform, signal } = options;
   const asked = paths.filter(path => !path.includes("\0"));
   const rules = new Map<string, CrlfRule>();
-  if (asked.length === 0) return rules;
+  // Its configuration alone makes no rule, so none is read where no attribute can be.
+  if (asked.length === 0 || await outsideGitAsync(cwd)) return rules;
   const [autocrlf, coreEol, attributes] = await Promise.all([
     gitOutput(cwd, ["config", "--get", "core.autocrlf"], signal, "read-config"),
     gitOutput(cwd, ["config", "--get", "core.eol"], signal, "read-config"),
@@ -2443,10 +2444,12 @@ interface GitStream extends GitReadOptions {
 /**
  * Runs `git -C <cwd> <args>` under `runGit`'s safe configuration without blocking, writes `stream.input` to it and hands
  * each chunk it prints to `stream.onData`. Settles once Git is done ({@link settleWhenDone}) and has exited
- * ({@link GitReadOptions}); without Git, or once `stream.signal` is aborted, it starts nothing. Run again with the Git
- * found again when the one kept is gone ({@link readWithGit}); a start that found no program printed nothing.
+ * ({@link GitReadOptions}); without Git, outside a repository (which each command it runs needs), or once `stream.signal`
+ * is aborted, it starts nothing. Run again with the Git found again when the one kept is gone ({@link readWithGit}); a
+ * start that found no program printed nothing.
  */
 async function streamGit(cwd: string, args: readonly string[], stream: GitStream): Promise<void> {
+  if (await outsideGitAsync(cwd)) return;
   await readWithGit({ timeoutMs: stream.timeout ?? DEFAULT_TIMEOUT_MS, signal: stream.signal }, async (executable, limits) => {
     const { promise, resolve: settle } = Promise.withResolvers<void>();
     const child = startOrError(() => startGit(executable, [...SAFE_CONFIG, "-C", cwd, ...args], { ...gitEnvironment(executable), GIT_TERMINAL_PROMPT: "0" }, "ignore", stream.question));
@@ -2631,7 +2634,7 @@ export async function readGitBlobGroups(
   const asked = changes.map(revisions => revisions.filter(revision => !/[\r\n]/u.test(revision)));
   const groups = blobGroups(asked, options.groupBytes, take);
   const revisions = asked.flat();
-  if (revisions.length > 0 && !await outsideGitAsync(cwd)) {
+  if (revisions.length > 0) {
     await streamGit(cwd, ["cat-file", "--batch"], {
       input: revisions.map(revision => `${revision}\n`).join(""),
       onData: batchReader(revisions, options.maxBlobBytes, groups),
