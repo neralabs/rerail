@@ -1,1 +1,0 @@
-New Rerail installations refresh installed packs on first use, keeping settings and channel intent. Offline refreshes stay pending without blocking commands whose required packs still load; explicit updates and migration apply report failure. Local folder/tarball packs use ordinary semver and per-rule checks, not the published-pack pre-0.3 range-overlap gate.

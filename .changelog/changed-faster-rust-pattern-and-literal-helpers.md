@@ -1,1 +1,0 @@
-Sped up the shared Rust pattern and literal libraries (`rust/syntax-patterns.rerail` and `rust/syntax-literals.rerail`) by demand-driving `bare_pat` and `unparen`, scoping wildcard indexing to patterns holding both `..` and `_`, and fast-pathing ungrouped numeric literals.

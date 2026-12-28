@@ -1,1 +1,0 @@
-Rerail now sees edits even when a path gains a `.` or a doubled separator, or its Windows drive letter changes case. On the first run after upgrading, Rerail checks file stats once in folders it previously trusted through Watchman or FSEvents.
