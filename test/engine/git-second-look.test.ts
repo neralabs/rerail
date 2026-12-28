@@ -24,6 +24,8 @@ describe("the second look for Git", () => {
   let root = "";
   let repository = "";
   let outside: string[] = [];
+  /** A checkout for the reads: in a folder outside one, a read starts no Git. */
+  let checkout = "";
 
   /** git.ts as a new process that lives on loads it, as the daemon does: no Git looked for yet. */
   async function freshGit(): Promise<GitModule> {
@@ -55,6 +57,8 @@ describe("the second look for Git", () => {
     repository = join(root, "repository");
     await mkdir(join(repository, ".git"), { recursive: true });
     await withGit(join(repository, "tools"));
+    checkout = join(root, "checkout");
+    await mkdir(join(checkout, ".git"), { recursive: true });
     outside = await Promise.all(["outside-1", "outside-2", "outside-3"].map(async name => await withGit(join(root, name))));
   });
 
@@ -75,7 +79,7 @@ describe("the second look for Git", () => {
     await rename(join(repository, ".git"), join(root, "moved-aside"));
     expect(await lookAgain(git)).toBe(gitIn(outside[1]!));
     await rm(git.gitExecutable());
-    await git.gitHead(root);
+    await git.gitHead(checkout);
     expect(git.gitExecutable().startsWith(root)).toBe(false);
   });
 
@@ -153,10 +157,10 @@ describe("the second look for Git", () => {
     expect(git.gitExecutable()).toBe(gitIn(outside[0]!));
     // The look finds outside-2's stand-in, an empty git.exe, as an installer leaves one it is still writing.
     await rm(git.gitExecutable());
-    await expect(git.gitHead(root)).resolves.toBeUndefined();
+    await expect(git.gitHead(checkout)).resolves.toBeUndefined();
     expect(git.gitExecutable()).toBe(gitIn(outside[1]!));
-    await expect(git.gitModifiedOrUntrackedListing(root)).resolves.toEqual({ ended: "failed" });
-    await expect(git.readGitBlobIds(root, ["HEAD:a.py"])).resolves.toEqual(new Map());
+    await expect(git.gitModifiedOrUntrackedListing(checkout)).resolves.toEqual({ ended: "failed" });
+    await expect(git.readGitBlobIds(checkout, ["HEAD:a.py"])).resolves.toEqual(new Map());
     await expect(git.runGitAsync(root, ["--version"])).resolves.toMatchObject({ status: null, error: { code: "EFTYPE" } });
     expect(git.runGit(root, ["--version"])).toMatchObject({ status: null, error: { code: "EFTYPE" } });
   });

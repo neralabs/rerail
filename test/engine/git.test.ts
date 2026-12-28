@@ -16,7 +16,7 @@ import { endProcessTree } from "../../src/engine/child-process.js";
 import {
   askedInThread, findGit, gitBehindLauncher, gitBranchTips, gitCandidates, gitCommitsBetween, gitCrlfPaths, gitExcludeFiles, gitExecutable, gitHead, gitHome, gitIgnoreAndConfigFiles, gitStartCounts,
   gitInstalled, gitLook, gitModifiedOrUntrackedListing, gitModifiedOrUntrackedPaths, GitReads, GitUnavailableError, gitUnmergedReader,
-  gitHeldAtTips, gitStartEnvironment, headMovedOnlyByCommits, ProcessGit, readGitBlobGroups, readGitBlobIds, readGitBlobs, runGit, runGitAsync, searchGitFrom,
+  gitHeldAtTips, gitStartEnvironment, headMovedOnlyByCommits, outsideGitAsync, ProcessGit, readGitBlobGroups, readGitBlobIds, readGitBlobs, runGit, runGitAsync, searchGitFrom,
 } from "../../src/engine/git.js";
 import { resetGitStartCounts } from "../../src/engine/git-start.js";
 import type { BranchTip, GitPathProbe, GitProbe } from "../../src/engine/git.js";
@@ -450,6 +450,10 @@ describe("GitReads", () => {
     await writeFile(join(root, "b.py"), "untracked\n");
     // A stopped listing names no file changed, and answers that it cannot tell rather than none.
     await expect(reads.run(signal => gitModifiedOrUntrackedPaths(root, { signal }))).resolves.toBeUndefined();
+    const outside = await mkdtemp(join(tmpdir(), "rerail-git-outside-"));
+    roots.push(outside);
+    expect(await outsideGitAsync(outside)).toBe(true);
+    await expect(reads.run(signal => gitModifiedOrUntrackedPaths(outside, { signal }))).resolves.toBeUndefined();
     await expect(new GitReads().run(signal => gitModifiedOrUntrackedPaths(root, { signal }))).resolves.toEqual(["b.py"]);
   });
 
@@ -1011,12 +1015,28 @@ describe("gitExcludeFiles", () => {
 
   it("answers undefined outside a Git checkout, and when Git does not answer: no files is not its answer", async () => {
     const { root, home } = await isolatedRepository();
+    const { total } = gitStartCounts();
     expect(await gitExcludeFiles(home)).toBeUndefined();
     expect(await gitIgnoreAndConfigFiles(home)).toBeUndefined();
+    expect(gitStartCounts().total - total).toBe(0);
     const stopped = new AbortController();
     stopped.abort();
     expect(await gitExcludeFiles(root, { signal: stopped.signal })).toBeUndefined();
     expect(await gitIgnoreAndConfigFiles(root, { signal: stopped.signal })).toBeUndefined();
+  });
+
+  it("starts no Git for a file's contents, ids or line endings outside a repository", async () => {
+    const { root, home } = await isolatedRepository();
+    await writeFile(join(home, "a.py"), "1\n");
+    const read = async (cwd: string) => {
+      const { total } = gitStartCounts();
+      const blobs = await readGitBlobs(cwd, ["HEAD:./a.py"], { maxBlobBytes: 1_000 });
+      const ids = await readGitBlobIds(cwd, ["HEAD:./a.py"]);
+      const endings = await gitCrlfPaths(cwd, ["a.py"], { platform: "win32" });
+      return { found: blobs.size + ids.size + endings.size, starts: gitStartCounts().total - total };
+    };
+    expect(await read(home)).toEqual({ found: 0, starts: 0 });
+    expect((await read(root)).starts).toBeGreaterThan(0);
   });
 
   it("names the configuration files that can set core.excludesFile: the repository's, the worktree's and the global ones", async () => {
@@ -2009,7 +2029,8 @@ describe("Git reads and their output limit", () => {
     const root = await repository({ "a.py": "1\n" });
     gitInPlace(`process.stdout.write('a'.repeat(${READ_LIMIT - 1}))`);
     gitInPlace(`process.stdout.write('a'.repeat(${READ_LIMIT}))`);
-    const answers = await Promise.all([gitHead(root), gitHead(root)]);
+    // One after the other: each starts its Git once its own look at the folder is done, in no set order.
+    const answers = [await gitHead(root), await gitHead(root)];
     // Lengths, and whether each is all `a`: a diff of a MiB would hide what failed.
     expect(answers.map(answer => answer?.length)).toEqual([READ_LIMIT - 1, READ_LIMIT]);
     expect(answers.map(answer => /^a*$/u.test(answer ?? "b"))).toEqual([true, true]);
