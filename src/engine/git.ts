@@ -1239,7 +1239,11 @@ interface GitSearchScope {
 }
 const gitSearch = new AsyncLocalStorage<GitSearchScope>();
 
-/** Share even an unfinished search within one walk or result. A watch it starts can outlive it. */
+/**
+ * Runs `work`, one walk or one result, with each folder's answer of {@link outsideGitAsync} shared, an unfinished search
+ * too. A watch it starts can outlive it. The answers last only for `work`: a `git init` while it runs is seen from the
+ * next one.
+ */
 export async function withGitSearch<T>(work: () => Promise<T>): Promise<T> {
   const search: GitSearchScope = { answers: new Map() };
   try {
@@ -1254,6 +1258,11 @@ export function foundGitLayout(folder: string): void {
   gitSearch.getStore()?.answers?.set(resolve(folder), Promise.resolve(false));
 }
 
+/**
+ * {@link outsideGit} with no call that blocks the thread: whether `folder`, as written and by its real path, and every
+ * folder above it hold no entry of `GIT_MARKERS`, two `lstat`s a folder up to the root. An error other than a missing
+ * entry (`ENOENT`) counts as a possible repository, so Git is asked.
+ */
 export function outsideGitAsync(folder: string): Promise<boolean> {
   const written = resolve(folder);
   const answers = gitSearch.getStore()?.answers;

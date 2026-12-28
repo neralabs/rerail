@@ -294,9 +294,9 @@ export function gitCrlfReader(): GitCrlfReader {
   return async (cwd, paths, options = {}) => {
     const { platform = process.platform, signal } = options;
     const asked = paths.filter(path => !path.includes("\0"));
-    if (asked.length === 0) return new Map();
+    if (asked.length === 0) return new Map<string, CrlfRule>();
     const read = await sourcesFor(cwd, signal);
-    if (read === undefined) return await outsideGitAsync(cwd) ? new Map() : await gitCrlfPaths(cwd, asked, { platform, signal });
+    if (read === undefined) return await outsideGitAsync(cwd) ? new Map<string, CrlfRule>() : await gitCrlfPaths(cwd, asked, { platform, signal });
     const attributes = await attributesFor(cwd, read.sources, asked, signal);
     const rules = new Map<string, CrlfRule>();
     for (const [path, held] of attributes) {
