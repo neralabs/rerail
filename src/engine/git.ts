@@ -1468,6 +1468,11 @@ async function gitStdout(cwd: string, args: readonly string[], signal: AbortSign
  */
 type GitRead = { readonly ended: "printed"; readonly stdout: string } | { readonly ended: "failed" | "timed-out" };
 
+/** Only the path lookup for ignore files needs a repository. Git can read configuration outside one. */
+function needsRepository(question: GitQuestion, command: string | undefined): boolean {
+  return question === "list-changed-files" || question === "read-history" || (question === "read-ignore-files" && command === "rev-parse");
+}
+
 /**
  * Runs a Git command as `gitOutput` does, and says how it ended. Git's stderr goes to the null device, as `streamGit`'s
  * does: no answer reads it, and a process Git started that outlives Git (a repository's clean filter can leave one)
@@ -1476,6 +1481,8 @@ type GitRead = { readonly ended: "printed"; readonly stdout: string } | { readon
  * worktree files runs under the guard {@link runGit} puts on such a call ({@link readerGuard}).
  */
 async function readGit(cwd: string, args: readonly string[], signal: AbortSignal | undefined, maxBuffer: number, question: GitQuestion): Promise<GitRead> {
+  // Check before the guard: it can start Git twice just to prepare a listing.
+  if (needsRepository(question, args[0]) && await outsideGitAsync(cwd)) return { ended: signal?.aborted === true ? "timed-out" : "failed" };
   // Git's version, the guard's config listing and the read share the read's one time limit, as a guarded runGit call's do.
   const left = timeLeftFromFirstStart(DEFAULT_TIMEOUT_MS);
   const guard = await readerGuard(cwd, args, { signal, left });
@@ -1662,8 +1669,7 @@ export async function gitIgnoreAndConfigFiles(
   options: GitReadOptions & { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform } = {},
 ): Promise<{ readonly excludeFiles: string[] | undefined; readonly configFiles: string[] } | undefined> {
   const { env = process.env, platform = process.platform } = options;
-  const local = await outsideGitAsync(cwd).then(outside => outside ? undefined :
-    gitOutput(cwd, ["rev-parse", "--git-path", "info/exclude", "--git-path", "config", "--git-path", "config.worktree"], options.signal, "read-ignore-files"));
+  const local = await gitOutput(cwd, ["rev-parse", "--git-path", "info/exclude", "--git-path", "config", "--git-path", "config.worktree"], options.signal, "read-ignore-files");
   if (local === undefined) return undefined;
   if (local === "") return { excludeFiles: [], configFiles: [] };
   const [exclude, config, worktreeConfig] = local.split("\n");

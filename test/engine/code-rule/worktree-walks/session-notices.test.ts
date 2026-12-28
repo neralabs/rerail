@@ -10,6 +10,7 @@ import type { CodeRuleAuditor, CodeRuleEditBatch } from "../../../../src/engine/
 import { LinkedFiles, SessionNotices, type SessionReads, SharedTreeWatch, WorktreeNotices } from "../../../../src/engine/code-rule/worktree-notices.js";
 import { WorktreeLooks } from "../../../../src/engine/code-rule/worktree-look.js";
 import { RepositoryWorktreeWalks, WORKTREE_FULL_WALK_MS, WorktreeWalks } from "../../../../src/engine/code-rule/worktree-walks.js";
+import { GIT_MARKERS } from "../../../../src/engine/git.js";
 import { removeFolder } from "../../../support/platform/remove-folder.js";
 import { StampTreeWatch } from "./support/stamp-tree-watch.js";
 import { effectOf } from "../../../support/engine/tool-effects.js";
@@ -482,10 +483,10 @@ describe("a shell command's result reads the session folder by its change notice
     looked.on = true;
     await command(bridge, "shell-1", async () => undefined);
     expect(listed.folders).toEqual([]);
-    // Windows can also check `.git` before opening it. Count the one search for a bare repository by its HEAD instead.
-    const gitEntry = join(root, ".git");
-    const looks = looked.paths.filter(path => path.startsWith(root) && path !== gitEntry);
-    expect(looks.sort()).toEqual([join(root, "HEAD"), file].sort());
+    const markers = GIT_MARKERS.map(name => join(root, name));
+    expect(looked.paths.filter(path => path.startsWith(root) && !markers.includes(path))).toEqual([file]);
+    // Each Git search resolves the session folder once, however it checks for a repository above it.
+    expect(looked.spelled.filter(path => path === root).length).toBeLessThanOrEqual(1);
     // The walk already knows the linked file's spelling.
     expect(looked.spelled).not.toContain(file);
     expect(audits).toEqual([]);

@@ -450,6 +450,7 @@ describe("GitReads", () => {
     await writeFile(join(root, "b.py"), "untracked\n");
     // A stopped listing names no file changed, and answers that it cannot tell rather than none.
     await expect(reads.run(signal => gitModifiedOrUntrackedPaths(root, { signal }))).resolves.toBeUndefined();
+    await expect(reads.run(signal => gitModifiedOrUntrackedPaths(tmpdir(), { signal }))).resolves.toBeUndefined();
     await expect(new GitReads().run(signal => gitModifiedOrUntrackedPaths(root, { signal }))).resolves.toEqual(["b.py"]);
   });
 
