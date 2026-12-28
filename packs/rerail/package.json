@@ -1,6 +1,6 @@
 {
   "name": "@neralabs/rerail-pack-rerail",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Rerail rule pack: steers .rerail rule authoring, 0.2.x to 0.3.0 migration, and Rerail engine and repository conventions.",
   "keywords": [
     "rerail",

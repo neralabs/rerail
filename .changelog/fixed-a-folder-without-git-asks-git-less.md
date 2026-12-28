@@ -1,1 +1,0 @@
-Outside a Git repository, Rerail opens a session and checks shell edits without starting Git. It still asks Git if the folder Rerail works in or one above it contains a `.git` or `HEAD` entry or cannot be read.
