@@ -1468,9 +1468,9 @@ async function gitStdout(cwd: string, args: readonly string[], signal: AbortSign
  */
 type GitRead = { readonly ended: "printed"; readonly stdout: string } | { readonly ended: "failed" | "timed-out" };
 
-/** Only the path lookup for ignore files needs a repository. Git can read configuration outside one. */
-function needsRepository(question: GitQuestion, command: string | undefined): boolean {
-  return question === "list-changed-files" || question === "read-history" || (question === "read-ignore-files" && command === "rev-parse");
+/** Git reads its configuration anywhere, and answers any other question only inside a repository. */
+function needsRepository(args: readonly string[]): boolean {
+  return args[0] !== "config";
 }
 
 /**
@@ -1482,7 +1482,7 @@ function needsRepository(question: GitQuestion, command: string | undefined): bo
  */
 async function readGit(cwd: string, args: readonly string[], signal: AbortSignal | undefined, maxBuffer: number, question: GitQuestion): Promise<GitRead> {
   // Check before the guard: it can start Git twice just to prepare a listing.
-  if (needsRepository(question, args[0]) && await outsideGitAsync(cwd)) return { ended: signal?.aborted === true ? "timed-out" : "failed" };
+  if (needsRepository(args) && await outsideGitAsync(cwd)) return { ended: signal?.aborted === true ? "timed-out" : "failed" };
   // Git's version, the guard's config listing and the read share the read's one time limit, as a guarded runGit call's do.
   const left = timeLeftFromFirstStart(DEFAULT_TIMEOUT_MS);
   const guard = await readerGuard(cwd, args, { signal, left });

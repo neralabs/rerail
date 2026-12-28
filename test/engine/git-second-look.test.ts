@@ -75,7 +75,8 @@ describe("the second look for Git", () => {
     await rename(join(repository, ".git"), join(root, "moved-aside"));
     expect(await lookAgain(git)).toBe(gitIn(outside[1]!));
     await rm(git.gitExecutable());
-    await git.gitHead(root);
+    // A read Git answers outside a repository too: any other starts none there.
+    await git.gitCrlfPaths(root, ["a.py"]);
     expect(git.gitExecutable().startsWith(root)).toBe(false);
   });
 

@@ -283,7 +283,8 @@ export function mockFsPromises(actual: typeof FileSystem) {
     },
     // Each call is counted, and first runs the hook a case set for its path in `discovery.lstats`, but for the `.git`
     // entry of a checkout a reader of Git's files reads meanwhile (`gitFileReads`): that reader's look, which on
-    // Windows comes before it opens the entry, is no walk's look at it. A path in `heldTimes` reports
+    // Windows comes before it opens the entry, is no walk's look at it. Nor is the search for a repository
+    // (`noGitMarkers`), which looks there ahead of a read's Git: it runs no hook. A path in `heldTimes` reports
     // the earlier `lstat`'s times whole; one in `discovery.stamps` reports its stamp as both its modified and change
     // time. A path in both keeps its held times: a stamp sets only the two numbers, so it would leave `mtime` and
     // `ctime` disagreeing with them. No case sets both: each case sets one map, and the clean-up after each case empties
@@ -291,7 +292,7 @@ export function mockFsPromises(actual: typeof FileSystem) {
     lstat: (async (...args: Parameters<typeof actual.lstat>) => {
       if (basename(String(args[0])) !== ".git" || !gitFileReads.reading.includes(dirname(String(args[0])))) {
         discovery.calls.lstat += 1;
-        await discovery.lstats.get(String(args[0]))?.shift()?.();
+        if (!/\bnoGitMarkers\b/u.test(new Error().stack ?? "")) await discovery.lstats.get(String(args[0]))?.shift()?.();
       }
       const info = await actual.lstat(...args);
       await discovery.looks.get(String(args[0]))?.shift()?.();

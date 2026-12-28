@@ -450,7 +450,9 @@ describe("GitReads", () => {
     await writeFile(join(root, "b.py"), "untracked\n");
     // A stopped listing names no file changed, and answers that it cannot tell rather than none.
     await expect(reads.run(signal => gitModifiedOrUntrackedPaths(root, { signal }))).resolves.toBeUndefined();
-    await expect(reads.run(signal => gitModifiedOrUntrackedPaths(tmpdir(), { signal }))).resolves.toBeUndefined();
+    const outside = await mkdtemp(join(tmpdir(), "rerail-git-outside-"));
+    roots.push(outside);
+    await expect(reads.run(signal => gitModifiedOrUntrackedPaths(outside, { signal }))).resolves.toBeUndefined();
     await expect(new GitReads().run(signal => gitModifiedOrUntrackedPaths(root, { signal }))).resolves.toEqual(["b.py"]);
   });
 
@@ -2012,7 +2014,8 @@ describe("Git reads and their output limit", () => {
     const root = await repository({ "a.py": "1\n" });
     gitInPlace(`process.stdout.write('a'.repeat(${READ_LIMIT - 1}))`);
     gitInPlace(`process.stdout.write('a'.repeat(${READ_LIMIT}))`);
-    const answers = await Promise.all([gitHead(root), gitHead(root)]);
+    // One after the other: each starts its Git once its own look at the folder is done, in no set order.
+    const answers = [await gitHead(root), await gitHead(root)];
     // Lengths, and whether each is all `a`: a diff of a MiB would hide what failed.
     expect(answers.map(answer => answer?.length)).toEqual([READ_LIMIT - 1, READ_LIMIT]);
     expect(answers.map(answer => /^a*$/u.test(answer ?? "b"))).toEqual([true, true]);
