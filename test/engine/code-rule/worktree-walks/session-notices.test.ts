@@ -482,13 +482,11 @@ describe("a shell command's result reads the session folder by its change notice
     looked.on = true;
     await command(bridge, "shell-1", async () => undefined);
     expect(listed.folders).toEqual([]);
-    // The pass also looks for the checkout's `.git` entry to read its HEAD (`readGitHead`), and where the system has no
-    // `O_NOFOLLOW` (Windows) it looks at the entry before opening it: Git's look, not the walk's. This folder holds no
-    // Git repository, so the look finds nothing there and the pass reads no HEAD.
+    // Windows can also check `.git` before opening it. Count the one search for a bare repository by its HEAD instead.
     const gitEntry = join(root, ".git");
-    const walkLooks = looked.paths.filter(path => path.startsWith(root) && path !== gitEntry);
-    // Its spelling is the walk's own, which no look at the folder needs to confirm.
-    expect(walkLooks).toEqual([file]);
+    const looks = looked.paths.filter(path => path.startsWith(root) && path !== gitEntry);
+    expect(looks.sort()).toEqual([join(root, "HEAD"), file].sort());
+    // The walk already knows the linked file's spelling.
     expect(looked.spelled).not.toContain(file);
     expect(audits).toEqual([]);
   });

@@ -1,8 +1,11 @@
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import * as lineEndings from "../../../../src/engine/git-crlf-reader.js";
+import * as heads from "../../../../src/engine/git-head-reader.js";
+import { gitStartCounts } from "../../../../src/engine/git-start.js";
 import { asyncGitCalls, blobGroups } from "./support/bridge-mocks.js";
-import { awaitClockAfter, conflictingBranches, crlfBranches, git, opened, registerBridgeCleanup, shell, twoBranches, workspace } from "./support/bridge-harness.js";
+import { awaitClockAfter, conflictingBranches, crlfBranches, git, opened, registerBridgeCleanup, shell, shellInWorktree, twoBranches, workspace } from "./support/bridge-harness.js";
 
 vi.mock("../../../../src/engine/git-head-reader.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGitHeadReader(await importOriginal()));
 vi.mock("../../../../src/engine/git-crlf-reader.js", async importOriginal => (await import("./support/bridge-mocks.js")).mockGitCrlfReader(await importOriginal()));
@@ -47,13 +50,57 @@ function looksOnBranches(): boolean {
 }
 
 describe("CodeRuleBridge's readings of Git's blobs", () => {
-  it("holds a switch's blobs a group at a time, each closed at the first file past the bound, and audits none of the files", async () => {
+  it("starts no Git for a shell edit or its turn end outside a repository", async () => {
+    const root = await workspace();
+    const file = join(root, "src", "a.py");
+    await writeFile(file, "old\n");
+    await awaitClockAfter(file);
+    const { bridge, auditGeneratedEdits } = await opened(root);
+    // Every start this process makes, those that block its thread too.
+    const { total } = gitStartCounts();
+    await shellInWorktree(bridge, () => writeFile(file, "old\nmine\n"));
+    expect(auditGeneratedEdits).toHaveBeenCalledOnce();
+    expect(gitStartCounts().total - total).toBe(0);
+  });
+
+  it("recovers staged text below a checkout created after the session opened, before its first commit", async () => {
+    const root = await workspace();
+    const file = join(root, "src", "a.py");
+    await writeFile(file, "old\r\n");
+    await awaitClockAfter(file);
+    const { bridge, auditGeneratedEdits } = await opened(join(root, "src"));
+    git(root, "init", "--quiet");
+    git(root, "config", "core.autocrlf", "true");
+    git(root, "add", "src/a.py");
+    await shell(bridge, () => writeFile(file, "old\r\nmine\r\n"));
+    expect(auditGeneratedEdits.mock.calls.flatMap(([, batch]) => batch.edits)).toEqual([
+      { path: "a.py", language: "python", previousText: "old\r\n", generatedText: "old\r\nmine\r\n" },
+    ]);
+  });
+
+  it("reads HEAD and line endings together on a switch, holds one group of blobs at a time and audits none of the files", async () => {
     const { root } = await branchesOfMany(20, 100);
     const { bridge, auditGeneratedEdits } = await opened(root);
+    const active = new Set<string>();
+    let overlap = false;
+    async function track<T>(name: string, read: () => Promise<T>): Promise<T> {
+      active.add(name);
+      if (active.size === 2) overlap = true;
+      try {
+        return await read();
+      } finally {
+        active.delete(name);
+      }
+    }
+    const { readGitHead } = heads;
+    const { readGitCrlfPaths } = lineEndings;
+    using head = vi.spyOn(heads, "readGitHead").mockImplementation((...args) => track("HEAD", () => readGitHead(...args)));
+    using crlf = vi.spyOn(lineEndings, "readGitCrlfPaths").mockImplementation((...args) => track("CRLF", () => readGitCrlfPaths(...args)));
     blobGroups.held.length = 0;
     blobGroups.bytes = 1_000;
     asyncGitCalls.args.length = 0;
     await expect(shell(bridge, () => git(root, "switch", "--quiet", "other"))).resolves.toEqual([]);
+    expect(overlap).toBe(true);
     // Each file's blob at the new HEAD (600 bytes) and at the one before (500): one file a group.
     expect(blobGroups.held).toEqual([new Array<number>(20).fill(1_100)]);
     expect(blobGroups.asked).toBe(GROUP_BYTES);

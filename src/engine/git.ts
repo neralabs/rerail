@@ -1,5 +1,6 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { constants, existsSync, statSync } from "node:fs";
-import { access, realpath, stat } from "node:fs/promises";
+import { access, lstat, realpath, stat } from "node:fs/promises";
 import { availableParallelism, homedir } from "node:os";
 import { dirname, join, posix, resolve, win32 } from "node:path";
 import { getSystemErrorMap, promisify } from "node:util";
@@ -1207,6 +1208,69 @@ export function gitText(cwd: string, args: readonly string[], options?: Pick<Run
   return result.status === 0 ? result.stdout.trim() : undefined;
 }
 
+/** A checkout's file, folder or link, or the HEAD of a bare or separate Git folder. */
+export const GIT_MARKERS = [".git", "HEAD"] as const;
+
+/** Git can search up from either spelling of a linked folder. Stop as soon as one entry may be there. */
+export function* gitMarkerPaths(written: string, real: string): Generator<string> {
+  for (const start of new Set([written, real])) {
+    for (let folder = start; ; folder = dirname(folder)) {
+      for (const name of GIT_MARKERS) yield join(folder, name);
+      if (dirname(folder) === folder) break;
+    }
+  }
+}
+
+async function noGitMarkers(written: string): Promise<boolean> {
+  try {
+    for (const path of gitMarkerPaths(written, await realpath(written))) {
+      const missing = await lstat(path).then(() => false, (error: unknown) =>
+        error instanceof Error && "code" in error && error.code === "ENOENT");
+      if (!missing) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+interface GitSearchScope {
+  answers?: Map<string, Promise<boolean>>;
+}
+const gitSearch = new AsyncLocalStorage<GitSearchScope>();
+
+/**
+ * Runs `work`, one walk or one result, with each folder's answer of {@link outsideGitAsync} shared, an unfinished search
+ * too. A watch it starts can outlive it. The answers last only for `work`: a `git init` while it runs is seen from the
+ * next one.
+ */
+export async function withGitSearch<T>(work: () => Promise<T>): Promise<T> {
+  const search: GitSearchScope = { answers: new Map() };
+  try {
+    return await gitSearch.run(search, work);
+  } finally {
+    delete search.answers;
+  }
+}
+
+/** A layout just read already found the checkout's .git. */
+export function foundGitLayout(folder: string): void {
+  gitSearch.getStore()?.answers?.set(resolve(folder), Promise.resolve(false));
+}
+
+/**
+ * {@link outsideGit} with no call that blocks the thread: whether `folder`, as written and by its real path, and every
+ * folder above it hold no entry of `GIT_MARKERS`, two `lstat`s a folder up to the root. An error other than a missing
+ * entry (`ENOENT`) counts as a possible repository, so Git is asked.
+ */
+export function outsideGitAsync(folder: string): Promise<boolean> {
+  const written = resolve(folder);
+  const answers = gitSearch.getStore()?.answers;
+  const answer = answers?.get(written) ?? noGitMarkers(written);
+  answers?.set(written, answer);
+  return answer;
+}
+
 /**
  * How a Git read that does not block can be stopped. Every such read settles only once the Git it started has exited:
  * on Windows a running process holds the folder it runs in, so a read that answered before its Git exited would leave
@@ -1598,7 +1662,8 @@ export async function gitIgnoreAndConfigFiles(
   options: GitReadOptions & { env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform } = {},
 ): Promise<{ readonly excludeFiles: string[] | undefined; readonly configFiles: string[] } | undefined> {
   const { env = process.env, platform = process.platform } = options;
-  const local = await gitOutput(cwd, ["rev-parse", "--git-path", "info/exclude", "--git-path", "config", "--git-path", "config.worktree"], options.signal, "read-ignore-files");
+  const local = await outsideGitAsync(cwd).then(outside => outside ? undefined :
+    gitOutput(cwd, ["rev-parse", "--git-path", "info/exclude", "--git-path", "config", "--git-path", "config.worktree"], options.signal, "read-ignore-files"));
   if (local === undefined) return undefined;
   if (local === "") return { excludeFiles: [], configFiles: [] };
   const [exclude, config, worktreeConfig] = local.split("\n");
@@ -2560,7 +2625,7 @@ export async function readGitBlobGroups(
   const asked = changes.map(revisions => revisions.filter(revision => !/[\r\n]/u.test(revision)));
   const groups = blobGroups(asked, options.groupBytes, take);
   const revisions = asked.flat();
-  if (revisions.length > 0) {
+  if (revisions.length > 0 && !await outsideGitAsync(cwd)) {
     await streamGit(cwd, ["cat-file", "--batch"], {
       input: revisions.map(revision => `${revision}\n`).join(""),
       onData: batchReader(revisions, options.maxBlobBytes, groups),

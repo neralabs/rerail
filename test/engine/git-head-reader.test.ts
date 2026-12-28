@@ -262,7 +262,7 @@ describe("gitHeadReader", () => {
     }
   });
 
-  it("starts one Git process a read in a folder outside any repository", async () => {
+  it("starts no Git process in a folder outside any repository", async () => {
     const outside = await realpath(await mkdtemp(join(tmpdir(), "rerail-head-reader-")));
     folders.push(outside);
     const reader = filesReader();
@@ -270,7 +270,7 @@ describe("gitHeadReader", () => {
       const answer = await read(reader, outside);
       expect(answer.expected, `read ${time}`).toBeUndefined();
       expect(answer.head, `read ${time}`).toBeUndefined();
-      expect(answer.git, `read ${time}`).toBe(1);
+      expect(answer.git, `read ${time}`).toBe(0);
     }
   });
 
