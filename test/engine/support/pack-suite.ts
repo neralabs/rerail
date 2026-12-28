@@ -11,7 +11,7 @@
  * rules took 13 minutes on CI's Windows runner, past its unit shard's 15 with the shard's set-up, and CI's shards split
  * by test file, and one file's cases run one after another. A single pack's such rules took longer than a unit job's
  * share of one worker. So those packs' `.rerail` rules are validated in `RERAIL_PACK_FILES` files of their own
- * (packs-rerail/share-<n>.test.ts), dealt to the files in turn (`rerailPackParts`), which the time-balanced shards
+ * (packs-rerail/share-<n>.test.ts), grouped by estimated work (`rerailPackParts`), which the time-balanced shards
  * place apart; every other pack is validated in packs.test.ts. `npx vitest run test/engine/catalog/packs -t "pack <id>"`
  * runs one pack's, wherever it is.
  */
@@ -23,6 +23,7 @@ import { z } from "zod";
 import { PACK_CHECKS, validatePack, validateRerailRules, type PackValidation } from "../../../conformance/pack-validation.js";
 import { compareDeterministicStrings } from "../../../src/engine/stable-json.js";
 import { fileShare } from "../../support/shards/file-share.js";
+import { assignShards } from "../../support/shards/shard-split.js";
 
 export const PACKS = fileURLToPath(new URL("../../../packs/", import.meta.url));
 export const TIMEOUT = 4_200_000;
@@ -62,6 +63,40 @@ export function rerailRuleCount(id: string): number {
 }
 
 /**
+ * Estimated work, in units of one `.test` case of a rule for another language than Python. The weights fit the time each
+ * pack's part of a file took on CI's Linux and Windows runners. An example pair costs more than a case because each side
+ * writes a repository and runs in a child process. `packRule` is what a pack's checks cost for each rule it lists.
+ * They only decide which file a rule runs in, and change no validation result: Python's is a measured CI cost, not a
+ * language branch in the sense of CONTEXT.md's Language Registry.
+ */
+const COST = { other: { test: 1, examples: 2.5 }, python: { test: 3, examples: 12 }, packRule: 0.11 };
+
+/** Leave an unreadable document to check 1 rather than failing collection of every share. */
+function ruleText(id: string, document: string): string {
+  try {
+    return readFileSync(join(PACKS, id, document), "utf8");
+  } catch {
+    return "";
+  }
+}
+
+/** A `.rerail` rule's estimated work, from its documents (the main one first) and whether it has an example pair. */
+export function rerailRuleCost(documents: readonly string[], examples: boolean): number {
+  const cost = /^\.language[ \t]+python\b/mu.test(documents[0] ?? "") ? COST.python : COST.other;
+  const tests = documents.reduce((sum, text) => sum + (text.match(/^[ \t]*\.test\b/gmu)?.length ?? 0), 0);
+  return tests * cost.test + (examples ? cost.examples : 0);
+}
+
+/** The estimated work of a pack's `.rerail` rule, read from its documents. */
+export function ruleWork(id: string, rule: ReturnType<typeof listedRules>[number]): number {
+  const documents = [rule.document, ...(rule.parts ?? [])].map(document => ruleText(id, document));
+  return rerailRuleCost(documents, rule.examples !== undefined);
+}
+
+/** The estimated work of a pack's checks. */
+export const checksWork = (id: string): number => listedRules(id).length * COST.packRule;
+
+/**
  * What one file validates of a pack: its id, the exact rule ids to declare as tests, and whether to assert the checks.
  */
 export interface PackPart {
@@ -71,26 +106,43 @@ export interface PackPart {
 }
 
 /**
- * The parts of the packs with rules written in `.rerail` that file `file` (1 to `RERAIL_PACK_FILES`) validates: every
- * such rule, the packs in id order and each pack's in pack.json order, dealt to the files in turn, the deal running on
- * from one pack to the next; a pack's checks and its other rules go with its first `.rerail` rule. Each file so holds
- * about one file's share of every large pack, whatever its rules cost, and a pack that grows spreads over the files.
+ * The packs with `.rerail` rules, each with its rule ids, and the estimated work of each such rule that has any, by
+ * `<pack>/<rule>`. A pack's first `.rerail` rule carries the pack's checks, so it is always listed.
  */
-export function rerailPackParts(file: number): PackPart[] {
-  const parts: PackPart[] = [];
-  let dealt = 0;
+function packWork(): { shared: Map<string, string[]>; files: Record<string, number> } {
+  const files: Record<string, number> = {};
+  const shared = new Map<string, string[]>();
   for (const id of packs) {
     const listed = listedRules(id);
-    const rerail = listed.filter(rule => rule.document.endsWith(".rerail")).map(rule => rule.id);
-    const own = rerail.filter((_, at) => (dealt + at) % RERAIL_PACK_FILES === file - 1);
-    if (own.length > 0) {
-      const checks = dealt % RERAIL_PACK_FILES === file - 1;
-      if (checks) own.push(...listed.filter(rule => !rule.document.endsWith(".rerail")).map(rule => rule.id));
-      parts.push({ id, rules: own, checks });
+    const rerail = listed.filter(rule => rule.document.endsWith(".rerail"));
+    if (rerail.length === 0) continue;
+    const other = listed.filter(rule => !rule.document.endsWith(".rerail"));
+    shared.set(id, [...rerail, ...other].map(rule => rule.id));
+    for (const [at, rule] of rerail.entries()) {
+      const cost = ruleWork(id, rule) + (at === 0 ? checksWork(id) : 0);
+      if (cost > 0 || at === 0) files[`${id}/${rule.id}`] = cost;
     }
-    dealt += rerail.length;
+  }
+  return { shared, files };
+}
+
+/** Heaviest first, each to the lightest file. Keep JSON rules, and those with neither tests nor examples, with the pack's checks. */
+function dealPackRules(): PackPart[][] {
+  const { shared, files } = packWork();
+  const assigned = assignShards(Object.keys(files), { files, firstShardExtraMs: 0 }, RERAIL_PACK_FILES);
+  const parts = Array.from({ length: RERAIL_PACK_FILES }, (): PackPart[] => []);
+  for (const [id, rules] of shared) {
+    const owner = assigned.get(`${id}/${rules[0]}`)!;
+    const groups = Map.groupBy(rules, rule => assigned.get(`${id}/${rule}`) ?? owner);
+    for (const [file, own] of groups) parts[file]!.push({ id, rules: own, checks: file === owner });
   }
   return parts;
+}
+
+/** Read the rule documents once per collection, even when a test asks for all the files (numbered from 1). */
+let shares: PackPart[][] | undefined;
+export function rerailPackParts(file: number): PackPart[] {
+  return (shares ??= dealPackRules())[file - 1] ?? [];
 }
 
 /** Each of `ids` validated whole: `describe("pack <id>")`, a test per check and per rule pack.json lists. */
