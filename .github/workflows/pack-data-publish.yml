@@ -140,7 +140,7 @@ jobs:
       # The credentials are this step's outputs, not exported, so only the pack step holds them.
       - id: credentials
         name: Assume the test data read role
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: arn:aws:iam::696860996542:role/github-actions-test-fixtures-read
           aws-region: us-east-2
@@ -240,7 +240,7 @@ jobs:
 
       - id: credentials
         name: Assume the test data write role
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         with:
           role-to-assume: arn:aws:iam::696860996542:role/github-actions-test-fixtures-write
           aws-region: us-east-2
@@ -386,7 +386,7 @@ jobs:
       - id: app-token
         name: Get the neralabs-ci app token
         if: steps.commit.outputs.made == 'true'
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
